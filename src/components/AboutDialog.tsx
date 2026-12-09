@@ -9,7 +9,7 @@ export interface AboutDialogProps {
   onClose: () => void;
 }
 
-const FALLBACK_VERSION = "3.0.4";
+const FALLBACK_VERSION = "3.1.0";
 
 export const AboutDialog: React.FC<AboutDialogProps> = ({
   isOpen,

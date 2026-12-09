@@ -9,7 +9,7 @@
 //! - Uses streaming Arrow RecordBatches (32K batch size) into Parquet with Snappy compression (<30MB RAM).
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +17,7 @@ use std::time::Instant;
 use arrow::array::{ArrayRef, Int64Builder, StringBuilder, TimestampMicrosecondBuilder};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use flate2::read::MultiGzDecoder;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
@@ -127,6 +128,27 @@ pub fn extract_leading_timestamp(line: &str) -> Option<i64> {
     Some(seconds * 1_000_000 + micros)
 }
 
+/// Returns `true` if `path` has a `.gz` extension (case-insensitive)
+/// or begins with the 3-byte gzip magic header `[0x1F, 0x8B, 0x08]`.
+pub fn is_gzip_source(path: &Path) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+    {
+        return true;
+    }
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut magic = [0u8; 3];
+    matches!(
+        f.read(&mut magic),
+        Ok(n) if n >= 3 && magic[0] == 0x1F && magic[1] == 0x8B && magic[2] == 0x08
+    )
+}
+
 /// Ingest an unstructured or malformed log into compressed Parquet.
 pub fn ingest_dirty_log(
     file_id: &str,
@@ -161,7 +183,11 @@ pub fn ingest_dirty_log(
     let mut b_raw_event = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 128);
 
     let src_bytes = std::fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
-    let reader = BufReader::new(src_file);
+    let reader: Box<dyn BufRead> = if is_gzip_source(source_path) {
+        Box::new(BufReader::new(MultiGzDecoder::new(BufReader::new(src_file))))
+    } else {
+        Box::new(BufReader::new(src_file))
+    };
     let mut current_line_num = 0i64;
     let mut bytes_read: u64 = 0;
     let mut batch_rows = 0usize;
@@ -352,11 +378,17 @@ pub fn ingest_dirty_log_duckdb(
         disp.spawn_copy_progress_ticker(file_id, source_path, source_path, &temp_out, 0.25)
     });
 
+    let is_gz = is_gzip_source(source_path);
+    let par_flag = if is_gz { "false" } else { "true" };
+    let gz_clause = if is_gz { ", compression = 'gzip'" } else { "" };
+
     // Use unit-separator (\x1f) delimiter with empty quote/escape so every physical line maps cleanly
-    // to a single raw_event column across parallel DuckDB CSV worker threads.
+    // to a single raw_event column across DuckDB CSV worker threads (serial when reading gzip).
     let copy_sql = format!(
-        "COPY (SELECT row_number() OVER () AS line_num, NULL::TIMESTAMPTZ AS timestamp, raw_event FROM read_csv('{src}', columns = {{'raw_event': 'VARCHAR'}}, header = false, delim = '\x1f', quote = '', escape = '', null_padding = true, ignore_errors = true, parallel = true)) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
+        "COPY (SELECT row_number() OVER () AS line_num, NULL::TIMESTAMPTZ AS timestamp, raw_event FROM read_csv('{src}', columns = {{'raw_event': 'VARCHAR'}}, header = false, delim = '\x1f', quote = '', escape = '', null_padding = true, ignore_errors = true, parallel = {par}{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
         src = safe_src,
+        par = par_flag,
+        gz = gz_clause,
         dst = safe_dst,
         comp = comp_sql,
         rg = rg_size
@@ -423,6 +455,114 @@ mod tests {
             .expect("parallel dirty_log should succeed");
         assert_eq!(res.row_count, 2);
         assert!(dst.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ingest_dirty_log_multi_member_gzip_rust_and_duckdb() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression as GzCompression;
+        use std::io::Write;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_dirty_multi_gz_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let src_gz = tmp_dir.join("multi_member.log.gz");
+        {
+            let mut f = File::create(&src_gz).expect("create gz");
+            let mut enc1 = GzEncoder::new(Vec::new(), GzCompression::fast());
+            enc1.write_all(b"2026-01-01 00:00:01 INFO member one line 1\n2026-01-01 00:00:02 WARN member one line 2\n")
+                .expect("write member 1");
+            let part1 = enc1.finish().expect("finish member 1");
+
+            let mut enc2 = GzEncoder::new(Vec::new(), GzCompression::fast());
+            enc2.write_all(b"2026-01-01 00:00:03 ERROR member two line 3\n2026-01-01 00:00:04 INFO member two line 4\n")
+                .expect("write member 2");
+            let part2 = enc2.finish().expect("finish member 2");
+
+            f.write_all(&part1).expect("write part1");
+            f.write_all(&part2).expect("write part2");
+        }
+
+        assert!(is_gzip_source(&src_gz));
+
+        let ct = CancellationToken::new();
+        let dst_rust = tmp_dir.join("multi_rust.parquet");
+        let res_rust = ingest_dirty_log("f_gz_rust", &src_gz, &dst_rust, &ct, None)
+            .expect("ingest_dirty_log multi-member gz should succeed");
+        assert_eq!(res_rust.row_count, 4);
+        assert!(dst_rust.exists());
+
+        let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+        let dst_duck = tmp_dir.join("multi_duck.parquet");
+        let res_duck = ingest_dirty_log_duckdb(
+            "f_gz_duck",
+            &src_gz,
+            &dst_duck,
+            &conn,
+            "snappy",
+            25_000,
+            &ct,
+            None,
+        )
+        .expect("ingest_dirty_log_duckdb multi-member gz should succeed");
+        assert_eq!(res_duck.row_count, 4);
+        assert!(dst_duck.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ingest_dirty_log_extensionless_gzip_magic() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression as GzCompression;
+        use std::io::Write;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_dirty_magic_gz_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let src_magic = tmp_dir.join("raw_magic_log");
+        {
+            let f = File::create(&src_magic).expect("create magic file");
+            let mut enc = GzEncoder::new(f, GzCompression::fast());
+            enc.write_all(b"2026-02-01 10:00:00 INFO magic line 1\n2026-02-01 10:00:01 INFO magic line 2\n")
+                .expect("write gz");
+            enc.finish().expect("finish gz");
+        }
+
+        let raw_bytes = std::fs::read(&src_magic).expect("read magic bytes");
+        assert_eq!(&raw_bytes[..3], &[0x1F, 0x8B, 0x08]);
+        assert!(is_gzip_source(&src_magic));
+
+        let ct = CancellationToken::new();
+        let dst_rust = tmp_dir.join("magic_rust.parquet");
+        let res_rust = ingest_dirty_log("f_magic_rust", &src_magic, &dst_rust, &ct, None)
+            .expect("ingest_dirty_log extensionless magic gz should succeed");
+        assert_eq!(res_rust.row_count, 2);
+
+        let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+        let dst_duck = tmp_dir.join("magic_duck.parquet");
+        let res_duck = ingest_dirty_log_duckdb(
+            "f_magic_duck",
+            &src_magic,
+            &dst_duck,
+            &conn,
+            "snappy",
+            25_000,
+            &ct,
+            None,
+        )
+        .expect("ingest_dirty_log_duckdb extensionless magic gz should succeed");
+        assert_eq!(res_duck.row_count, 2);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

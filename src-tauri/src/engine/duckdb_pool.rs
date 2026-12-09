@@ -325,6 +325,103 @@ impl UiConnectionHandle {
     }
 }
 
+struct FfiQueryResult(ffi::duckdb_result);
+
+impl Drop for FfiQueryResult {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::duckdb_destroy_result(&mut self.0);
+        }
+    }
+}
+
+/// Execute a single or multi-statement SQL batch on a raw DuckDB FFI connection using `duckdb_query`.
+/// Uses `duckdb_query` rather than `duckdb_prepare` so multi-statement batches succeed cleanly.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn execute_batch_ffi(con: ffi::duckdb_connection, sql: &str) -> Result<(), String> {
+    if con.is_null() {
+        return Err("DuckDB FFI connection is null".to_string());
+    }
+    let c_sql = CString::new(sql)
+        .map_err(|_| "DuckDB SQL contains an interior NUL byte".to_string())?;
+    let mut raw_res: ffi::duckdb_result = unsafe { std::mem::zeroed() };
+    let rc = unsafe { ffi::duckdb_query(con, c_sql.as_ptr(), &mut raw_res) };
+    let mut res_guard = FfiQueryResult(raw_res);
+    if rc != ffi::DuckDBSuccess {
+        let err_msg = unsafe {
+            let c_err = ffi::duckdb_result_error(&mut res_guard.0);
+            if !c_err.is_null() {
+                CStr::from_ptr(c_err).to_string_lossy().to_string()
+            } else {
+                "Unknown DuckDB query error".to_string()
+            }
+        };
+        return Err(err_msg);
+    }
+    Ok(())
+}
+
+/// Execute a single result-returning SQL query on a raw DuckDB FFI connection and collect Arrow RecordBatches.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn query_arrow_batches_ffi(
+    con: ffi::duckdb_connection,
+    sql: &str,
+) -> Result<Vec<RecordBatch>, String> {
+    if con.is_null() {
+        return Err("DuckDB FFI connection is null".to_string());
+    }
+    let c_sql = CString::new(sql)
+        .map_err(|_| "DuckDB SQL contains an interior NUL byte".to_string())?;
+
+    let mut c_stmt: ffi::duckdb_prepared_statement = ptr::null_mut();
+    let prep_rc = unsafe { ffi::duckdb_prepare(con, c_sql.as_ptr(), &mut c_stmt) };
+    let stmt_guard = FfiPreparedStmt(c_stmt);
+    if prep_rc != ffi::DuckDBSuccess {
+        let err_msg = unsafe {
+            if !stmt_guard.0.is_null() {
+                let c_err = ffi::duckdb_prepare_error(stmt_guard.0);
+                if !c_err.is_null() {
+                    CStr::from_ptr(c_err).to_string_lossy().to_string()
+                } else {
+                    "Unknown prepare error".to_string()
+                }
+            } else {
+                "Prepare returned null statement".to_string()
+            }
+        };
+        return Err(err_msg);
+    }
+
+    let mut out: ffi::duckdb_arrow = ptr::null_mut();
+    let exec_rc = unsafe { ffi::duckdb_execute_prepared_arrow(stmt_guard.0, &mut out) };
+    let arrow_guard = FfiArrowResult(out);
+    if exec_rc != ffi::DuckDBSuccess {
+        let err_msg = unsafe {
+            if !arrow_guard.0.is_null() {
+                let c_err = ffi::duckdb_query_arrow_error(arrow_guard.0);
+                if !c_err.is_null() {
+                    CStr::from_ptr(c_err).to_string_lossy().to_string()
+                } else {
+                    "Unknown execution error".to_string()
+                }
+            } else {
+                "Execution returned null Arrow result".to_string()
+            }
+        };
+        return Err(err_msg);
+    }
+
+    let mut batch_iter = FfiArrowBatchIter {
+        out: arrow_guard.0,
+        error: None,
+    };
+    let batches: Vec<RecordBatch> = batch_iter.by_ref().collect();
+    if let Some(iter_err) = batch_iter.error {
+        return Err(iter_err);
+    }
+    Ok(batches)
+}
+
 struct FfiPreparedStmt(ffi::duckdb_prepared_statement);
 
 impl Drop for FfiPreparedStmt {
@@ -482,6 +579,16 @@ impl Drop for ActiveQueryGuard {
     }
 }
 
+struct WatchdogAbortGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for WatchdogAbortGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// Dual-engine DuckDB connection manager
 pub struct DuckDbEnginePool {
     /// Dedicated UI connection handle protected by an async mutex
@@ -615,9 +722,7 @@ impl DuckDbEnginePool {
     /// replaces the UI DuckDB connection, and clears cached statistics.
     pub async fn restart(&self) -> Result<(), String> {
         self.ui_query_gen.fetch_add(1, Ordering::SeqCst);
-        if self.ui_query_active.load(Ordering::SeqCst) {
-            self.ui_interrupt.interrupt();
-        }
+        self.ui_interrupt.interrupt();
 
         let ui_conn_arc = self.ui_conn.clone();
         let temp_dir = self.temp_dir.clone();
@@ -662,6 +767,67 @@ impl DuckDbEnginePool {
         })
         .await
         .map_err(|e| format!("Tokio join error during DuckDB evaluation: {}", e))?
+    }
+
+    /// Execute a blocking closure against the dedicated UI DuckDB FFI connection with a watchdog timeout.
+    /// Does NOT set `ui_query_active`, so concurrent interactive UI queries calling `begin_ui_query_gen()`
+    /// never supersede/abort an in-flight long-running operation such as a large export.
+    /// Passing `timeout_ms == 0` defaults to `30_000` ms (30s).
+    pub async fn eval_ui_conn_cancellable<F, T>(
+        &self,
+        timeout_ms: u64,
+        query_fn: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(ffi::duckdb_connection) -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+    {
+        let effective_timeout_ms = if timeout_ms == 0 { 30_000 } else { timeout_ms };
+        let guard = self.ui_conn.clone().lock_owned().await;
+        let _active_guard = ActiveQueryGuard::new(self.active_queries.clone(), None);
+
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let wd_timed_out = timed_out.clone();
+        let wd_finished = finished.clone();
+        let wd_interrupt = self.ui_interrupt.clone();
+
+        let watchdog = WatchdogAbortGuard(Some(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(effective_timeout_ms)).await;
+            if !wd_finished.load(Ordering::SeqCst) {
+                wd_timed_out.store(true, Ordering::SeqCst);
+                wd_interrupt.interrupt();
+            }
+        })));
+
+        let task_timed_out = timed_out.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let handle = guard
+                .as_ref()
+                .ok_or_else(|| "DuckDB UI connection is closed".to_string())?;
+            let out = query_fn(handle.query_con);
+            if out.is_err() && task_timed_out.load(Ordering::SeqCst) {
+                return Err(format_timeout_error(effective_timeout_ms));
+            }
+            out
+        })
+        .await
+        .map_err(|e| format!("Tokio join error during cancellable DuckDB operation: {}", e));
+
+        finished.store(true, Ordering::SeqCst);
+        drop(watchdog);
+        match res {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => {
+                if timed_out.load(Ordering::SeqCst) {
+                    Err(format_timeout_error(effective_timeout_ms))
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Execute SQL query on UI connection and encode results to binary Arrow IPC Stream Response
@@ -734,15 +900,6 @@ impl DuckDbEnginePool {
         let wd_gen = self.ui_query_gen.clone();
         let wd_active = self.ui_query_active.clone();
         let wd_interrupt = self.ui_interrupt.clone();
-
-        struct WatchdogAbortGuard(Option<tokio::task::JoinHandle<()>>);
-        impl Drop for WatchdogAbortGuard {
-            fn drop(&mut self) {
-                if let Some(handle) = self.0.take() {
-                    handle.abort();
-                }
-            }
-        }
 
         let watchdog = WatchdogAbortGuard(Some(tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(effective_timeout_ms)).await;
@@ -1323,6 +1480,64 @@ mod tests {
             .await
             .expect("parenthesized UNION ALL query should resolve");
         assert_eq!(s_concat.columns, vec!["a".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_eval_ui_conn_cancellable_timeout_150ms() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_m3_ui_cancellable_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let pool = Arc::new(
+            DuckDbEnginePool::new(temp_dir.clone(), 0, "auto".to_string())
+                .expect("Pool init should succeed"),
+        );
+
+        let slow_sql =
+            "SELECT sum(a.range + b.range) AS s FROM range(10000000) a, range(1000) b".to_string();
+
+        // 1. Timeout watchdog fires at 150ms
+        let timeout_res = pool
+            .eval_ui_conn_cancellable(150, move |con| query_arrow_batches_ffi(con, &slow_sql))
+            .await;
+        match timeout_res {
+            Err(msg) => assert!(
+                msg.contains("timed out") && msg.contains("150ms"),
+                "Expected 150ms timeout error, got: {}",
+                msg
+            ),
+            Ok(_) => panic!("Expected slow FFI query to time out after 150ms"),
+        }
+
+        // 2. Concurrent begin_ui_query_gen() must NOT interrupt an active eval_ui_conn_cancellable
+        let pool_bg = pool.clone();
+        let long_op = tokio::spawn(async move {
+            pool_bg
+                .eval_ui_conn_cancellable(5_000, move |con| {
+                    execute_batch_ffi(
+                        con,
+                        "CREATE TABLE t_batch_ffi (id INTEGER); INSERT INTO t_batch_ffi VALUES (10), (20);",
+                    )?;
+                    let batches = query_arrow_batches_ffi(
+                        con,
+                        "SELECT SUM(id)::BIGINT AS total FROM t_batch_ffi",
+                    )?;
+                    Ok(batches)
+                })
+                .await
+        });
+
+        // Fire a concurrent supersede signal while eval_ui_conn_cancellable holds ui_conn
+        let _gen = pool.begin_ui_query_gen();
+        let batches = long_op
+            .await
+            .expect("join")
+            .expect("concurrent begin_ui_query_gen must not abort eval_ui_conn_cancellable");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_rows(), 1);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

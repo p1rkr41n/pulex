@@ -207,20 +207,6 @@ fn estimate_header_column_count(file_path: &Path, delim: char) -> usize {
     }
 }
 
-/// Inspect the first 2 decompressed bytes of a `.gz` stream to determine whether inner text is UTF-16.
-fn is_gzip_inner_utf16(source_path: &Path) -> bool {
-    let file = match File::open(source_path) {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-    let mut decoder = MultiGzDecoder::new(file);
-    let mut hdr = [0u8; 2];
-    match decoder.read(&mut hdr) {
-        Ok(n) if n >= 2 => (hdr[0] == 0xFF && hdr[1] == 0xFE) || (hdr[0] == 0xFE && hdr[1] == 0xFF),
-        _ => false,
-    }
-}
-
 fn count_delimiters_in_line(line: &str) -> [usize; 4] {
     let mut counts = [0usize; 4];
     let mut in_quotes = false;

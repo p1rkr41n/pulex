@@ -431,7 +431,7 @@ export async function saveWorkspaceAs(
     const res: any = await bridge.invoke("toad:save_workspace", {
       tadFileFormatVersion: 2,
       application: "Pulex",
-      version: "3.0.4",
+      version: "3.1.0",
       savedAt: new Date().toISOString(),
       activeProjectId,
       contents: {

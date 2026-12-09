@@ -62,14 +62,20 @@ fn test_adv_continuation_and_8byte_alignment() {
     );
 
     // 3. Scan messages through stream and verify 8-byte alignment
-    let offset = 0;
+    let mut offset = 0;
     let mut message_count = 0;
+    let mut saw_eos = false;
 
     while offset < bytes.len() {
         assert_eq!(
             offset % 8,
             0,
             "Message at offset {} is NOT 8-byte aligned!",
+            offset
+        );
+        assert!(
+            offset + 8 <= bytes.len(),
+            "Truncated message header at offset {}",
             offset
         );
 
@@ -95,6 +101,7 @@ fn test_adv_continuation_and_8byte_alignment() {
                 bytes.len(),
                 "EOS marker must be the final 8 bytes of the stream"
             );
+            saw_eos = true;
             break;
         }
 
@@ -111,11 +118,33 @@ fn test_adv_continuation_and_8byte_alignment() {
             "Body offset {} is NOT 8-byte aligned!",
             body_offset
         );
+        assert!(
+            offset + 8 + meta_len_usize <= bytes.len(),
+            "Truncated IPC metadata at offset {}",
+            offset
+        );
+
+        let msg = arrow::ipc::root_as_message(&bytes[offset + 8..offset + 8 + meta_len_usize])
+            .expect("Failed to parse Arrow IPC Flatbuffer message");
+        let body_len = usize::try_from(msg.bodyLength()).expect("Negative Arrow IPC bodyLength");
+        let padded_body_len = (body_len + 7) & !7;
+        let next_offset = body_offset + padded_body_len;
+        assert!(
+            next_offset <= bytes.len(),
+            "IPC message body at offset {} exceeds stream bounds",
+            body_offset
+        );
 
         message_count += 1;
         assert!(message_count <= 100, "Too many messages in stream");
-        break;
+        offset = next_offset;
     }
+
+    assert!(saw_eos, "Arrow IPC stream did not terminate cleanly with EOS marker");
+    assert_eq!(
+        message_count, 2,
+        "Expected exactly 2 IPC messages (Schema + RecordBatch)"
+    );
 
     // Full roundtrip verification using Arrow StreamReader
     let cursor = Cursor::new(&bytes);

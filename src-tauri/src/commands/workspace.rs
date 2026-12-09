@@ -253,7 +253,7 @@ pub async fn handle_add_folder(
 }
 
 /// Drop stale DuckDB views on the UI connection so subsequent queries never read deleted Parquet paths.
-/// When `view_names` is `None`, drops `"main_table"` and every `"tbl_*"` view currently registered.
+/// When `view_names` is `None`, drops `"main_table"` and every non-internal view currently registered.
 async fn drop_stale_duckdb_views(state: &AppState, view_names: Option<Vec<String>>) {
     let pool = state.get_duckdb_pool().await;
     let _ = pool
@@ -268,12 +268,14 @@ async fn drop_stale_duckdb_views(state: &AppState, view_names: Option<Vec<String
                 None => {
                     let mut list = vec!["main_table".to_string()];
                     if let Ok(mut stmt) = conn.prepare(
-                        "SELECT view_name FROM duckdb_views() WHERE internal = false AND view_name LIKE 'tbl_%'",
+                        "SELECT view_name FROM duckdb_views() WHERE internal = false",
                     ) {
                         if let Ok(mut rows) = stmt.query([]) {
                             while let Ok(Some(row)) = rows.next() {
                                 if let Ok(vname) = row.get::<_, String>(0) {
-                                    list.push(vname);
+                                    if !list.iter().any(|existing| existing == &vname) {
+                                        list.push(vname);
+                                    }
                                 }
                             }
                         }
@@ -310,9 +312,19 @@ pub async fn handle_delete_project(
         (df, fb, p_dir)
     };
 
-    let stale_views = state
+    let mut stale_views = state
         .remove_view_parquet_paths_for_project(&project_temp_dir)
         .await;
+    let removed_derived = state
+        .remove_derived_views_for_project(project_id)
+        .await
+        .map_err(|e| ErrorResponse::internal_error(format!("Failed to prune derived views: {}", e)))?;
+    for v in removed_derived {
+        if !stale_views.contains(&v) {
+            stale_views.push(v);
+        }
+    }
+
     {
         let pool = state.get_duckdb_pool().await;
         for v in &stale_views {
@@ -345,6 +357,10 @@ pub async fn handle_delete_all_projects(
     };
 
     state.clear_all_view_parquet_paths().await;
+    state
+        .clear_all_derived_views()
+        .await
+        .map_err(|e| ErrorResponse::internal_error(format!("Failed to clear derived views: {}", e)))?;
     {
         let pool = state.get_duckdb_pool().await;
         pool.stats_cache().clear().await;
@@ -592,4 +608,132 @@ pub async fn handle_reconcile(
         scenario: format!("{:?}", report.scenario),
         warnings: report.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portable::ToadConfig;
+    use crate::state::DerivedViewSpec;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_delete_project_and_delete_all_prune_derived_views_and_duckdb_views() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_ws_derived_prune_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let state = AppState::new(temp_dir.clone(), ToadConfig::default());
+        let p1 = handle_create_project(&state, json!({ "name": "Alpha" }))
+            .await
+            .expect("create p1")
+            .project_id;
+        let p2 = handle_create_project(&state, json!({ "name": "Beta" }))
+            .await
+            .expect("create p2")
+            .project_id;
+
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE OR REPLACE VIEW \"v_p1\" AS SELECT 1 AS id;
+                 CREATE OR REPLACE VIEW \"v_p1_rx1\" AS SELECT * FROM \"v_p1\";
+                 CREATE OR REPLACE VIEW \"v_p2\" AS SELECT 2 AS id;
+                 CREATE OR REPLACE VIEW \"custom_other\" AS SELECT 3 AS id;",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("seed views");
+
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_p1".to_string(),
+                base_table: "tbl_p1".to_string(),
+                sql_ddl: "CREATE OR REPLACE VIEW \"v_p1\" AS SELECT 1 AS id;".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 1,
+                project_id: Some(p1.clone()),
+            })
+            .await
+            .unwrap();
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_p1_rx1".to_string(),
+                base_table: "v_p1".to_string(),
+                sql_ddl: "CREATE OR REPLACE VIEW \"v_p1_rx1\" AS SELECT * FROM \"v_p1\";".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 2,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_p2".to_string(),
+                base_table: "tbl_p2".to_string(),
+                sql_ddl: "CREATE OR REPLACE VIEW \"v_p2\" AS SELECT 2 AS id;".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 3,
+                project_id: Some(p2.clone()),
+            })
+            .await
+            .unwrap();
+
+        // Delete p1 -> prunes v_p1 and chained v_p1_rx1, leaves v_p2 intact
+        handle_delete_project(&state, json!({ "projectId": p1 }))
+            .await
+            .expect("delete p1");
+        assert!(state.get_derived_view("v_p1").await.is_none());
+        assert!(state.get_derived_view("v_p1_rx1").await.is_none());
+        assert!(state.get_derived_view("v_p2").await.is_some());
+
+        let remaining_views: Vec<String> = pool
+            .eval_ui_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT view_name FROM duckdb_views() WHERE internal = false ORDER BY view_name")
+                    .map_err(|e| e.to_string())?;
+                let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                    out.push(r.get::<_, String>(0).unwrap_or_default());
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap();
+        assert!(!remaining_views.contains(&"v_p1".to_string()));
+        assert!(!remaining_views.contains(&"v_p1_rx1".to_string()));
+        assert!(remaining_views.contains(&"v_p2".to_string()));
+
+        // Delete all projects -> clears all derived views and drops all non-internal views
+        handle_delete_all_projects(&state, json!({}))
+            .await
+            .expect("delete all");
+        assert!(state.get_derived_view("v_p2").await.is_none());
+
+        let after_all_views: Vec<String> = pool
+            .eval_ui_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT view_name FROM duckdb_views() WHERE internal = false")
+                    .map_err(|e| e.to_string())?;
+                let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                    out.push(r.get::<_, String>(0).unwrap_or_default());
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap();
+        assert!(after_all_views.is_empty(), "Expected all non-internal views dropped, got {:?}", after_all_views);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

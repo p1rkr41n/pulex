@@ -4,6 +4,7 @@
 //! Bridges frontend Reltab and Viewer IPC commands to the native DuckDB engine,
 //! Binary Guard, Streaming Transcoder, Derived View Registry, and Arrow IPC streamer.
 
+use crate::engine::duckdb_pool::{execute_batch_ffi, query_arrow_batches_ffi};
 use crate::engine::histogram::{
     assemble_histograms, build_histogram_union_sql, plan_histogram_columns, HistogramBinRow,
     NumericColumnHistogramDto,
@@ -29,6 +30,16 @@ use crate::ingest::jsonl_streamer::ingest_jsonl_file_with_options;
 use crate::ingest::scheduler::CancellationToken;
 use crate::ledger::parquet_ledger::{build_cache_parquet_name, compute_cache_hash};
 use crate::state::{AppState, DerivedViewSpec};
+use duckdb::arrow::array::{
+    Array, BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
+    FixedSizeBinaryArray, Float16Array, Float32Array, Float64Array, Int16Array, Int32Array,
+    Int64Array, Int8Array, LargeBinaryArray, LargeStringArray, StringArray, StringViewArray,
+    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+};
+use duckdb::arrow::datatypes::{DataType, TimeUnit};
+use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::types::ValueRef;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -240,6 +251,15 @@ pub async fn handle_schema(
     serde_json::to_value(&schema_dto).map_err(|e| format!("Schema serialization error: {}", e))
 }
 
+fn extract_timeout_ms(payload: &Value, default_ms: u64) -> u64 {
+    payload
+        .get("timeoutMs")
+        .or_else(|| payload.get("timeout_ms"))
+        .and_then(|v| v.as_u64())
+        .filter(|&t| t > 0)
+        .unwrap_or(default_ms)
+}
+
 /// Executes arbitrary SQL and streams Arrow IPC
 pub async fn handle_run_sql_arrow(
     _app: AppHandle,
@@ -252,10 +272,12 @@ pub async fn handle_run_sql_arrow(
         .or_else(|| payload.get("query"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing required 'sql' or 'sqlQuery' field in payload".to_string())?;
+    let timeout_ms = extract_timeout_ms(&payload, 30_000);
 
     tracing::debug!("Executing arbitrary SQL Arrow query: {}", sql);
     let pool = state.get_duckdb_pool().await;
-    pool.eval_query_arrow(sql.to_string()).await
+    pool.eval_query_arrow_cancellable(sql.to_string(), timeout_ms)
+        .await
 }
 
 /// Inspect a cached Parquet file for single-column corruption (`raw_event`, `column0`, unsplit CSV header)
@@ -1059,6 +1081,22 @@ pub async fn handle_register_derived_view(
     pool.eval_ui_conn(move |conn| conn.execute_batch(&ddl_exec).map_err(|e| e.to_string()))
         .await?;
 
+    let project_id = if let Some(parent_pid) = state
+        .get_derived_view(&base_table)
+        .await
+        .and_then(|parent| parent.project_id)
+    {
+        Some(parent_pid)
+    } else {
+        let ledger = state.parquet_ledger.read().await;
+        let pid = ledger.get_active_project_id().await;
+        if pid.is_empty() {
+            None
+        } else {
+            Some(pid)
+        }
+    };
+
     let spec = DerivedViewSpec {
         view_name: view_name.clone(),
         base_table,
@@ -1066,6 +1104,7 @@ pub async fn handle_register_derived_view(
         source_column,
         regex_pattern,
         created_at_ms: crate::ledger::parquet_ledger::current_time_ms(),
+        project_id,
     };
     state.register_derived_view(spec.clone()).await?;
 
@@ -1907,6 +1946,7 @@ pub async fn handle_get_column_histograms(
     get_column_histograms_with_state(&state, payload).await
 }
 
+#[cfg(test)]
 fn duckdb_value_ref_to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,
@@ -1969,6 +2009,7 @@ fn is_ddl_or_command_sql(sql: &str) -> bool {
 /// Core synchronous executor for `toad:run_sql` on a DuckDB connection.
 /// Executes DDL statements via `execute_batch` and always executes `stmt.query([])`
 /// BEFORE inspecting `column_names()` (DuckDB 1.2.2 panics if `column_names()` is called before execution).
+#[cfg(test)]
 fn execute_run_sql_on_conn(conn: &duckdb::Connection, sql_str: &str) -> Result<Value, String> {
     if is_ddl_or_command_sql(sql_str) {
         conn.execute_batch(sql_str).map_err(|e| e.to_string())?;
@@ -2004,6 +2045,286 @@ fn execute_run_sql_on_conn(conn: &duckdb::Connection, sql_str: &str) -> Result<V
     Ok(Value::Array(results))
 }
 
+fn format_decimal_i128(val: i128, scale: i8) -> String {
+    if scale <= 0 {
+        return if scale == 0 {
+            val.to_string()
+        } else {
+            format!("{}{}", val, "0".repeat((-scale) as usize))
+        };
+    }
+    let s = scale as usize;
+    let neg = val < 0;
+    let abs = val.unsigned_abs().to_string();
+    let body = if abs.len() <= s {
+        format!("0.{}{}", "0".repeat(s - abs.len()), abs)
+    } else {
+        let split = abs.len() - s;
+        format!("{}.{}", &abs[..split], &abs[split..])
+    };
+    if neg {
+        format!("-{}", body)
+    } else {
+        body
+    }
+}
+
+fn format_decimal_str_with_scale(raw_int: String, scale: i8) -> String {
+    if scale <= 0 {
+        return if scale == 0 {
+            raw_int
+        } else {
+            format!("{}{}", raw_int, "0".repeat((-scale) as usize))
+        };
+    }
+    let s = scale as usize;
+    let (neg, abs) = if let Some(rest) = raw_int.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, raw_int.as_str())
+    };
+    let body = if abs.len() <= s {
+        format!("0.{}{}", "0".repeat(s - abs.len()), abs)
+    } else {
+        let split = abs.len() - s;
+        format!("{}.{}", &abs[..split], &abs[split..])
+    };
+    if neg {
+        format!("-{}", body)
+    } else {
+        body
+    }
+}
+
+fn bytes_to_hex_json(bytes: &[u8]) -> Value {
+    let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    json!(format!("0x{}", hex))
+}
+
+fn arrow_cell_to_json(col: &dyn Array, row: usize) -> Value {
+    if col.is_null(row) {
+        return Value::Null;
+    }
+    match col.data_type() {
+        DataType::Null => Value::Null,
+        DataType::Boolean => col
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Int8 => col
+            .as_any()
+            .downcast_ref::<Int8Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Int16 => col
+            .as_any()
+            .downcast_ref::<Int16Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Int32 => col
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Int64 => col
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::UInt8 => col
+            .as_any()
+            .downcast_ref::<UInt8Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::UInt16 => col
+            .as_any()
+            .downcast_ref::<UInt16Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::UInt32 => col
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::UInt64 => col
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Float16 => col
+            .as_any()
+            .downcast_ref::<Float16Array>()
+            .map(|a| {
+                let f = a.value(row).to_f64();
+                if f.is_finite() {
+                    json!(f)
+                } else {
+                    json!(f.to_string())
+                }
+            })
+            .unwrap_or(Value::Null),
+        DataType::Float32 => col
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .map(|a| {
+                let f = a.value(row);
+                if f.is_finite() {
+                    json!(f)
+                } else {
+                    json!(f.to_string())
+                }
+            })
+            .unwrap_or(Value::Null),
+        DataType::Float64 => col
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .map(|a| {
+                let f = a.value(row);
+                if f.is_finite() {
+                    json!(f)
+                } else {
+                    json!(f.to_string())
+                }
+            })
+            .unwrap_or(Value::Null),
+        DataType::Decimal128(_, scale) => col
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .map(|a| json!(format_decimal_i128(a.value(row), *scale)))
+            .unwrap_or(Value::Null),
+        DataType::Decimal256(_, scale) => col
+            .as_any()
+            .downcast_ref::<Decimal256Array>()
+            .map(|a| json!(format_decimal_str_with_scale(a.value(row).to_string(), *scale)))
+            .unwrap_or(Value::Null),
+        DataType::Timestamp(unit, _) => match unit {
+            TimeUnit::Second => col
+                .as_any()
+                .downcast_ref::<TimestampSecondArray>()
+                .map(|a| json!(a.value(row).saturating_mul(1_000_000)))
+                .unwrap_or(Value::Null),
+            TimeUnit::Millisecond => col
+                .as_any()
+                .downcast_ref::<TimestampMillisecondArray>()
+                .map(|a| json!(a.value(row).saturating_mul(1_000)))
+                .unwrap_or(Value::Null),
+            TimeUnit::Microsecond => col
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
+                .map(|a| json!(a.value(row)))
+                .unwrap_or(Value::Null),
+            TimeUnit::Nanosecond => col
+                .as_any()
+                .downcast_ref::<TimestampNanosecondArray>()
+                .map(|a| json!(a.value(row) / 1_000))
+                .unwrap_or(Value::Null),
+        },
+        DataType::Utf8 => col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::LargeUtf8 => col
+            .as_any()
+            .downcast_ref::<LargeStringArray>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Utf8View => col
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Binary => col
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .map(|a| bytes_to_hex_json(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::LargeBinary => col
+            .as_any()
+            .downcast_ref::<LargeBinaryArray>()
+            .map(|a| bytes_to_hex_json(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::FixedSizeBinary(_) => col
+            .as_any()
+            .downcast_ref::<FixedSizeBinaryArray>()
+            .map(|a| bytes_to_hex_json(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Date32 => col
+            .as_any()
+            .downcast_ref::<Date32Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Date64 => col
+            .as_any()
+            .downcast_ref::<Date64Array>()
+            .map(|a| json!(a.value(row)))
+            .unwrap_or(Value::Null),
+        DataType::Time32(unit) => match unit {
+            TimeUnit::Second => col
+                .as_any()
+                .downcast_ref::<Time32SecondArray>()
+                .map(|a| json!(a.value(row)))
+                .unwrap_or(Value::Null),
+            TimeUnit::Millisecond => col
+                .as_any()
+                .downcast_ref::<Time32MillisecondArray>()
+                .map(|a| json!(a.value(row)))
+                .unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        DataType::Time64(unit) => match unit {
+            TimeUnit::Microsecond => col
+                .as_any()
+                .downcast_ref::<Time64MicrosecondArray>()
+                .map(|a| json!(a.value(row)))
+                .unwrap_or(Value::Null),
+            TimeUnit::Nanosecond => col
+                .as_any()
+                .downcast_ref::<Time64NanosecondArray>()
+                .map(|a| json!(a.value(row)))
+                .unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        other => {
+            let s = duckdb::arrow::util::display::array_value_to_string(col, row)
+                .unwrap_or_else(|_| format!("{:?}", other));
+            json!(s)
+        }
+    }
+}
+
+fn arrow_batches_to_json(batches: &[RecordBatch]) -> Result<Value, String> {
+    let mut results = Vec::new();
+    for batch in batches {
+        let schema = batch.schema();
+        let fields = schema.fields();
+        let num_rows = batch.num_rows();
+        let num_cols = batch.num_columns();
+        for row_idx in 0..num_rows {
+            let mut row_map = serde_json::Map::with_capacity(num_cols);
+            for (col_idx, field) in fields.iter().enumerate() {
+                let val = arrow_cell_to_json(batch.column(col_idx).as_ref(), row_idx);
+                row_map.insert(field.name().clone(), val);
+            }
+            results.push(Value::Object(row_map));
+        }
+    }
+    Ok(Value::Array(results))
+}
+
+fn execute_run_sql_on_ffi_con(
+    con: duckdb::ffi::duckdb_connection,
+    sql_str: &str,
+) -> Result<Value, String> {
+    if is_ddl_or_command_sql(sql_str) {
+        execute_batch_ffi(con, sql_str)?;
+        return Ok(Value::Array(Vec::new()));
+    }
+    let batches = query_arrow_batches_ffi(con, sql_str)?;
+    arrow_batches_to_json(&batches)
+}
+
 /// Executes arbitrary SQL query and returns rows as JSON array of objects (supporting all DuckDB types)
 pub async fn handle_run_sql(
     _app: AppHandle,
@@ -2016,11 +2337,14 @@ pub async fn handle_run_sql(
         .or_else(|| payload.get("query"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing required 'sql' or 'sqlQuery' field in payload".to_string())?;
+    let timeout_ms = extract_timeout_ms(&payload, 30_000);
 
     let pool = state.get_duckdb_pool().await;
     let sql_str = sql.to_string();
-    pool.eval_ui_conn(move |conn| execute_run_sql_on_conn(conn, &sql_str))
-        .await
+    pool.eval_ui_conn_cancellable(timeout_ms, move |con| {
+        execute_run_sql_on_ffi_con(con, &sql_str)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -2676,6 +3000,53 @@ mod tests {
         .expect("fetch_full_row_payload_with_state should succeed");
         assert_eq!(full_row["msg"], json!("beta"));
         assert_eq!(full_row["raw_blob"], json!("hidden_b"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_execute_run_sql_on_ffi_con_preserves_types_and_ddl() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_m3_run_sql_ffi_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let state = AppState::new(tmp_dir.clone(), crate::portable::ToadConfig::default());
+        let pool = state.get_duckdb_pool().await;
+
+        let ddl_res = pool
+            .eval_ui_conn_cancellable(5_000, |con| {
+                execute_run_sql_on_ffi_con(
+                    con,
+                    "CREATE TABLE ffi_types_t (id INTEGER, big HUGEINT, dec DECIMAL(10, 2), ts TIMESTAMP, raw BLOB, d DATE, f DOUBLE, txt VARCHAR);",
+                )?;
+                execute_run_sql_on_ffi_con(
+                    con,
+                    "INSERT INTO ffi_types_t VALUES (1, 123456789012345678901234567890::HUGEINT, 42.75::DECIMAL(10, 2), TIMESTAMP '2026-01-02 03:04:05', from_hex('DEADBEEF'), DATE '2026-01-02', 'NaN'::DOUBLE, NULL);",
+                )
+            })
+            .await
+            .expect("DDL/INSERT via FFI");
+        assert_eq!(ddl_res, Value::Array(Vec::new()));
+
+        let rows_val = pool
+            .eval_ui_conn_cancellable(5_000, |con| {
+                execute_run_sql_on_ffi_con(con, "SELECT * FROM ffi_types_t")
+            })
+            .await
+            .expect("SELECT via FFI");
+        let rows = rows_val.as_array().expect("rows array");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["id"], json!(1));
+        assert_eq!(row["big"], json!("123456789012345678901234567890"));
+        assert_eq!(row["dec"], json!("42.75"));
+        assert!(row["ts"].is_i64());
+        assert_eq!(row["raw"], json!("0xdeadbeef"));
+        assert!(row["d"].is_i64());
+        assert_eq!(row["f"], json!("NaN"));
+        assert_eq!(row["txt"], Value::Null);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

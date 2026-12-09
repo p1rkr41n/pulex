@@ -162,7 +162,8 @@ async fn test_workspace_add_folder_recursive() {
 
     fs::write(scan_root.join("root.csv"), "a\n1\n").unwrap();
     fs::write(sub_dir.join("child.jsonl"), "{\"msg\":\"ok\"}\n").unwrap();
-    fs::write(sub_dir.join("ignored.txt"), "text").unwrap(); // unsupported, should be skipped
+    fs::write(sub_dir.join("notes.txt"), "text log line\n").unwrap(); // supported in v3.1.0
+    fs::write(sub_dir.join("ignored.bin"), [0u8, 1, 2, 3]).unwrap(); // unsupported, should be skipped
 
     let add_folder_res = handle_add_folder(
         &state,
@@ -175,8 +176,10 @@ async fn test_workspace_add_folder_recursive() {
     .unwrap();
 
     assert!(add_folder_res.success);
-    assert_eq!(add_folder_res.count, 2); // root.csv and child.jsonl
-    assert_eq!(add_folder_res.added_files.len(), 2);
+    assert_eq!(add_folder_res.count, 3); // root.csv, child.jsonl, and notes.txt
+    assert_eq!(add_folder_res.added_files.len(), 3);
+    assert!(add_folder_res.added_files.iter().any(|x| x.file_name == "notes.txt"));
+    assert!(!add_folder_res.added_files.iter().any(|x| x.file_name == "ignored.bin"));
 
     // Verify metadata was captured
     let f = add_folder_res.added_files.iter().find(|x| x.file_name == "child.jsonl").unwrap();

@@ -891,8 +891,8 @@ impl ParquetLedger {
 
         let mut discovered = Vec::new();
         let supported_exts: HashSet<&'static str> = [
-            "csv", "tsv", "tab", "parquet", "evtx", "json", "jsonl", "ndjson", "log", "gz",
-            "sqlite", "sqlite3", "db", "duckdb",
+            "csv", "tsv", "tab", "txt", "parquet", "evtx", "json", "jsonl", "ndjson", "log",
+            "gz", "sqlite", "sqlite3", "db", "duckdb",
         ]
         .into_iter()
         .collect();
@@ -2191,5 +2191,40 @@ mod tests {
         assert_eq!(ledger.get_project_files(&active_pid).await.len(), 2);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_add_folder_to_project_discovers_txt_files() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "pulex_ledger_txt_scan_{}_{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        let app_data_dir = base_dir.join("app_data");
+        let scan_dir = base_dir.join("logs_folder");
+        let nested_dir = scan_dir.join("nested");
+        let _ = fs::create_dir_all(&app_data_dir);
+        let _ = fs::create_dir_all(&nested_dir);
+
+        let txt_root = scan_dir.join("events.txt");
+        let txt_nested = nested_dir.join("README.TXT");
+        let ignored_bin = scan_dir.join("ignored.bin");
+        fs::write(&txt_root, "2026-01-01 00:00:00 INFO hello\n").expect("write root txt");
+        fs::write(&txt_nested, "line 1\nline 2\n").expect("write nested txt");
+        fs::write(&ignored_bin, b"\x00\x01\x02").expect("write bin");
+
+        let ledger = ParquetLedger::new(app_data_dir);
+        let pid = ledger.create_project("TxtScan", None).await.expect("create project");
+        let added = ledger
+            .add_folder_to_project(&pid, &scan_dir.to_string_lossy())
+            .await
+            .expect("scan folder");
+
+        let names: HashSet<String> = added.iter().map(|f| f.file_name.clone()).collect();
+        assert_eq!(added.len(), 2, "Expected strictly the two .txt files to be discovered");
+        assert!(names.contains("events.txt"));
+        assert!(names.contains("README.TXT"));
+
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

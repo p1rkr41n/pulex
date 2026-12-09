@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Dedicated Production Packaging Script for Pulex v3.0.0 (Tauri v2 Edition)
+    Dedicated Production Packaging Script for Pulex (Tauri v2 Edition)
     Standard: HelloKittyXamKinLung Indie Release Pipeline
 
 .DESCRIPTION
     1. Validates and compiles Vite 6 frontend bundle (`npm run build` unless -SkipFrontendBuild is set).
-    2. Compiles native Rust backend (`cargo build --release --locked`).
-    3. Verifies footprint gate (< 75 MB uncompressed; DuckDB 1.2.2 + WebView2Loader + Pulex).
+    2. Compiles native Rust backend (`cargo +$Toolchain build --release --locked`).
+    3. Verifies footprint gate (< 55.0 MB uncompressed; DuckDB 1.2.2 + WebView2Loader + Pulex).
     4. Packages ONLY `Pulex-<version>-x64-portable.exe` and `Pulex-<version>-x64-portable.zip`
        (zero duplicate binaries inside ZIP or across historical versions).
     5. Generates Winget 1.6.0 `HelloKittyXamKinLung.Pulex.yaml` (zip + nested portable) and `SHA256SUMS.txt`.
@@ -15,8 +15,9 @@
 
 param (
     [string]$AppName = "Pulex",
-    [string]$Version = "3.0.4",
+    [string]$Version = "3.1.0",
     [string]$Publisher = "HelloKittyXamKinLung",
+    [string]$Toolchain = "stable-x86_64-pc-windows-msvc",
     [switch]$SkipFrontendBuild = $false,
     [switch]$SkipBackendBuild = $false
 )
@@ -37,7 +38,7 @@ $releasesDir = "$projectRoot\releases"
 
 Write-Output "======================================================================"
 Write-Output "  PULEX TAURI v2 PRODUCTION PACKAGING PIPELINE"
-Write-Output "  App: $AppName | Version: $Version | Publisher: $Publisher"
+Write-Output "  App: $AppName | Version: $Version | Publisher: $Publisher | Toolchain: $Toolchain"
 Write-Output "======================================================================"
 
 # 1. Build Vite Frontend Production Bundle
@@ -66,13 +67,13 @@ Write-Output "           Frontend bundle verified in dist/"
 # 2. Compile Native Rust Backend
 Set-Location $srcTauriDir
 if (-not $SkipBackendBuild) {
-    Write-Output "[STEP 2/6] Compiling Native Rust Core with cargo build --release --locked..."
-    $outLog = Join-Path $env:TEMP "pulex_cargo_release_out.log"
-    $errLog = Join-Path $env:TEMP "pulex_cargo_release_err.log"
-    $proc = Start-Process -FilePath "$cargoPath\cargo.exe" -ArgumentList @("build", "--release", "--locked") -WorkingDirectory $srcTauriDir -RedirectStandardOutput $outLog -RedirectStandardError $errLog -NoNewWindow -PassThru -Wait
-    if ($proc.ExitCode -ne 0) {
-        if (Test-Path $errLog) { Get-Content $errLog -Tail 40 | Write-Output }
-        throw "ERROR: cargo build --release --locked failed with exit code $($proc.ExitCode)!"
+    Write-Output "[STEP 2/6] Compiling Native Rust Core with cargo +$Toolchain build --release --locked..."
+    $env:VCToolsTelemetryEnabled = "0"
+    $proc = Start-Process -FilePath "$cargoPath\cargo.exe" -ArgumentList @("+$Toolchain", "build", "--release", "--locked") -WorkingDirectory $srcTauriDir -NoNewWindow -PassThru
+    $null = $proc.Handle
+    $proc.WaitForExit()
+    if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+        throw "ERROR: cargo +$Toolchain build --release --locked failed with exit code $($proc.ExitCode)!"
     }
 }
 else {
@@ -124,6 +125,13 @@ Get-ChildItem -Path $releasesDir -File -ErrorAction SilentlyContinue | ForEach-O
     ) {
         Write-Output "           Pruning historical/duplicate artifact: $n"
         Remove-Item $_.FullName -Force
+    }
+}
+
+Get-ChildItem -Path $releasesDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.Name -like "pulexAppData_*" -or $_.Name -eq "qa_reports") {
+        Write-Output "           Pruning stray runtime directory: $($_.Name)"
+        Remove-Item $_.FullName -Recurse -Force
     }
 }
 

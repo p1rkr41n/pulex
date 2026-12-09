@@ -6,8 +6,9 @@
 
 use crate::engine::DuckDbEnginePool;
 use crate::portable::{save_config, ToadConfig};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -38,6 +39,39 @@ pub struct DerivedViewSpec {
     pub source_column: Option<String>,
     pub regex_pattern: Option<String>,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// Atomically persist the derived views registry to `derived_views.json`
+/// via `.tmp.<pid>` + `sync_all` + `rename` (cleaning up `.tmp.<pid>` on failure).
+pub fn persist_derived_views_atomic(
+    portable_dir: &Path,
+    map: &HashMap<String, DerivedViewSpec>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(portable_dir)
+        .map_err(|e| format!("Failed to create portable directory: {}", e))?;
+    let json_str = serde_json::to_string_pretty(map)
+        .map_err(|e| format!("Failed to serialize derived_views.json: {}", e))?;
+
+    let target_path = portable_dir.join("derived_views.json");
+    let tmp_path = portable_dir.join(format!("derived_views.json.tmp.{}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(json_str.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, &target_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to persist derived_views.json atomically: {}", err));
+    }
+
+    Ok(())
 }
 
 /// Core thread-safe application state managed by Tauri runtime
@@ -133,15 +167,65 @@ impl AppState {
         }
     }
 
-    /// Persist derived_views registry to `derived_views.json`
+    /// Atomically persist derived_views registry to `derived_views.json` before committing in memory
     pub async fn register_derived_view(&self, spec: DerivedViewSpec) -> Result<(), String> {
         let mut map = self.derived_views.write().await;
-        map.insert(spec.view_name.clone(), spec);
-        let derived_path = self.portable_dir.join("derived_views.json");
-        if let Ok(json_str) = serde_json::to_string_pretty(&*map) {
-            let _ = std::fs::write(&derived_path, json_str);
-        }
+        let mut candidate = map.clone();
+        candidate.insert(spec.view_name.clone(), spec);
+        persist_derived_views_atomic(&self.portable_dir, &candidate)?;
+        *map = candidate;
         Ok(())
+    }
+
+    /// Remove all derived views belonging to `project_id` plus any transitive dependent derived views,
+    /// persisting atomically before committing in memory. Returns the removed view names.
+    pub async fn remove_derived_views_for_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut map = self.derived_views.write().await;
+        let mut to_remove: HashSet<String> = map
+            .iter()
+            .filter(|(_, spec)| spec.project_id.as_deref() == Some(project_id))
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        loop {
+            let mut added = false;
+            for (name, spec) in map.iter() {
+                if !to_remove.contains(name) && to_remove.contains(&spec.base_table) {
+                    to_remove.insert(name.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        if to_remove.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut candidate = map.clone();
+        for name in &to_remove {
+            candidate.remove(name);
+        }
+        persist_derived_views_atomic(&self.portable_dir, &candidate)?;
+        *map = candidate;
+
+        let mut removed: Vec<String> = to_remove.into_iter().collect();
+        removed.sort();
+        Ok(removed)
+    }
+
+    /// Clear all registered derived views, persisting `{}` atomically to `derived_views.json`.
+    pub async fn clear_all_derived_views(&self) -> Result<Vec<String>, String> {
+        let mut map = self.derived_views.write().await;
+        persist_derived_views_atomic(&self.portable_dir, &HashMap::new())?;
+        let mut removed: Vec<String> = map.drain().map(|(k, _)| k).collect();
+        removed.sort();
+        Ok(removed)
     }
 
     /// Look up a registered derived view by name
@@ -318,6 +402,175 @@ mod tests {
 
         state.clear_all_view_parquet_paths().await;
         assert!(state.get_view_parquet_path("tbl_e5609dd9").await.is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_derived_views_atomic_persistence_and_backward_compat_deserialization() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_derived_compat_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // Legacy derived_views.json without projectId and with explicit projectId: null
+        let legacy_json = r#"{
+            "legacy_no_pid": {
+                "viewName": "legacy_no_pid",
+                "baseTable": "tbl_1",
+                "sqlDdl": "CREATE VIEW legacy_no_pid AS SELECT 1",
+                "sourceColumn": null,
+                "regexPattern": null,
+                "createdAtMs": 100
+            },
+            "legacy_null_pid": {
+                "viewName": "legacy_null_pid",
+                "baseTable": "tbl_2",
+                "sqlDdl": "CREATE VIEW legacy_null_pid AS SELECT 2",
+                "sourceColumn": null,
+                "regexPattern": null,
+                "createdAtMs": 101,
+                "projectId": null
+            }
+        }"#;
+        std::fs::write(temp_dir.join("derived_views.json"), legacy_json).unwrap();
+
+        let state = AppState::new(temp_dir.clone(), ToadConfig::default());
+        assert_eq!(
+            state
+                .get_derived_view("legacy_no_pid")
+                .await
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(
+            state
+                .get_derived_view("legacy_null_pid")
+                .await
+                .unwrap()
+                .project_id,
+            None
+        );
+
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "proj_a_v1".to_string(),
+                base_table: "tbl_a".to_string(),
+                sql_ddl: "CREATE VIEW proj_a_v1 AS SELECT 3".to_string(),
+                source_column: Some("msg".to_string()),
+                regex_pattern: None,
+                created_at_ms: 200,
+                project_id: Some("projA".to_string()),
+            })
+            .await
+            .expect("atomic register_derived_view should succeed");
+
+        assert!(temp_dir.join("derived_views.json").exists());
+        assert!(!temp_dir
+            .join(format!("derived_views.json.tmp.{}", std::process::id()))
+            .exists());
+
+        let persisted: HashMap<String, DerivedViewSpec> = serde_json::from_str(
+            &std::fs::read_to_string(temp_dir.join("derived_views.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted["proj_a_v1"].project_id.as_deref(), Some("projA"));
+        assert_eq!(persisted.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_remove_derived_views_for_project_transitive_and_clear_all() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_derived_prune_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let state = AppState::new(temp_dir.clone(), ToadConfig::default());
+
+        // Project A root + transitive chained child (even if child lost project_id)
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_a1".to_string(),
+                base_table: "tbl_a".to_string(),
+                sql_ddl: "SELECT 1".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 1,
+                project_id: Some("projA".to_string()),
+            })
+            .await
+            .unwrap();
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_a2".to_string(),
+                base_table: "v_a1".to_string(),
+                sql_ddl: "SELECT 2".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 2,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_a3".to_string(),
+                base_table: "v_a2".to_string(),
+                sql_ddl: "SELECT 3".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 3,
+                project_id: Some("projA".to_string()),
+            })
+            .await
+            .unwrap();
+
+        // Project B view must remain untouched
+        state
+            .register_derived_view(DerivedViewSpec {
+                view_name: "v_b1".to_string(),
+                base_table: "tbl_b".to_string(),
+                sql_ddl: "SELECT 4".to_string(),
+                source_column: None,
+                regex_pattern: None,
+                created_at_ms: 4,
+                project_id: Some("projB".to_string()),
+            })
+            .await
+            .unwrap();
+
+        let removed = state
+            .remove_derived_views_for_project("projA")
+            .await
+            .expect("prune projA");
+        assert_eq!(
+            removed,
+            vec!["v_a1".to_string(), "v_a2".to_string(), "v_a3".to_string()]
+        );
+        assert!(state.get_derived_view("v_a1").await.is_none());
+        assert!(state.get_derived_view("v_a2").await.is_none());
+        assert!(state.get_derived_view("v_a3").await.is_none());
+        assert!(state.get_derived_view("v_b1").await.is_some());
+
+        // Reload from disk to verify atomic persistence
+        let state_reloaded = AppState::new(temp_dir.clone(), ToadConfig::default());
+        assert!(state_reloaded.get_derived_view("v_a1").await.is_none());
+        assert!(state_reloaded.get_derived_view("v_b1").await.is_some());
+
+        // Clear all derived views
+        let cleared = state.clear_all_derived_views().await.expect("clear all");
+        assert_eq!(cleared, vec!["v_b1".to_string()]);
+        assert!(state.get_derived_view("v_b1").await.is_none());
+        let disk_json = std::fs::read_to_string(temp_dir.join("derived_views.json")).unwrap();
+        let disk_map: HashMap<String, DerivedViewSpec> = serde_json::from_str(&disk_json).unwrap();
+        assert!(disk_map.is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -1663,7 +1663,7 @@ async function runSettingsMenuTests() {
     const aboutSrc = fs.readFileSync(aboutPath, "utf8");
     assert.ok(aboutSrc.includes("Dialog"), "AboutDialog.tsx must use Blueprint Dialog");
     assert.ok(aboutSrc.includes("toad:get_setup_info"), "AboutDialog.tsx must query toad:get_setup_info");
-    assert.ok(aboutSrc.includes("3.0.4"), "AboutDialog.tsx must include fallback version 3.0.4");
+    assert.ok(aboutSrc.includes("3.1.0"), "AboutDialog.tsx must include fallback version 3.1.0");
     assert.ok(aboutSrc.includes("openFeedback"), "AboutDialog.tsx must wire Send Feedback action");
 
     const toasterPath = path.resolve(WORKSPACE_ROOT, "src/appToaster.ts");

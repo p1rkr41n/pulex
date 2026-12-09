@@ -219,6 +219,53 @@ import {
   openFirstDataset,
 } from "./appCommands";
 
+export function resolveSingleInstanceArgs(args: string[], cwd?: string): string[] {
+  if (!Array.isArray(args)) {
+    return [];
+  }
+
+  const rawCwd = typeof cwd === "string" ? cwd.trim() : "";
+  const sep = rawCwd.includes("\\") ? "\\" : "/";
+  let baseCwd = "";
+  if (rawCwd.length > 0) {
+    if (/^[A-Za-z]:[\\/]+$/.test(rawCwd)) {
+      baseCwd = rawCwd.slice(0, 2) + sep;
+    } else if (rawCwd === "/") {
+      baseCwd = "/";
+    } else {
+      baseCwd = rawCwd.replace(/[\\/]+$/, "");
+    }
+  }
+
+  const resolved: string[] = [];
+  for (const item of args.slice(1)) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.startsWith("-")) continue;
+
+    const isAbsolute =
+      /^[A-Za-z]:[\\/]/.test(trimmed) ||
+      /^[A-Za-z]:/.test(trimmed) ||
+      /^(\\\\|\/\/)/.test(trimmed) ||
+      trimmed.startsWith("/");
+
+    if (isAbsolute || !baseCwd) {
+      resolved.push(trimmed);
+      continue;
+    }
+
+    const rel = trimmed.replace(/^(?:\.[\\/])+/, "");
+    if (!rel) continue;
+    const joined =
+      baseCwd.endsWith("/") || baseCwd.endsWith("\\")
+        ? `${baseCwd}${rel}`
+        : `${baseCwd}${sep}${rel}`;
+    resolved.push(joined);
+  }
+
+  return resolved;
+}
+
 async function bootstrap() {
   log.setLevel(log.levels.TRACE);
   forwardLogToBackend("info", "Pulex Desktop Frontend bootstrap started");
@@ -352,13 +399,14 @@ async function bootstrap() {
     // Single-Instance Forwarding & Startup CLI / Secondary Window Launch
     // =========================================================================
     bridge.onEvent("toad:single-instance-open", (payload: any) => {
-      const rawArgs: string[] = Array.isArray(payload?.args)
-        ? payload.args.slice(1)
+      const argList: string[] = Array.isArray(payload?.args)
+        ? payload.args
         : Array.isArray(payload)
-          ? payload.slice(1)
+          ? payload
           : [];
-      if (rawArgs.length > 0) {
-        void ingestAndOpenPaths(rawArgs, stateRef);
+      const resolvedPaths = resolveSingleInstanceArgs(argList, payload?.cwd);
+      if (resolvedPaths.length > 0) {
+        void ingestAndOpenPaths(resolvedPaths, stateRef);
       }
     });
 

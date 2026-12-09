@@ -8,8 +8,10 @@
 //! - Registers the runtime `bin/` directory with Windows via `SetDllDirectoryW`.
 
 use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Read};
 use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_dll_meta.rs"));
@@ -84,13 +86,42 @@ pub fn resolve_runtime_bin_dir(app_data_dir: &Path) -> Result<PathBuf, String> {
     ))
 }
 
-/// Extract a single gzip-compressed DLL payload into `bin_dir/dll_name` if missing or size-mismatched.
+/// Compute the lowercase hex SHA-256 digest of a file using streaming 64 KB reads
+/// and compare it case-insensitively against `expected_hex`.
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> bool {
+    let expected = expected_hex.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return false,
+        }
+    }
+    let digest = hasher.finalize();
+    let mut actual_hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(&mut actual_hex, "{:02x}", b);
+    }
+    actual_hex.eq_ignore_ascii_case(expected)
+}
+
+/// Extract a single gzip-compressed DLL payload into `bin_dir/dll_name` if missing,
+/// size-mismatched, or SHA-256-mismatched.
 /// Uses a PID-scoped temporary file + atomic rename so concurrent launches never see partial DLLs.
 pub fn extract_dll_if_needed(
     bin_dir: &Path,
     dll_name: &str,
     gz_bytes: &[u8],
     expected_len: u64,
+    expected_sha256: &str,
 ) -> Result<PathBuf, String> {
     let target_path = bin_dir.join(dll_name);
     if gz_bytes.is_empty() || expected_len == 0 {
@@ -98,28 +129,79 @@ pub fn extract_dll_if_needed(
     }
 
     if let Ok(meta) = fs::metadata(&target_path) {
-        if meta.len() == expected_len {
+        if meta.len() == expected_len
+            && (expected_sha256.is_empty() || verify_file_sha256(&target_path, expected_sha256))
+        {
             return Ok(target_path);
         }
     }
 
     let tmp_path = bin_dir.join(format!("{}.tmp.{}", dll_name, std::process::id()));
-    {
+    let decompress_res: Result<(u64, String), String> = (|| {
         let mut decoder = GzDecoder::new(gz_bytes);
         let out_file = File::create(&tmp_path)
             .map_err(|e| format!("Failed to create temp DLL {}: {}", tmp_path.display(), e))?;
         let mut writer = BufWriter::with_capacity(256 * 1024, out_file);
-        io::copy(&mut decoder, &mut writer)
-            .map_err(|e| format!("Failed to decompress {}: {}", dll_name, e))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut total_bytes: u64 = 0;
+
+        loop {
+            let n = decoder
+                .read(&mut buf)
+                .map_err(|e| format!("Failed to decompress {}: {}", dll_name, e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            io::Write::write_all(&mut writer, &buf[..n])
+                .map_err(|e| format!("Failed to write temp DLL {}: {}", dll_name, e))?;
+            total_bytes = total_bytes.saturating_add(n as u64);
+        }
         io::Write::flush(&mut writer)
             .map_err(|e| format!("Failed to flush {}: {}", dll_name, e))?;
+
+        let digest = hasher.finalize();
+        let mut actual_hex = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            let _ = write!(&mut actual_hex, "{:02x}", b);
+        }
+        Ok((total_bytes, actual_hex))
+    })();
+
+    let (actual_len, actual_sha256) = match decompress_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    if actual_len != expected_len {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Decompressed byte length mismatch for {}: expected {} bytes, got {}",
+            dll_name, expected_len, actual_len
+        ));
+    }
+
+    if !expected_sha256.is_empty() && !actual_sha256.eq_ignore_ascii_case(expected_sha256.trim()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Decompressed SHA-256 mismatch for {}: expected {}, got {}",
+            dll_name,
+            expected_sha256.trim(),
+            actual_sha256
+        ));
     }
 
     if let Err(rename_err) = fs::rename(&tmp_path, &target_path) {
         // Another instance may have extracted and locked the exact same DLL concurrently
         let _ = fs::remove_file(&tmp_path);
         if let Ok(meta) = fs::metadata(&target_path) {
-            if meta.len() == expected_len {
+            if meta.len() == expected_len
+                && (expected_sha256.is_empty() || verify_file_sha256(&target_path, expected_sha256))
+            {
                 return Ok(target_path);
             }
         }
@@ -137,8 +219,20 @@ pub fn extract_dll_if_needed(
 /// in Windows' DLL search path before any delay-loaded symbol is invoked.
 pub fn ensure_runtime_dlls_loaded(app_data_dir: &Path) -> Result<PathBuf, String> {
     let bin_dir = resolve_runtime_bin_dir(app_data_dir)?;
-    extract_dll_if_needed(&bin_dir, "duckdb.dll", DUCKDB_DLL_GZ, DUCKDB_DLL_LEN)?;
-    extract_dll_if_needed(&bin_dir, "WebView2Loader.dll", WEBVIEW2_DLL_GZ, WEBVIEW2_DLL_LEN)?;
+    extract_dll_if_needed(
+        &bin_dir,
+        "duckdb.dll",
+        DUCKDB_DLL_GZ,
+        DUCKDB_DLL_LEN,
+        DUCKDB_DLL_SHA256,
+    )?;
+    extract_dll_if_needed(
+        &bin_dir,
+        "WebView2Loader.dll",
+        WEBVIEW2_DLL_GZ,
+        WEBVIEW2_DLL_LEN,
+        WEBVIEW2_DLL_SHA256,
+    )?;
     register_dll_directory(&bin_dir)?;
     Ok(bin_dir)
 }
@@ -150,6 +244,15 @@ mod tests {
     use flate2::Compression;
     use std::io::Write;
 
+    fn sha256_hex_bytes(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            let _ = write!(&mut hex, "{:02x}", b);
+        }
+        hex
+    }
+
     #[test]
     fn test_extract_single_dll_gzip_and_idempotency() {
         let tmp = std::env::temp_dir().join("pulex_runtime_dll_unit_test");
@@ -157,17 +260,70 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
 
         let payload = b"MZ_SYNTHETIC_DLL_PAYLOAD_FOR_PULEX_TEST_1234567890";
+        let expected_sha = sha256_hex_bytes(payload);
         let mut enc = GzEncoder::new(Vec::new(), Compression::best());
         enc.write_all(payload).unwrap();
         let gz = enc.finish().unwrap();
 
-        let out = extract_dll_if_needed(&tmp, "synthetic.dll", &gz, payload.len() as u64).unwrap();
+        let out = extract_dll_if_needed(
+            &tmp,
+            "synthetic.dll",
+            &gz,
+            payload.len() as u64,
+            &expected_sha,
+        )
+        .unwrap();
         assert!(out.is_file());
         assert_eq!(fs::read(&out).unwrap(), payload);
+        assert!(verify_file_sha256(&out, &expected_sha));
 
         // Second call should hit fast-path idempotency without error
-        let out2 = extract_dll_if_needed(&tmp, "synthetic.dll", &gz, payload.len() as u64).unwrap();
+        let out2 = extract_dll_if_needed(
+            &tmp,
+            "synthetic.dll",
+            &gz,
+            payload.len() as u64,
+            &expected_sha,
+        )
+        .unwrap();
         assert_eq!(out, out2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_tampered_same_length_dll_detected_and_replaced() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pulex_runtime_dll_tamper_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let legit_payload = b"MZ_LEGITIMATE_PULEX_RUNTIME_DLL_PAYLOAD_0001";
+        let expected_sha = sha256_hex_bytes(legit_payload);
+        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(legit_payload).unwrap();
+        let gz = enc.finish().unwrap();
+
+        // Pre-populate disk with a tampered DLL of the exact same byte length
+        let tampered_payload = b"MZ_TAMPERED_XXPULEX_RUNTIME_DLL_PAYLOAD_9999";
+        assert_eq!(tampered_payload.len(), legit_payload.len());
+        let target_path = tmp.join("tamper.dll");
+        fs::write(&target_path, tampered_payload).unwrap();
+        assert!(!verify_file_sha256(&target_path, &expected_sha));
+
+        let restored = extract_dll_if_needed(
+            &tmp,
+            "tamper.dll",
+            &gz,
+            legit_payload.len() as u64,
+            &expected_sha,
+        )
+        .unwrap();
+        assert_eq!(restored, target_path);
+        assert_eq!(fs::read(&target_path).unwrap(), legit_payload);
+        assert!(verify_file_sha256(&target_path, &expected_sha));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -178,12 +334,32 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         let bin_dir = resolve_runtime_bin_dir(&tmp).unwrap();
         if DUCKDB_DLL_LEN > 0 {
-            let p = extract_dll_if_needed(&bin_dir, "duckdb.dll", DUCKDB_DLL_GZ, DUCKDB_DLL_LEN).unwrap();
+            let p = extract_dll_if_needed(
+                &bin_dir,
+                "duckdb.dll",
+                DUCKDB_DLL_GZ,
+                DUCKDB_DLL_LEN,
+                DUCKDB_DLL_SHA256,
+            )
+            .unwrap();
             assert_eq!(fs::metadata(&p).unwrap().len(), DUCKDB_DLL_LEN);
+            if !DUCKDB_DLL_SHA256.is_empty() {
+                assert!(verify_file_sha256(&p, DUCKDB_DLL_SHA256));
+            }
         }
         if WEBVIEW2_DLL_LEN > 0 {
-            let p = extract_dll_if_needed(&bin_dir, "WebView2Loader.dll", WEBVIEW2_DLL_GZ, WEBVIEW2_DLL_LEN).unwrap();
+            let p = extract_dll_if_needed(
+                &bin_dir,
+                "WebView2Loader.dll",
+                WEBVIEW2_DLL_GZ,
+                WEBVIEW2_DLL_LEN,
+                WEBVIEW2_DLL_SHA256,
+            )
+            .unwrap();
             assert_eq!(fs::metadata(&p).unwrap().len(), WEBVIEW2_DLL_LEN);
+            if !WEBVIEW2_DLL_SHA256.is_empty() {
+                assert!(verify_file_sha256(&p, WEBVIEW2_DLL_SHA256));
+            }
         }
         let _ = fs::remove_dir_all(&tmp);
     }

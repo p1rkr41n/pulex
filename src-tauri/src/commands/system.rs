@@ -47,12 +47,15 @@ pub async fn handle_init_main<R: Runtime>(
     state: &AppState,
 ) -> Result<Value, String> {
     let cfg = state.get_config().await;
-    tracing::info!("toad:init_main invoked - Pulex Core v3.0.4 ready");
+    tracing::info!(
+        "toad:init_main invoked - Pulex Core v{} ready",
+        env!("CARGO_PKG_VERSION")
+    );
 
     Ok(json!({
         "status": "ready",
         "product": "Pulex",
-        "version": "3.0.4",
+        "version": env!("CARGO_PKG_VERSION"),
         "portableDir": state.portable_dir.to_string_lossy(),
         "config": cfg,
     }))
@@ -370,9 +373,22 @@ pub async fn handle_export_file(state: &AppState, payload: Value) -> Result<Valu
     };
 
     let copy_sql = format!("COPY ({}) TO '{}' {};", source_sql, safe_dst, copy_opts);
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .or_else(|| payload.get("timeout_ms"))
+        .and_then(|v| v.as_u64())
+        .filter(|&t| t > 0)
+        .unwrap_or(600_000);
     let pool = state.get_duckdb_pool().await;
-    pool.eval_ui_conn(move |conn| conn.execute_batch(&copy_sql).map_err(|e| e.to_string()))
-        .await?;
+    if let Err(e) = pool
+        .eval_ui_conn_cancellable(timeout_ms, move |con| {
+            crate::engine::duckdb_pool::execute_batch_ffi(con, &copy_sql)
+        })
+        .await
+    {
+        let _ = std::fs::remove_file(&target_path);
+        return Err(e);
+    }
 
     let bytes = std::fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
     Ok(json!({
@@ -477,7 +493,7 @@ pub async fn handle_save_workspace<R: Runtime>(
         let enriched = json!({
             "tadFileFormatVersion": 2,
             "application": "Pulex",
-            "version": "3.0.4",
+            "version": env!("CARGO_PKG_VERSION"),
             "savedAtMs": crate::ledger::parquet_ledger::current_time_ms(),
             "contents": contents,
             "activeProjectId": active_pid,
@@ -953,6 +969,41 @@ mod tests {
         assert_eq!(null_res["success"], true);
         let null_text = std::fs::read_to_string(&null_csv).unwrap();
         assert!(null_text.contains("77"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_export_file_timeout_cleans_up_partial_file() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_export_timeout_{}",
+            generate_project_id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = AppState::new(temp_dir.clone(), ToadConfig::default());
+
+        let out_path = temp_dir.join("aborted_export.csv");
+        // Seed a pre-existing/partial file to verify cleanup on watchdog timeout
+        std::fs::write(&out_path, "partial").unwrap();
+
+        let res = handle_export_file(
+            &state,
+            json!({
+                "exportPath": out_path.to_string_lossy(),
+                "exportFormat": "csv",
+                "timeoutMs": 150,
+                "sql": "SELECT (a.range + b.range) AS v FROM range(10000000) a, range(1000) b"
+            }),
+        )
+        .await;
+
+        assert!(res.is_err(), "Expected slow export to time out at 150ms");
+        let err = res.unwrap_err();
+        assert!(err.contains("timed out"), "Expected timeout error, got: {}", err);
+        assert!(
+            !out_path.exists(),
+            "Partial export target file must be removed on timeout/error"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

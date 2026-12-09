@@ -1054,6 +1054,22 @@ pub async fn create_derived_view_with_state(
         _ => None,
     };
 
+    let project_id = if let Some(parent_pid) = state
+        .get_derived_view(&req.base_table)
+        .await
+        .and_then(|parent| parent.project_id)
+    {
+        Some(parent_pid)
+    } else {
+        let ledger = state.parquet_ledger.read().await;
+        let pid = ledger.get_active_project_id().await;
+        if pid.is_empty() {
+            None
+        } else {
+            Some(pid)
+        }
+    };
+
     let spec = DerivedViewSpec {
         view_name: view_name.clone(),
         base_table: req.base_table.clone(),
@@ -1061,6 +1077,7 @@ pub async fn create_derived_view_with_state(
         source_column: Some(req.target_column.clone()),
         regex_pattern: regex_pattern_opt,
         created_at_ms: current_time_ms(),
+        project_id,
     };
     state.register_derived_view(spec).await?;
 
@@ -1524,6 +1541,7 @@ mod tests {
                 source_column: None,
                 regex_pattern: None,
                 created_at_ms: 0,
+                project_id: None,
             })
             .await
             .unwrap();
@@ -1535,6 +1553,7 @@ mod tests {
                 source_column: None,
                 regex_pattern: None,
                 created_at_ms: 0,
+                project_id: None,
             })
             .await
             .unwrap();

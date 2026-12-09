@@ -3,7 +3,7 @@
 //! Features:
 //! - Portable directory resolution (`pulexAppData_[5chars]`) & `config.ini` management
 //! - AppState concurrency, Derived View registry, & panic guard
-//! - Native OS plugins (single instance, window state, dialog, opener, clipboard, fs)
+//! - Native OS plugins (single instance, dialog, opener, clipboard, fs) & portable window state
 //! - In-app Settings menu & keyboard shortcut architecture (no native menubar)
 //! - Command dispatcher & aliases router
 
@@ -15,6 +15,7 @@ pub mod logger;
 pub mod portable;
 pub mod runtime_dlls;
 pub mod state;
+pub mod window_state;
 
 #[cfg_attr(test, allow(unused_imports))]
 use tauri::{Emitter, Manager};
@@ -41,6 +42,10 @@ pub fn build_app() -> Result<tauri::Builder<tauri::Wry>, Box<dyn std::error::Err
         }
     }
     let _ = logger::init_logger(&paths.logs_dir, &config.system.log_level);
+    tracing::info!(
+        "Starting Pulex Desktop v{} Core Runtime...",
+        env!("CARGO_PKG_VERSION")
+    );
     let app_state = state::AppState::new(paths.app_data_dir, config);
 
     let builder = tauri::Builder::default()
@@ -64,19 +69,37 @@ pub fn build_app() -> Result<tauri::Builder<tauri::Wry>, Box<dyn std::error::Err
                 );
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_fs::init())
         .manage(app_state)
         .setup(|app| {
+            let portable_dir = app.state::<state::AppState>().portable_dir.clone();
+            if let Some(win) = app.get_webview_window("main") {
+                window_state::restore_window_state(&win, &portable_dir);
+            }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = handle.state::<state::AppState>();
                 st.attach_app_handle(handle.clone()).await;
             });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                let label = window.label();
+                if label == "main" || label.starts_with("pulex_") {
+                    let app_handle = window.app_handle();
+                    if let Some(win) = app_handle.get_webview_window(label) {
+                        let st = app_handle.state::<state::AppState>();
+                        window_state::capture_and_save_window_state(&win, &st.portable_dir);
+                    }
+                }
+            }
         })
         .invoke_handler(commands::dispatch_invoke());
 
@@ -86,19 +109,19 @@ pub fn build_app() -> Result<tauri::Builder<tauri::Wry>, Box<dyn std::error::Err
 /// Main application entry point invoked from main.rs
 #[cfg(not(test))]
 pub fn run() {
-    tracing::info!(
-        "Starting Pulex Desktop v{} Core Runtime...",
-        env!("CARGO_PKG_VERSION")
-    );
-
     match build_app() {
         Ok(builder) => {
             let app = builder
                 .build(tauri::generate_context!())
                 .expect("Failed to build Pulex Tauri v2 application");
-            app.run(|app_handle, event| {
-                if let tauri::RunEvent::Exit = event {
+            app.run(|app_handle, event| match event {
+                tauri::RunEvent::ExitRequested { .. } => {
                     let app_state = app_handle.state::<state::AppState>();
+                    window_state::persist_all_open_windows(app_handle, &app_state.portable_dir);
+                }
+                tauri::RunEvent::Exit => {
+                    let app_state = app_handle.state::<state::AppState>();
+                    window_state::persist_all_open_windows(app_handle, &app_state.portable_dir);
                     let temp_dir = app_state.portable_dir.join("temp");
                     let _ = portable::cleanup_spill_artifacts(&temp_dir);
                     let cfg = app_state.config.blocking_read().clone();
@@ -107,6 +130,7 @@ pub fn run() {
                         let _ = portable::clean_temp_dir(&temp_dir);
                     }
                 }
+                _ => {}
             });
         }
         Err(e) => {

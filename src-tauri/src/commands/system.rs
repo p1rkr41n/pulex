@@ -331,7 +331,12 @@ pub async fn handle_export_file(state: &AppState, payload: Value) -> Result<Valu
                 .to_lowercase()
         });
 
-    let source_sql = if let Some(qval) = payload.get("queryExp").or_else(|| payload.get("query")) {
+    let source_sql = if let Some(vr_val) = payload.get("viewRequest").filter(|v| !v.is_null()) {
+        let vr: crate::engine::view_planner::FetchViewPageRequest =
+            serde_json::from_value(vr_val.clone())
+                .map_err(|e| format!("Invalid viewRequest in toad:export_file: {}", e))?;
+        crate::engine::view_planner::compile_export_sql_from_view_request(state, vr).await?
+    } else if let Some(qval) = payload.get("queryExp").or_else(|| payload.get("query")) {
         let qrep = QueryExpCompiler::parse_query_exp(qval)?;
         QueryExpCompiler::compile(&qrep, None, None)?
     } else if let Some(sql) = payload.get("sql").and_then(|v| v.as_str()) {
@@ -873,5 +878,82 @@ mod tests {
             1.0
         );
         assert_eq!(parse_zoom_factor_payload(&json!({ "factor": null })), 1.0);
+    }
+
+    #[tokio::test]
+    async fn test_export_file_prioritizes_view_request_and_ignores_null_view_request() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_export_vr_{}",
+            generate_project_id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = AppState::new(temp_dir.clone(), ToadConfig::default());
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"exp_vr\" (id INTEGER, msg VARCHAR, hidden_tag VARCHAR);
+                 INSERT INTO \"exp_vr\" VALUES
+                   (1, 'alpha', 'keep'),
+                   (2, 'beta', 'drop'),
+                   (3, 'gamma', 'keep');",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("seed exp_vr");
+
+        // 1. viewRequest present -> exports filtered/projected view even when query is also passed
+        let vr_csv = temp_dir.join("vr.csv");
+        let vr_res = handle_export_file(
+            &state,
+            json!({
+                "exportPath": vr_csv.to_string_lossy(),
+                "exportFormat": "csv",
+                "query": { "operator": "table", "tableName": "exp_vr" },
+                "viewRequest": {
+                    "baseQuery": { "operator": "table", "tableName": "exp_vr" },
+                    "displayColumns": ["id", "msg"],
+                    "filterExp": {
+                        "expType": "FilterExp",
+                        "op": "AND",
+                        "opArgs": [{
+                            "expType": "BinRelExp",
+                            "op": "EQ",
+                            "lhs": { "expType": "ColRef", "colName": "hidden_tag" },
+                            "rhs": { "expType": "ConstVal", "val": "keep" }
+                        }]
+                    },
+                    "sortKey": [["id", false]],
+                    "showRecordCount": false
+                }
+            }),
+        )
+        .await
+        .expect("viewRequest export should succeed");
+        assert_eq!(vr_res["success"], true);
+        let vr_text = std::fs::read_to_string(&vr_csv).unwrap();
+        assert!(vr_text.contains("gamma"));
+        assert!(vr_text.contains("alpha"));
+        assert!(!vr_text.contains("beta"));
+        assert!(!vr_text.contains("hidden_tag"));
+
+        // 2. viewRequest: null -> falls back to sql/query branch cleanly
+        let null_csv = temp_dir.join("null_vr.csv");
+        let null_res = handle_export_file(
+            &state,
+            json!({
+                "exportPath": null_csv.to_string_lossy(),
+                "exportFormat": "csv",
+                "viewRequest": null,
+                "sql": "SELECT 77 AS code"
+            }),
+        )
+        .await
+        .expect("null viewRequest should fall back to sql");
+        assert_eq!(null_res["success"], true);
+        let null_text = std::fs::read_to_string(&null_csv).unwrap();
+        assert!(null_text.contains("77"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

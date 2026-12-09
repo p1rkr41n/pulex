@@ -429,6 +429,7 @@ async function bootstrap() {
           format: exportFormat,
           exportFormat,
           query: queryObj,
+          viewRequest: vs?.queryView?.viewRequest ?? null,
           parquetExportOptions,
         });
 

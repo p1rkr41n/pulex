@@ -1,2 +1,2 @@
-2515eb7e55647f8276d1ddcd9eb436f4cd21dc6782bce15b32a986280368ab81  Pulex-3.0.4-x64-portable.exe
-22e39cf0c1b67edb31a0fb568ac6f43eb3bbf3bb71e43e6a42429ec9922f9076  Pulex-3.0.4-x64-portable.zip
+3e9cf4d9f59b9fd893385f2a19add40ac490cd47f7e6ff4d8a31ffb9639ba201  Pulex-3.0.4-x64-portable.exe
+f734e071b20245bb4f317351899a6fc9b22c7f0dbce4945e82dda23d88d5d642  Pulex-3.0.4-x64-portable.zip

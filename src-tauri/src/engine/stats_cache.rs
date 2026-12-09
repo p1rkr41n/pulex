@@ -3,6 +3,7 @@
 //! In-memory Column Cardinality & Summary Statistics Cache.
 //! Caches column min/max, distinct count, and null percentage to accelerate UI rendering.
 
+use crate::engine::histogram::NumericColumnHistogramDto;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -78,9 +79,28 @@ struct DistinctCacheEntry {
     last_accessed: Instant,
 }
 
+#[derive(Debug, Clone)]
+struct HistogramCacheEntry {
+    histograms: HashMap<String, NumericColumnHistogramDto>,
+    tables: Vec<String>,
+    created_at: Instant,
+    last_accessed: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct CountCacheEntry {
+    count: i64,
+    tables: Vec<String>,
+    created_at: Instant,
+    last_accessed: Instant,
+}
+
 pub struct StatsCache {
     entries: RwLock<HashMap<String, CacheEntry>>,
     distinct_entries: RwLock<HashMap<String, DistinctCacheEntry>>,
+    histogram_entries: RwLock<HashMap<String, HistogramCacheEntry>>,
+    filter_count_entries: RwLock<HashMap<String, CountCacheEntry>>,
+    view_count_entries: RwLock<HashMap<String, CountCacheEntry>>,
     ttl: Duration,
     max_entries: usize,
 }
@@ -90,6 +110,9 @@ impl StatsCache {
         Self {
             entries: RwLock::new(HashMap::new()),
             distinct_entries: RwLock::new(HashMap::new()),
+            histogram_entries: RwLock::new(HashMap::new()),
+            filter_count_entries: RwLock::new(HashMap::new()),
+            view_count_entries: RwLock::new(HashMap::new()),
             ttl,
             max_entries,
         }
@@ -162,17 +185,177 @@ impl StatsCache {
         map.remove(key);
     }
 
-    /// Invalidate all stats & distinct cache entries belonging to `table_name`
+    /// Invalidate all stats, distinct, histogram, filter count, and view count cache entries belonging to `table_name`
     pub async fn invalidate_table(&self, table_name: &str) {
         let prefix = format!("{}::", table_name);
+        let quoted = format!("\"{}\"", table_name);
         {
             let mut map = self.entries.write().await;
-            map.retain(|k, _| k != table_name && !k.starts_with(&prefix));
+            map.retain(|k, _| k != table_name && !k.starts_with(&prefix) && !k.contains(&quoted));
         }
         {
             let mut dmap = self.distinct_entries.write().await;
             dmap.retain(|k, _| !k.starts_with(&prefix));
         }
+        {
+            let mut hmap = self.histogram_entries.write().await;
+            hmap.retain(|k, entry| {
+                k != table_name
+                    && !k.starts_with(&prefix)
+                    && !entry.tables.iter().any(|t| t == table_name)
+                    && !k.contains(&quoted)
+            });
+        }
+        {
+            let mut fmap = self.filter_count_entries.write().await;
+            fmap.retain(|k, entry| {
+                k != table_name
+                    && !k.starts_with(&prefix)
+                    && !entry.tables.iter().any(|t| t == table_name)
+                    && !k.contains(&quoted)
+            });
+        }
+        {
+            let mut vmap = self.view_count_entries.write().await;
+            vmap.retain(|k, entry| {
+                k != table_name
+                    && !k.starts_with(&prefix)
+                    && !entry.tables.iter().any(|t| t == table_name)
+                    && !k.contains(&quoted)
+            });
+        }
+    }
+
+    /// Retrieve cached column histograms for a query/table cache key
+    pub async fn get_histogram(&self, key: &str) -> Option<HashMap<String, NumericColumnHistogramDto>> {
+        let mut map = self.histogram_entries.write().await;
+        if let Some(entry) = map.get_mut(key) {
+            if entry.created_at.elapsed() < self.ttl {
+                entry.last_accessed = Instant::now();
+                return Some(entry.histograms.clone());
+            } else {
+                map.remove(key);
+            }
+        }
+        None
+    }
+
+    /// Store computed column histograms with bounded LRU eviction (`self.max_entries`, `self.ttl`)
+    pub async fn insert_histogram(
+        &self,
+        key: String,
+        histograms: HashMap<String, NumericColumnHistogramDto>,
+        tables: Vec<String>,
+    ) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let mut map = self.histogram_entries.write().await;
+        if map.len() >= self.max_entries && !map.contains_key(&key) {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_accessed)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        let now = Instant::now();
+        map.insert(
+            key,
+            HistogramCacheEntry {
+                histograms,
+                tables,
+                created_at: now,
+                last_accessed: now,
+            },
+        );
+    }
+
+    async fn get_count_from(
+        &self,
+        lock: &RwLock<HashMap<String, CountCacheEntry>>,
+        key: &str,
+    ) -> Option<i64> {
+        let mut map = lock.write().await;
+        if let Some(entry) = map.get_mut(key) {
+            if entry.created_at.elapsed() < self.ttl {
+                entry.last_accessed = Instant::now();
+                return Some(entry.count);
+            } else {
+                map.remove(key);
+            }
+        }
+        None
+    }
+
+    async fn insert_count_into(
+        &self,
+        lock: &RwLock<HashMap<String, CountCacheEntry>>,
+        key: String,
+        count: i64,
+        tables: Vec<String>,
+    ) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let mut map = lock.write().await;
+        if map.len() >= self.max_entries && !map.contains_key(&key) {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_accessed)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        let now = Instant::now();
+        map.insert(
+            key,
+            CountCacheEntry {
+                count,
+                tables,
+                created_at: now,
+                last_accessed: now,
+            },
+        );
+    }
+
+    /// Retrieve cached filtered row count for a canonical filter SQL key
+    pub async fn get_filter_count(&self, key: &str) -> Option<i64> {
+        self.get_count_from(&self.filter_count_entries, key).await
+    }
+
+    /// Store filtered row count with bounded LRU eviction (`self.max_entries`, `self.ttl`)
+    pub async fn insert_filter_count(&self, key: String, count: i64, tables: Vec<String>) {
+        self.insert_count_into(&self.filter_count_entries, key, count, tables)
+            .await;
+    }
+
+    /// Retrieve cached pivoted view row count for a canonical view count SQL key
+    pub async fn get_view_count(&self, key: &str) -> Option<i64> {
+        self.get_count_from(&self.view_count_entries, key).await
+    }
+
+    /// Store pivoted view row count with bounded LRU eviction (`self.max_entries`, `self.ttl`)
+    pub async fn insert_view_count(&self, key: String, count: i64, tables: Vec<String>) {
+        self.insert_count_into(&self.view_count_entries, key, count, tables)
+            .await;
+    }
+
+    /// Current number of cached histogram entries
+    pub async fn histogram_len(&self) -> usize {
+        self.histogram_entries.read().await.len()
+    }
+
+    /// Current number of cached filter count entries
+    pub async fn filter_count_len(&self) -> usize {
+        self.filter_count_entries.read().await.len()
+    }
+
+    /// Current number of cached view count entries
+    pub async fn view_count_len(&self) -> usize {
+        self.view_count_entries.read().await.len()
     }
 
     /// Retrieve cached distinct values for `(table_name, column_id)`
@@ -226,7 +409,7 @@ impl StatsCache {
         self.distinct_entries.read().await.len()
     }
 
-    /// Clear all entries (both column stats and distinct values)
+    /// Clear all entries (column stats, distinct values, histograms, filter counts, and view counts)
     pub async fn clear(&self) {
         {
             let mut map = self.entries.write().await;
@@ -235,6 +418,18 @@ impl StatsCache {
         {
             let mut dmap = self.distinct_entries.write().await;
             dmap.clear();
+        }
+        {
+            let mut hmap = self.histogram_entries.write().await;
+            hmap.clear();
+        }
+        {
+            let mut fmap = self.filter_count_entries.write().await;
+            fmap.clear();
+        }
+        {
+            let mut vmap = self.view_count_entries.write().await;
+            vmap.clear();
         }
     }
 
@@ -382,5 +577,178 @@ mod tests {
             query_distinct_values_on_conn(&conn, "evt", "num", 300).expect("numeric distinct");
         assert_eq!(nums, vec!["1", "2", "3"]);
         assert!(num_complete);
+    }
+
+    fn dummy_histogram(col_id: &str) -> NumericColumnHistogramDto {
+        NumericColumnHistogramDto {
+            col_id: col_id.to_string(),
+            nice_min_val: 0.0,
+            nice_max_val: 10.0,
+            bin_count: 5,
+            bin_width: 2.0,
+            bin_data: vec![1, 2, 3, 4, 5],
+            brush_min_val: 0.0,
+            brush_max_val: 12.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_histogram_filter_view_count_lru_and_ttl() {
+        let cache = StatsCache::new(Duration::from_secs(600), 3);
+
+        // Histogram LRU eviction
+        for i in 0..3 {
+            let mut m = HashMap::new();
+            m.insert("x".to_string(), dummy_histogram("x"));
+            cache
+                .insert_histogram(format!("h_{}", i), m, vec![format!("tbl_{}", i)])
+                .await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(cache.histogram_len().await, 3);
+        // Touch h_0 so h_1 becomes oldest
+        assert!(cache.get_histogram("h_0").await.is_some());
+        tokio::time::sleep(Duration::from_millis(2)).await;
+
+        let mut m3 = HashMap::new();
+        m3.insert("x".to_string(), dummy_histogram("x"));
+        cache
+            .insert_histogram("h_3".to_string(), m3, vec!["tbl_3".to_string()])
+            .await;
+        assert_eq!(cache.histogram_len().await, 3);
+        assert!(cache.get_histogram("h_0").await.is_some());
+        assert!(cache.get_histogram("h_3").await.is_some());
+        assert!(cache.get_histogram("h_1").await.is_none());
+
+        // Filter count LRU eviction
+        for i in 0..3 {
+            cache
+                .insert_filter_count(format!("f_{}", i), i as i64 * 10, vec![format!("tbl_{}", i)])
+                .await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(cache.get_filter_count("f_0").await, Some(0));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        cache
+            .insert_filter_count("f_3".to_string(), 30, vec!["tbl_3".to_string()])
+            .await;
+        assert_eq!(cache.filter_count_len().await, 3);
+        assert_eq!(cache.get_filter_count("f_0").await, Some(0));
+        assert_eq!(cache.get_filter_count("f_3").await, Some(30));
+        assert_eq!(cache.get_filter_count("f_1").await, None);
+
+        // View count LRU eviction
+        for i in 0..3 {
+            cache
+                .insert_view_count(format!("v_{}", i), i as i64 * 100, vec![format!("tbl_{}", i)])
+                .await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(cache.get_view_count("v_0").await, Some(0));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        cache
+            .insert_view_count("v_3".to_string(), 300, vec!["tbl_3".to_string()])
+            .await;
+        assert_eq!(cache.view_count_len().await, 3);
+        assert_eq!(cache.get_view_count("v_0").await, Some(0));
+        assert_eq!(cache.get_view_count("v_3").await, Some(300));
+        assert_eq!(cache.get_view_count("v_1").await, None);
+
+        // TTL expiration test
+        let short_ttl = StatsCache::new(Duration::from_millis(15), 16);
+        let mut hm = HashMap::new();
+        hm.insert("c".to_string(), dummy_histogram("c"));
+        short_ttl
+            .insert_histogram("k_h".to_string(), hm, vec!["t".to_string()])
+            .await;
+        short_ttl
+            .insert_filter_count("k_f".to_string(), 42, vec!["t".to_string()])
+            .await;
+        short_ttl
+            .insert_view_count("k_v".to_string(), 7, vec!["t".to_string()])
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(short_ttl.get_histogram("k_h").await.is_none());
+        assert!(short_ttl.get_filter_count("k_f").await.is_none());
+        assert!(short_ttl.get_view_count("k_v").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_invalidate_table_and_clear_evict_histograms_and_counts() {
+        let cache = StatsCache::default_cache();
+
+        let mut hm1 = HashMap::new();
+        hm1.insert("a".to_string(), dummy_histogram("a"));
+        let mut hm2 = HashMap::new();
+        hm2.insert("b".to_string(), dummy_histogram("b"));
+
+        // Match via prefix, via tables Vec, and via quoted table identifier in SQL key
+        cache
+            .insert_histogram("tbl_1::cols:[\"a\"]".to_string(), hm1.clone(), vec![])
+            .await;
+        cache
+            .insert_histogram("derived_sql_key".to_string(), hm1, vec!["tbl_1".to_string()])
+            .await;
+        cache
+            .insert_histogram("tbl_2".to_string(), hm2, vec!["tbl_2".to_string()])
+            .await;
+
+        cache
+            .insert_filter_count(
+                "SELECT * FROM \"tbl_1\" WHERE a > 5".to_string(),
+                12,
+                vec![],
+            )
+            .await;
+        cache
+            .insert_filter_count("opaque_f_key".to_string(), 15, vec!["tbl_1".to_string()])
+            .await;
+        cache
+            .insert_filter_count(
+                "SELECT * FROM \"tbl_2\" WHERE b > 5".to_string(),
+                22,
+                vec!["tbl_2".to_string()],
+            )
+            .await;
+
+        cache
+            .insert_view_count("tbl_1::pivot".to_string(), 3, vec![])
+            .await;
+        cache
+            .insert_view_count("opaque_v_key".to_string(), 4, vec!["tbl_1".to_string()])
+            .await;
+        cache
+            .insert_view_count("tbl_2::pivot".to_string(), 8, vec!["tbl_2".to_string()])
+            .await;
+
+        cache.invalidate_table("tbl_1").await;
+
+        assert!(cache.get_histogram("tbl_1::cols:[\"a\"]").await.is_none());
+        assert!(cache.get_histogram("derived_sql_key").await.is_none());
+        assert!(cache.get_histogram("tbl_2").await.is_some());
+
+        assert!(
+            cache
+                .get_filter_count("SELECT * FROM \"tbl_1\" WHERE a > 5")
+                .await
+                .is_none()
+        );
+        assert!(cache.get_filter_count("opaque_f_key").await.is_none());
+        assert_eq!(
+            cache
+                .get_filter_count("SELECT * FROM \"tbl_2\" WHERE b > 5")
+                .await,
+            Some(22)
+        );
+
+        assert!(cache.get_view_count("tbl_1::pivot").await.is_none());
+        assert!(cache.get_view_count("opaque_v_key").await.is_none());
+        assert_eq!(cache.get_view_count("tbl_2::pivot").await, Some(8));
+
+        cache.clear().await;
+        assert_eq!(cache.histogram_len().await, 0);
+        assert_eq!(cache.filter_count_len().await, 0);
+        assert_eq!(cache.view_count_len().await, 0);
     }
 }

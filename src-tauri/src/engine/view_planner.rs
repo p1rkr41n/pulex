@@ -6,18 +6,27 @@
 //! with embedded `toadSchema`, `application`, and `pulexViewMeta` metadata.
 
 use crate::commands::query::{
-    collect_referenced_tables, ensure_table_or_derived_chain_exists, try_rebind_stale_table_view,
+    collect_referenced_tables, ensure_table_or_derived_chain_exists, get_table_name_with_state,
+    try_rebind_stale_table_view,
+};
+use crate::engine::arrow_encoder::{
+    ArrowIpcEncoder, MAX_INTERACTIVE_IPC_BYTES, MAX_INTERACTIVE_IPC_CELLS,
 };
 use crate::engine::query_compiler::{
     CompoundFilterExp, FilterExp, OmniSearchRelExp, QueryExpCompiler, QueryRep, SortKey, SubExp,
 };
 use crate::engine::schema_mapper::{ColumnMetadataDto, SchemaDto};
 use crate::state::AppState;
+use arrow::datatypes::Schema as ArrowSchema;
+use arrow::record_batch::RecordBatch;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat};
+use duckdb::types::{TimeUnit, ValueRef};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use tauri::ipc::Response;
 
 pub const DEFAULT_AUTO_SORT_MAX_ROWS: i64 = 500_000;
@@ -68,6 +77,52 @@ pub struct FetchViewPageRequest {
     pub current_page: usize,
     #[serde(default = "default_page_size", alias = "page_size")]
     pub page_size: usize,
+    #[serde(default, alias = "auto_sort_max_rows")]
+    pub auto_sort_max_rows: Option<i64>,
+    #[serde(default, alias = "known_filter_row_count")]
+    pub known_filter_row_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchFullRowRequest {
+    #[serde(alias = "view_request")]
+    pub view_request: FetchViewPageRequest,
+    #[serde(alias = "row_index")]
+    pub row_index: usize,
+    #[serde(default, alias = "record_id")]
+    pub record_id: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTableViewRequest {
+    #[serde(alias = "ds_path")]
+    pub ds_path: Value,
+    #[serde(default, alias = "force_reopen")]
+    pub force_reopen: bool,
+    #[serde(default = "default_true", alias = "show_record_count")]
+    pub show_record_count: bool,
+    #[serde(default = "default_page_size", alias = "page_size")]
+    pub page_size: usize,
+    #[serde(default, alias = "display_columns")]
+    pub display_columns: Vec<String>,
+    #[serde(default, alias = "filter_exp")]
+    pub filter_exp: Option<FilterExp>,
+    #[serde(default, alias = "omni_search")]
+    pub omni_search: Option<String>,
+    #[serde(default, alias = "sort_key")]
+    pub sort_key: Vec<SortKey>,
+    #[serde(default)]
+    pub vpivots: Vec<String>,
+    #[serde(default, alias = "pivot_leaf_column")]
+    pub pivot_leaf_column: Option<String>,
+    #[serde(default, alias = "show_root")]
+    pub show_root: bool,
+    #[serde(default, alias = "open_paths")]
+    pub open_paths: Vec<Vec<Option<String>>>,
+    #[serde(default, alias = "agg_map")]
+    pub agg_map: HashMap<String, String>,
     #[serde(default, alias = "auto_sort_max_rows")]
     pub auto_sort_max_rows: Option<i64>,
 }
@@ -965,6 +1020,15 @@ pub async fn fetch_view_page_with_gen(
     req: FetchViewPageRequest,
     planner_gen: u64,
 ) -> Result<Response, String> {
+    fetch_view_page_internal_with_meta(state, req, planner_gen, Vec::new()).await
+}
+
+async fn fetch_view_page_internal_with_meta(
+    state: &AppState,
+    req: FetchViewPageRequest,
+    planner_gen: u64,
+    extra_meta_pairs: Vec<(&str, String)>,
+) -> Result<Response, String> {
     let pool = state.get_duckdb_pool().await;
     pool.check_ui_query_superseded(planner_gen)?;
 
@@ -1003,21 +1067,59 @@ pub async fn fetch_view_page_with_gen(
         auto_sort_max_rows,
     )?;
 
-    // 4. Compute filterRowCount (short-circuit to baseRowCount when unfiltered)
+    // 4. Compute filterRowCount (short-circuit to baseRowCount when unfiltered;
+    //    when filtered, prefer validated client knownFilterRowCount -> StatsCache -> COUNT(*))
     let filter_row_count = if !plan.has_filter {
         base_row_count
     } else {
-        let flt_cnt_sql = format!(
-            "SELECT COUNT(*) AS \"rowCount\" FROM ({}) AS _flt_cnt",
-            plan.filter_sql
-        );
-        pool.eval_row_count(flt_cnt_sql, None).await?
+        let filter_count_key = format!("flt_cnt::{}", plan.filter_sql);
+        if let Some(known) = req.known_filter_row_count {
+            if 0 <= known && known <= base_row_count {
+                pool.stats_cache()
+                    .insert_filter_count(filter_count_key, known, ref_tables.clone())
+                    .await;
+                known
+            } else if let Some(cached) = pool.stats_cache().get_filter_count(&filter_count_key).await {
+                cached
+            } else {
+                let flt_cnt_sql = format!(
+                    "SELECT COUNT(*) AS \"rowCount\" FROM ({}) AS _flt_cnt",
+                    plan.filter_sql
+                );
+                let cnt = pool.eval_row_count(flt_cnt_sql, None).await?;
+                pool.stats_cache()
+                    .insert_filter_count(filter_count_key, cnt, ref_tables.clone())
+                    .await;
+                cnt
+            }
+        } else if let Some(cached) = pool.stats_cache().get_filter_count(&filter_count_key).await {
+            cached
+        } else {
+            let flt_cnt_sql = format!(
+                "SELECT COUNT(*) AS \"rowCount\" FROM ({}) AS _flt_cnt",
+                plan.filter_sql
+            );
+            let cnt = pool.eval_row_count(flt_cnt_sql, None).await?;
+            pool.stats_cache()
+                .insert_filter_count(filter_count_key, cnt, ref_tables.clone())
+                .await;
+            cnt
+        }
     };
     pool.check_ui_query_superseded(planner_gen)?;
 
-    // 5. Compute totalRowCount (short-circuit to filterRowCount when flat)
+    // 5. Compute totalRowCount (short-circuit to filterRowCount when flat; cache pivoted counts)
     let total_row_count = if let Some(ref vc_sql) = plan.view_count_sql {
-        pool.eval_row_count(vc_sql.clone(), None).await?
+        let vc_key = format!("view_cnt::{}", vc_sql);
+        if let Some(cached) = pool.stats_cache().get_view_count(&vc_key).await {
+            cached
+        } else {
+            let cnt = pool.eval_row_count(vc_sql.clone(), None).await?;
+            pool.stats_cache()
+                .insert_view_count(vc_key, cnt, ref_tables.clone())
+                .await;
+            cnt
+        }
     } else {
         filter_row_count
     };
@@ -1050,6 +1152,9 @@ pub async fn fetch_view_page_with_gen(
 
     let mut extra_meta = HashMap::new();
     extra_meta.insert("pulexViewMeta".to_string(), meta_json);
+    for (k, v) in extra_meta_pairs {
+        extra_meta.insert(k.to_string(), v);
+    }
 
     // 7. Execute 1-shot cancellable Arrow IPC query with embedded metadata
     pool.eval_query_arrow_cancellable_with_meta_gen(
@@ -1058,6 +1163,658 @@ pub async fn fetch_view_page_with_gen(
         None,
         Some(extra_meta),
         Some(planner_gen),
+    )
+    .await
+}
+
+/// Compile unpaginated export SQL from a `FetchViewPageRequest` (exact filtered, projected,
+/// sorted, or pivoted view SQL without LIMIT/OFFSET).
+pub async fn compile_export_sql_from_view_request(
+    state: &AppState,
+    req: FetchViewPageRequest,
+) -> Result<String, String> {
+    let pool = state.get_duckdb_pool().await;
+    let base_query_rep = QueryExpCompiler::parse_query_exp(&req.base_query)?;
+
+    let mut ref_tables = Vec::new();
+    collect_referenced_tables(&base_query_rep, &mut ref_tables);
+    for tbl in &ref_tables {
+        ensure_table_or_derived_chain_exists(state, tbl).await?;
+    }
+
+    let schema_target = match &base_query_rep {
+        QueryRep::Table { table_name } => table_name.clone(),
+        other => QueryExpCompiler::compile(other, None, Some(0))?,
+    };
+    let raw_schema = pool.eval_schema(schema_target).await?;
+    let base_row_count = resolve_base_row_count(state, &base_query_rep).await?;
+    let auto_sort_max_rows = match req.auto_sort_max_rows {
+        Some(v) => v,
+        None => state.get_config().await.general.auto_sort_max_rows,
+    };
+
+    let (_base_schema, plan) = compile_view_plan(
+        &req,
+        &base_query_rep,
+        &raw_schema,
+        base_row_count,
+        auto_sort_max_rows,
+    )?;
+
+    Ok(plan.page_sql)
+}
+
+const JS_MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
+
+/// Format a DuckDB `ValueRef` into JSON matching Arrow-decoded `TableRep.ts` semantics
+/// (`formatArrowCell` / `formatArrowTime` / `formatArrowDecimal`).
+pub fn duckdb_value_ref_to_arrow_parity_json(v: ValueRef<'_>) -> Value {
+    match v {
+        ValueRef::Null => Value::Null,
+        ValueRef::Boolean(b) => json!(b),
+        ValueRef::TinyInt(n) => json!(n),
+        ValueRef::SmallInt(n) => json!(n),
+        ValueRef::Int(n) => json!(n),
+        ValueRef::BigInt(n) => {
+            if (-JS_MAX_SAFE_INT..=JS_MAX_SAFE_INT).contains(&n) {
+                json!(n)
+            } else {
+                json!(n.to_string())
+            }
+        }
+        ValueRef::HugeInt(n) => {
+            if (-(JS_MAX_SAFE_INT as i128)..=(JS_MAX_SAFE_INT as i128)).contains(&n) {
+                json!(n as i64)
+            } else {
+                json!(n.to_string())
+            }
+        }
+        ValueRef::UTinyInt(n) => json!(n),
+        ValueRef::USmallInt(n) => json!(n),
+        ValueRef::UInt(n) => json!(n),
+        ValueRef::UBigInt(n) => {
+            if n <= JS_MAX_SAFE_INT as u64 {
+                json!(n)
+            } else {
+                json!(n.to_string())
+            }
+        }
+        ValueRef::Float(f) => {
+            if f.is_finite() {
+                json!(f)
+            } else {
+                Value::Null
+            }
+        }
+        ValueRef::Double(f) => {
+            if f.is_finite() {
+                json!(f)
+            } else {
+                Value::Null
+            }
+        }
+        ValueRef::Decimal(d) => {
+            let scale = d.scale();
+            if scale == 0 {
+                let m = d.mantissa();
+                if (-(JS_MAX_SAFE_INT as i128)..=(JS_MAX_SAFE_INT as i128)).contains(&m) {
+                    json!(m as i64)
+                } else {
+                    json!(d.to_string())
+                }
+            } else {
+                let s = d.to_string();
+                let int_part = d.mantissa() / 10_i128.pow(scale);
+                if (-(JS_MAX_SAFE_INT as i128)..=(JS_MAX_SAFE_INT as i128)).contains(&int_part) {
+                    if let Ok(f) = s.parse::<f64>() {
+                        if f.is_finite() {
+                            return json!(f);
+                        }
+                    }
+                }
+                json!(s)
+            }
+        }
+        ValueRef::Date32(days) => {
+            if let Some(epoch) = NaiveDate::from_ymd_opt(1970, 1, 1) {
+                if let Some(d) = epoch.checked_add_signed(ChronoDuration::days(days as i64)) {
+                    return json!(d.format("%Y-%m-%d").to_string());
+                }
+            }
+            json!(days)
+        }
+        ValueRef::Time64(unit, raw) => {
+            let us = match unit {
+                TimeUnit::Second => raw.saturating_mul(1_000_000),
+                TimeUnit::Millisecond => raw.saturating_mul(1_000),
+                TimeUnit::Microsecond => raw,
+                TimeUnit::Nanosecond => raw / 1_000,
+            };
+            let total_ms = us.div_euclid(1_000);
+            let total_sec = total_ms.div_euclid(1_000);
+            let hours = total_sec.div_euclid(3600);
+            let mins = total_sec.rem_euclid(3600).div_euclid(60);
+            let secs = total_sec.rem_euclid(60);
+            let ms = total_ms.rem_euclid(1_000);
+            if ms > 0 {
+                json!(format!("{:02}:{:02}:{:02}.{:03}", hours, mins, secs, ms))
+            } else {
+                json!(format!("{:02}:{:02}:{:02}", hours, mins, secs))
+            }
+        }
+        ValueRef::Timestamp(unit, raw) => {
+            let dt_opt = match unit {
+                TimeUnit::Second => DateTime::from_timestamp(raw, 0),
+                TimeUnit::Millisecond => DateTime::from_timestamp_millis(raw),
+                TimeUnit::Microsecond => DateTime::from_timestamp_micros(raw),
+                TimeUnit::Nanosecond => {
+                    let secs = raw.div_euclid(1_000_000_000);
+                    let nanos = raw.rem_euclid(1_000_000_000) as u32;
+                    DateTime::from_timestamp(secs, nanos)
+                }
+            };
+            if let Some(dt) = dt_opt {
+                json!(dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+            } else {
+                json!(raw)
+            }
+        }
+        ValueRef::Text(bytes) => json!(String::from_utf8_lossy(bytes).to_string()),
+        ValueRef::Blob(bytes) => {
+            let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+            json!(format!("0x{}", hex))
+        }
+        other => json!(format!("{:?}", other)),
+    }
+}
+
+#[derive(Clone)]
+enum LocalWorkerViewSource {
+    Parquet {
+        view_name: String,
+        parquet_path: PathBuf,
+    },
+    DerivedDdl {
+        sql_ddl: String,
+    },
+}
+
+fn is_evtx_parquet_schema_local(conn: &duckdb::Connection, safe_pq: &str) -> bool {
+    let sql = format!("DESCRIBE SELECT * FROM read_parquet('{}') LIMIT 0;", safe_pq);
+    let mut cols = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(row)) = rows.next() {
+                if let Ok(name) = row.get::<_, String>(0) {
+                    cols.insert(name);
+                }
+            }
+        }
+    }
+    cols.contains("record_id")
+        && cols.contains("level_name")
+        && cols.contains("event_data")
+        && cols.contains("binary")
+}
+
+fn build_evtx_parquet_projection_local(sanitized_parquet_path: &str) -> String {
+    format!(
+        "(SELECT \
+            \"record_id\" AS \"RecordID\", \
+            \"time_created\" AS \"TimeCreated\", \
+            \"event_id\" AS \"EventID\", \
+            COALESCE(\"level_name\", CAST(\"level\" AS VARCHAR)) AS \"Level\", \
+            \"provider_name\" AS \"Provider\", \
+            \"channel\" AS \"Channel\", \
+            \"computer\" AS \"Computer\", \
+            \"user_id\" AS \"UserId\", \
+            \"param1\", \
+            \"param2\", \
+            \"param3\", \
+            \"binary\" AS \"Binary\", \
+            COALESCE(\"event_data\", \"payload_json\") AS \"EventData\", \
+            \"record_id\", \
+            \"time_created\", \
+            \"event_id\", \
+            \"provider_name\", \
+            \"level\", \
+            \"channel\", \
+            \"computer\", \
+            \"user_id\", \
+            \"payload_json\" \
+         FROM read_parquet('{}'))",
+        sanitized_parquet_path
+    )
+}
+
+fn resolve_local_worker_source_rec<'a>(
+    state: &'a AppState,
+    name: &'a str,
+    visited: &'a mut HashSet<String>,
+    visiting: &'a mut HashSet<String>,
+    ordered: &'a mut Vec<LocalWorkerViewSource>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(async move {
+        if visited.contains(name) {
+            return true;
+        }
+        if !visiting.insert(name.to_string()) {
+            return false;
+        }
+
+        let ok = if let Some(derived) = state.get_derived_view(name).await {
+            let base_ok = resolve_local_worker_source_rec(
+                state,
+                &derived.base_table,
+                visited,
+                visiting,
+                ordered,
+            )
+            .await;
+            if base_ok {
+                ordered.push(LocalWorkerViewSource::DerivedDdl {
+                    sql_ddl: derived.sql_ddl,
+                });
+                true
+            } else {
+                false
+            }
+        } else if let Some(pq_path) = state.get_view_parquet_path(name).await {
+            if pq_path.exists() {
+                ordered.push(LocalWorkerViewSource::Parquet {
+                    view_name: name.to_string(),
+                    parquet_path: pq_path,
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        visiting.remove(name);
+        if ok {
+            visited.insert(name.to_string());
+        }
+        ok
+    })
+}
+
+async fn resolve_local_worker_view_sources(
+    state: &AppState,
+    tables: &[String],
+) -> Option<Vec<LocalWorkerViewSource>> {
+    if tables.is_empty() {
+        return None;
+    }
+
+    let mut visited = HashSet::new();
+    let mut visiting = HashSet::new();
+    let mut ordered = Vec::new();
+
+    for tbl in tables {
+        if !resolve_local_worker_source_rec(state, tbl, &mut visited, &mut visiting, &mut ordered)
+            .await
+        {
+            return None;
+        }
+    }
+
+    Some(ordered)
+}
+
+fn execute_single_row_json_on_conn(conn: &duckdb::Connection, sql: &str) -> Result<Value, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let col_names: Vec<String> = rows
+        .as_ref()
+        .map(|s| {
+            let count = s.column_count();
+            if count > 0 {
+                s.column_names().into_iter().map(|c| c.to_string()).collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .unwrap_or_default();
+
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let mut row_map = serde_json::Map::new();
+        for (i, col_name) in col_names.iter().enumerate() {
+            let val = match row.get_ref(i) {
+                Ok(vref) => duckdb_value_ref_to_arrow_parity_json(vref),
+                Err(_) => Value::Null,
+            };
+            row_map.insert(col_name.clone(), val);
+        }
+        Ok(Value::Object(row_map))
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+async fn execute_single_row_json_isolated(
+    state: &AppState,
+    worker_sources: Option<Vec<LocalWorkerViewSource>>,
+    sql: String,
+) -> Result<Value, String> {
+    let pool = state.get_duckdb_pool().await;
+    if let Some(sources) = worker_sources {
+        pool.run_read_worker_task(move |conn| {
+            for src in sources {
+                match src {
+                    LocalWorkerViewSource::Parquet {
+                        view_name,
+                        parquet_path,
+                    } => {
+                        let safe_pq = parquet_path
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .replace('\'', "''");
+                        let src_expr = if is_evtx_parquet_schema_local(conn, &safe_pq) {
+                            build_evtx_parquet_projection_local(&safe_pq)
+                        } else {
+                            format!("read_parquet('{}')", safe_pq)
+                        };
+                        let ddl = format!(
+                            "CREATE OR REPLACE VIEW {} AS SELECT * FROM {};",
+                            QueryExpCompiler::quote_ident(&view_name),
+                            src_expr
+                        );
+                        conn.execute_batch(&ddl).map_err(|e| e.to_string())?;
+                    }
+                    LocalWorkerViewSource::DerivedDdl { sql_ddl } => {
+                        conn.execute_batch(&sql_ddl).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            execute_single_row_json_on_conn(conn, &sql)
+        })
+        .await
+    } else {
+        pool.eval_ui_conn(move |conn| execute_single_row_json_on_conn(conn, &sql))
+            .await
+    }
+}
+
+fn format_record_id_sql_literal(val: &Value) -> Option<String> {
+    match val {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(escape_sql_literal(s)),
+        Value::Bool(b) => Some(if *b {
+            "TRUE".to_string()
+        } else {
+            "FALSE".to_string()
+        }),
+        _ => None,
+    }
+}
+
+/// Fetch a single unprojected row for `EventDetailSidebar` (`pulex:fetch_full_row`).
+/// Uses indexed/direct `WHERE "__lp_record_id" = ?` or `"record_id" = ?` fast-path
+/// when non-pivoted and `record_id` is provided, transparently falling back to
+/// `SELECT * FROM ({filter_sql}) {ORDER BY effective_sort_key} LIMIT 1 OFFSET {row_index}`.
+pub async fn fetch_full_row_with_state(
+    state: &AppState,
+    req: FetchFullRowRequest,
+) -> Result<Value, String> {
+    let pool = state.get_duckdb_pool().await;
+    let base_query_rep = QueryExpCompiler::parse_query_exp(&req.view_request.base_query)?;
+
+    let mut ref_tables = Vec::new();
+    collect_referenced_tables(&base_query_rep, &mut ref_tables);
+    for tbl in &ref_tables {
+        ensure_table_or_derived_chain_exists(state, tbl).await?;
+    }
+
+    let schema_target = match &base_query_rep {
+        QueryRep::Table { table_name } => table_name.clone(),
+        other => QueryExpCompiler::compile(other, None, Some(0))?,
+    };
+    let raw_schema = pool.eval_schema(schema_target).await?;
+    let base_row_count = resolve_base_row_count(state, &base_query_rep).await?;
+    let auto_sort_max_rows = match req.view_request.auto_sort_max_rows {
+        Some(v) => v,
+        None => state.get_config().await.general.auto_sort_max_rows,
+    };
+
+    let (_base_schema, plan) = compile_view_plan(
+        &req.view_request,
+        &base_query_rep,
+        &raw_schema,
+        base_row_count,
+        auto_sort_max_rows,
+    )?;
+
+    let worker_sources = resolve_local_worker_view_sources(state, &ref_tables).await;
+
+    // Fast-path: direct record_id lookup when unpivoted and record_id column exists
+    if !plan.is_pivoted {
+        if let Some(ref rec_val) = req.record_id {
+            if !rec_val.is_null() {
+                let rec_col = raw_schema
+                    .columns
+                    .iter()
+                    .find(|c| c.as_str() == "__lp_record_id")
+                    .or_else(|| {
+                        raw_schema
+                            .columns
+                            .iter()
+                            .find(|c| c.as_str() == "record_id")
+                    });
+                if let (Some(col_name), Some(lit)) =
+                    (rec_col, format_record_id_sql_literal(rec_val))
+                {
+                    let fast_sql = format!(
+                        "SELECT * FROM ({}) AS _fr WHERE {} = {} LIMIT 1",
+                        plan.filter_sql,
+                        QueryExpCompiler::quote_ident(col_name),
+                        lit
+                    );
+                    if let Ok(Value::Object(map)) =
+                        execute_single_row_json_isolated(state, worker_sources.clone(), fast_sql)
+                            .await
+                    {
+                        return Ok(Value::Object(map));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: positional lookup over unprojected filtered+sorted stream
+    let fallback_sql = if plan.effective_sort_key.is_empty() {
+        format!(
+            "SELECT * FROM ({}) AS _fr LIMIT 1 OFFSET {}",
+            plan.filter_sql, req.row_index
+        )
+    } else {
+        let order_by: Vec<String> = plan
+            .effective_sort_key
+            .iter()
+            .map(|(col, asc)| {
+                let dir = if *asc {
+                    "ASC NULLS LAST"
+                } else {
+                    "DESC NULLS LAST"
+                };
+                format!("{} {}", QueryExpCompiler::quote_ident(col), dir)
+            })
+            .collect();
+        format!(
+            "SELECT * FROM ({}) AS _fr ORDER BY {} LIMIT 1 OFFSET {}",
+            plan.filter_sql,
+            order_by.join(", "),
+            req.row_index
+        )
+    };
+
+    execute_single_row_json_isolated(state, worker_sources, fallback_sql).await
+}
+
+fn extract_open_ds_path_parts(ds_path: &Value) -> (String, bool) {
+    let resource_id = ds_path
+        .get("sourceId")
+        .and_then(|s| s.get("resourceId"))
+        .or_else(|| ds_path.get("resourceId"))
+        .or_else(|| ds_path.get("filePath"))
+        .or_else(|| ds_path.get("file_path"))
+        .and_then(|v| v.as_str())
+        .or_else(|| ds_path.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let has_child_segment = ds_path
+        .get("path")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter().any(|v| {
+                v.as_str()
+                    .map(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != "."
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    (resource_id, has_child_segment)
+}
+
+/// Consolidated cold-open command (`pulex:open_table_view`):
+/// detects directory/database containers, binds the DuckDB table/view, resolves `baseSchema`,
+/// clamps `displayColumns` (default 100 / max 200), executes Page 1, and embeds both
+/// `pulexOpenMeta` and `pulexViewMeta` in a single binary Arrow IPC response.
+pub async fn open_table_view_with_state(
+    state: &AppState,
+    req: OpenTableViewRequest,
+) -> Result<Response, String> {
+    let (resource_id, has_child_segment) = extract_open_ds_path_parts(&req.ds_path);
+
+    let is_container = if !resource_id.is_empty() {
+        let path_obj = Path::new(&resource_id);
+        let ext = path_obj
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_db_ext = matches!(ext.as_str(), "duckdb" | "sqlite" | "sqlite3" | "db");
+        path_obj.is_dir() || (is_db_ext && !has_child_segment)
+    } else {
+        false
+    };
+
+    if is_container {
+        let open_meta_json = json!({
+            "isContainer": true,
+            "tableName": "",
+            "baseSchema": Value::Null,
+            "displayColumns": []
+        })
+        .to_string();
+        let mut extra_meta = HashMap::new();
+        extra_meta.insert("pulexOpenMeta".to_string(), open_meta_json);
+        let empty_schema = Arc::new(ArrowSchema::empty());
+        let bytes = ArrowIpcEncoder::encode_iter_to_vec_capped_with_meta(
+            std::iter::empty::<RecordBatch>(),
+            &empty_schema,
+            None,
+            MAX_INTERACTIVE_IPC_BYTES,
+            MAX_INTERACTIVE_IPC_CELLS,
+            Some(extra_meta),
+        )?;
+        return Ok(Response::new(bytes));
+    }
+
+    let tbl_payload = if req.ds_path.is_object() {
+        json!({
+            "path": req.ds_path,
+            "resourceId": resource_id,
+            "forceReopen": req.force_reopen,
+        })
+    } else {
+        json!({
+            "resourceId": resource_id,
+            "forceReopen": req.force_reopen,
+        })
+    };
+
+    let tbl_val = get_table_name_with_state(state, tbl_payload).await?;
+    let table_name = tbl_val
+        .as_str()
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("Invalid table name from get_table_name: {}", tbl_val))?;
+
+    let pool = state.get_duckdb_pool().await;
+    let planner_gen = pool.begin_ui_query_gen();
+    let raw_schema = pool.eval_schema(table_name.clone()).await?;
+    pool.check_ui_query_superseded(planner_gen)?;
+
+    let mut base_schema_dto = raw_schema.clone();
+    let raw_has_rec = base_schema_dto.columns.iter().any(|c| c == "Rec");
+    if req.show_record_count && !raw_has_rec {
+        base_schema_dto.columns.push("Rec".to_string());
+        base_schema_dto.column_metadata.insert(
+            "Rec".to_string(),
+            ColumnMetadataDto {
+                display_name: "Rec".to_string(),
+                column_type: "INTEGER".to_string(),
+            },
+        );
+        base_schema_dto
+            .column_types
+            .insert("Rec".to_string(), "integer".to_string());
+    }
+
+    let display_columns: Vec<String> = if !req.display_columns.is_empty() {
+        if req.display_columns.len() > MAX_VISIBLE_DISPLAY_COLS {
+            req.display_columns[..MAX_VISIBLE_DISPLAY_COLS].to_vec()
+        } else {
+            req.display_columns.clone()
+        }
+    } else {
+        let end = base_schema_dto.columns.len().min(100);
+        base_schema_dto.columns[..end].to_vec()
+    };
+
+    let open_meta_json = json!({
+        "isContainer": false,
+        "tableName": table_name,
+        "baseSchema": base_schema_dto,
+        "displayColumns": display_columns,
+    })
+    .to_string();
+
+    let page_req = FetchViewPageRequest {
+        base_query: json!({ "operator": "table", "tableName": table_name }),
+        display_columns,
+        filter_exp: req.filter_exp,
+        omni_search: req.omni_search,
+        sort_key: req.sort_key,
+        vpivots: req.vpivots,
+        pivot_leaf_column: req.pivot_leaf_column,
+        show_root: req.show_root,
+        show_record_count: req.show_record_count,
+        open_paths: req.open_paths,
+        agg_map: req.agg_map,
+        current_page: 1,
+        page_size: if req.page_size == 0 {
+            DEFAULT_PAGE_SIZE
+        } else {
+            req.page_size
+        },
+        auto_sort_max_rows: req.auto_sort_max_rows,
+        known_filter_row_count: None,
+    };
+
+    fetch_view_page_internal_with_meta(
+        state,
+        page_req,
+        planner_gen,
+        vec![("pulexOpenMeta", open_meta_json)],
     )
     .await
 }
@@ -1149,6 +1906,7 @@ mod tests {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
 
         let resp = fetch_view_page_with_state(&state, req)
@@ -1288,6 +2046,7 @@ mod tests {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
 
         let resp = fetch_view_page_with_state(&state, req)
@@ -1374,6 +2133,7 @@ mod tests {
             current_page: 1,
             page_size: 20,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
 
         let resp = fetch_view_page_with_state(&state, req_ok.clone())
@@ -1434,6 +2194,7 @@ mod tests {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
 
         let resp = fetch_view_page_with_state(&state, req)
@@ -1501,6 +2262,7 @@ mod tests {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
         let err = compile_view_plan(
             &req_bad,
@@ -1572,6 +2334,7 @@ mod tests {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         };
 
         let (_base_schema, plan) = compile_view_plan(
@@ -1588,5 +2351,416 @@ mod tests {
         assert_eq!(plan.projected_cols.len(), MAX_VISIBLE_DISPLAY_COLS);
         assert_eq!(plan.pruned_schema.columns.len(), MAX_VISIBLE_DISPLAY_COLS);
         assert_eq!(plan.projected_cols.last().map(String::as_str), Some("col_199"));
+    }
+
+    #[tokio::test]
+    async fn test_compile_export_sql_from_view_request_honors_hidden_filter_and_sort() {
+        let (dir, state) = make_temp_state("export_sql");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"exp_tbl\" (id INTEGER, time_created TIMESTAMP, msg VARCHAR, tag VARCHAR);
+                 INSERT INTO \"exp_tbl\" VALUES
+                   (1, TIMESTAMP '2026-01-01 08:00:00', 'alpha', 'keep'),
+                   (2, TIMESTAMP '2026-01-01 09:00:00', 'beta', 'drop'),
+                   (3, TIMESTAMP '2026-01-01 10:00:00', 'gamma', 'keep');",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("seed exp_tbl");
+
+        let req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "exp_tbl" }),
+            display_columns: vec!["id".into(), "msg".into()],
+            filter_exp: Some(
+                serde_json::from_value(json!({
+                    "expType": "FilterExp",
+                    "op": "AND",
+                    "opArgs": [{
+                        "expType": "BinRelExp",
+                        "op": "EQ",
+                        "lhs": { "expType": "ColRef", "colName": "tag" },
+                        "rhs": { "expType": "ConstVal", "val": "keep" }
+                    }]
+                }))
+                .unwrap(),
+            ),
+            omni_search: None,
+            sort_key: vec![],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 2,
+            page_size: 1,
+            auto_sort_max_rows: None,
+            known_filter_row_count: None,
+        };
+
+        let export_sql = compile_export_sql_from_view_request(&state, req)
+            .await
+            .expect("compile_export_sql_from_view_request must succeed");
+        assert!(!export_sql.contains("LIMIT"), "export SQL must be unpaginated: {}", export_sql);
+
+        let rows = pool
+            .eval_ui_conn(move |conn| {
+                let mut stmt = conn.prepare(&export_sql).map_err(|e| e.to_string())?;
+                let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+                let mut ids = Vec::new();
+                while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                    ids.push(r.get::<_, i32>(0).map_err(|e| e.to_string())?);
+                }
+                Ok(ids)
+            })
+            .await
+            .expect("execute export SQL");
+        // Auto-sorted DESC by time_created -> id 3 then id 1 (id 2 filtered out by hidden tag)
+        assert_eq!(rows, vec![3, 1]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_full_row_fast_path_fallback_and_arrow_parity_formatting() {
+        let (dir, state) = make_temp_state("full_row");
+        let pq_path = dir.join("full_row.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn({
+            let pq = pq_str.clone();
+            move |conn| {
+                conn.execute_batch(&format!(
+                    "COPY (
+                        SELECT
+                            101::BIGINT AS record_id,
+                            9007199254740995::BIGINT AS big_unsafe,
+                            42::BIGINT AS big_safe,
+                            DATE '2026-03-15' AS dt,
+                            TIME '14:05:09.125' AS tm,
+                            TIMESTAMP '2026-03-15 14:05:09.125' AS ts,
+                            123.45::DECIMAL(10, 2) AS dec_val,
+                            'hidden_secret'::VARCHAR AS hidden_col
+                        UNION ALL
+                        SELECT
+                            102::BIGINT AS record_id,
+                            10::BIGINT AS big_unsafe,
+                            20::BIGINT AS big_safe,
+                            DATE '2026-03-16' AS dt,
+                            TIME '01:02:03' AS tm,
+                            TIMESTAMP '2026-03-16 01:02:03' AS ts,
+                            9999999999999999.99::DECIMAL(20, 2) AS dec_val,
+                            'second_secret'::VARCHAR AS hidden_col
+                    ) TO '{}' (FORMAT PARQUET);
+                    CREATE OR REPLACE VIEW \"tbl_full\" AS SELECT * FROM read_parquet('{}');",
+                    pq, pq
+                ))
+                .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        .expect("seed full_row parquet");
+        state
+            .register_view_parquet_path("tbl_full".to_string(), pq_path)
+            .await;
+
+        let base_view_req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "tbl_full" }),
+            display_columns: vec!["record_id".into()],
+            filter_exp: None,
+            omni_search: None,
+            sort_key: vec![SortKey::Tuple("record_id".into(), true)],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 100,
+            auto_sort_max_rows: None,
+            known_filter_row_count: None,
+        };
+
+        // 1. Fast-path by record_id = 101 (row_index intentionally differs to prove record_id lookup)
+        let r1 = fetch_full_row_with_state(
+            &state,
+            FetchFullRowRequest {
+                view_request: base_view_req.clone(),
+                row_index: 99,
+                record_id: Some(json!(101)),
+            },
+        )
+        .await
+        .expect("fast-path fetch_full_row must succeed");
+        assert_eq!(r1["record_id"], json!(101));
+        assert_eq!(r1["hidden_col"], json!("hidden_secret"));
+        assert_eq!(r1["big_unsafe"], json!("9007199254740995"));
+        assert_eq!(r1["big_safe"], json!(42));
+        assert_eq!(r1["dt"], json!("2026-03-15"));
+        assert_eq!(r1["tm"], json!("14:05:09.125"));
+        assert_eq!(r1["ts"], json!("2026-03-15T14:05:09.125Z"));
+        assert_eq!(r1["dec_val"], json!(123.45));
+
+        // 2. Fallback path: nonexistent record_id falls back to OFFSET row_index=1 (record_id 102)
+        let r2 = fetch_full_row_with_state(
+            &state,
+            FetchFullRowRequest {
+                view_request: base_view_req.clone(),
+                row_index: 1,
+                record_id: Some(json!(9999)),
+            },
+        )
+        .await
+        .expect("fallback fetch_full_row must succeed");
+        assert_eq!(r2["record_id"], json!(102));
+        assert_eq!(r2["hidden_col"], json!("second_secret"));
+        assert_eq!(r2["tm"], json!("01:02:03"));
+        assert_eq!(r2["dec_val"], json!("9999999999999999.99"));
+
+        // 3. Out-of-bounds OFFSET returns Value::Null
+        let r_empty = fetch_full_row_with_state(
+            &state,
+            FetchFullRowRequest {
+                view_request: base_view_req,
+                row_index: 50,
+                record_id: None,
+            },
+        )
+        .await
+        .expect("out-of-bounds fetch_full_row should return Null");
+        assert_eq!(r_empty, Value::Null);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_known_filter_row_count_validation_and_stats_cache() {
+        let (dir, state) = make_temp_state("known_flt_cnt");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"flt_tbl\" (id INTEGER, kind VARCHAR);
+                 INSERT INTO \"flt_tbl\" VALUES (1, 'a'), (2, 'b'), (3, 'a'), (4, 'c');",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("seed flt_tbl");
+
+        let mut req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "flt_tbl" }),
+            display_columns: vec!["id".into(), "kind".into()],
+            filter_exp: Some(
+                serde_json::from_value(json!({
+                    "expType": "FilterExp",
+                    "op": "AND",
+                    "opArgs": [{
+                        "expType": "BinRelExp",
+                        "op": "EQ",
+                        "lhs": { "expType": "ColRef", "colName": "kind" },
+                        "rhs": { "expType": "ConstVal", "val": "a" }
+                    }]
+                }))
+                .unwrap(),
+            ),
+            omni_search: None,
+            sort_key: vec![],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 10,
+            auto_sort_max_rows: None,
+            known_filter_row_count: Some(2),
+        };
+
+        // 1. Valid known_filter_row_count (0 <= 2 <= 4) is trusted and backfilled into StatsCache
+        let resp1 = fetch_view_page_with_state(&state, req.clone())
+            .await
+            .expect("fetch with valid known_filter_row_count");
+        let (schema1, _) = decode_ipc_response(resp1);
+        let meta1: PulexViewMeta =
+            serde_json::from_str(schema1.metadata().get("pulexViewMeta").unwrap()).unwrap();
+        assert_eq!(meta1.filter_row_count, 2);
+        assert_eq!(pool.stats_cache().filter_count_len().await, 1);
+
+        // 2. Out-of-range known_filter_row_count (negative or > base_row_count) is rejected
+        req.known_filter_row_count = Some(999);
+        let resp2 = fetch_view_page_with_state(&state, req.clone())
+            .await
+            .expect("fetch with invalid known_filter_row_count falls back cleanly");
+        let (schema2, _) = decode_ipc_response(resp2);
+        let meta2: PulexViewMeta =
+            serde_json::from_str(schema2.metadata().get("pulexViewMeta").unwrap()).unwrap();
+        assert_eq!(meta2.filter_row_count, 2);
+
+        req.known_filter_row_count = Some(-5);
+        let resp3 = fetch_view_page_with_state(&state, req)
+            .await
+            .expect("fetch with negative known_filter_row_count falls back cleanly");
+        let (schema3, _) = decode_ipc_response(resp3);
+        let meta3: PulexViewMeta =
+            serde_json::from_str(schema3.metadata().get("pulexViewMeta").unwrap()).unwrap();
+        assert_eq!(meta3.filter_row_count, 2);
+
+        // 3. Invalidate table evicts cached filter count
+        pool.stats_cache().invalidate_table("flt_tbl").await;
+        assert_eq!(pool.stats_cache().filter_count_len().await, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_open_table_view_container_and_page1_with_pulex_open_meta() {
+        let (dir, state) = make_temp_state("open_tbl_view");
+        let sub_dir = dir.join("folder");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        // 1. Directory returns isContainer: true with 0 rows
+        let dir_resp = open_table_view_with_state(
+            &state,
+            OpenTableViewRequest {
+                ds_path: json!({
+                    "sourceId": { "providerName": "localfs", "resourceId": sub_dir.to_string_lossy().to_string() },
+                    "path": ["."]
+                }),
+                force_reopen: false,
+                show_record_count: true,
+                page_size: 100,
+                display_columns: vec![],
+                filter_exp: None,
+                omni_search: None,
+                sort_key: vec![],
+                vpivots: vec![],
+                pivot_leaf_column: None,
+                show_root: false,
+                open_paths: vec![],
+                agg_map: HashMap::new(),
+                auto_sort_max_rows: None,
+            },
+        )
+        .await
+        .expect("directory open_table_view must succeed");
+        let (dir_schema, dir_batches) = decode_ipc_response(dir_resp);
+        assert!(dir_batches.is_empty());
+        let dir_open_meta: Value = serde_json::from_str(
+            dir_schema
+                .metadata()
+                .get("pulexOpenMeta")
+                .expect("pulexOpenMeta on container"),
+        )
+        .unwrap();
+        assert_eq!(dir_open_meta["isContainer"], json!(true));
+        assert_eq!(dir_open_meta["tableName"], json!(""));
+
+        // 2. Database container (.duckdb without child segment) returns isContainer: true
+        let db_file = dir.join("logs.duckdb");
+        std::fs::write(&db_file, b"").unwrap();
+        let db_resp = open_table_view_with_state(
+            &state,
+            OpenTableViewRequest {
+                ds_path: json!({
+                    "sourceId": { "providerName": "localfs", "resourceId": db_file.to_string_lossy().to_string() },
+                    "path": ["."]
+                }),
+                force_reopen: false,
+                show_record_count: true,
+                page_size: 100,
+                display_columns: vec![],
+                filter_exp: None,
+                omni_search: None,
+                sort_key: vec![],
+                vpivots: vec![],
+                pivot_leaf_column: None,
+                show_root: false,
+                open_paths: vec![],
+                agg_map: HashMap::new(),
+                auto_sort_max_rows: None,
+            },
+        )
+        .await
+        .expect("duckdb container open_table_view must succeed");
+        let (db_schema, db_batches) = decode_ipc_response(db_resp);
+        assert!(db_batches.is_empty());
+        let db_open_meta: Value = serde_json::from_str(
+            db_schema.metadata().get("pulexOpenMeta").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(db_open_meta["isContainer"], json!(true));
+
+        // 3. Regular Parquet file returns isContainer: false + Page 1 + baseSchema (with Rec) + pulexViewMeta
+        let pq_path = dir.join("events.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(move |conn| {
+            conn.execute_batch(&format!(
+                "COPY (SELECT range::BIGINT AS id, 'evt_' || range::VARCHAR AS msg FROM range(5)) TO '{}' (FORMAT PARQUET);",
+                pq_str
+            ))
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("write events parquet");
+
+        let tbl_resp = open_table_view_with_state(
+            &state,
+            OpenTableViewRequest {
+                ds_path: json!({
+                    "sourceId": { "providerName": "localfs", "resourceId": pq_path.to_string_lossy().to_string() },
+                    "path": ["."]
+                }),
+                force_reopen: false,
+                show_record_count: true,
+                page_size: 100,
+                display_columns: vec![],
+                filter_exp: None,
+                omni_search: None,
+                sort_key: vec![],
+                vpivots: vec![],
+                pivot_leaf_column: None,
+                show_root: false,
+                open_paths: vec![],
+                agg_map: HashMap::new(),
+                auto_sort_max_rows: None,
+            },
+        )
+        .await
+        .expect("parquet open_table_view must succeed");
+        let (tbl_schema, tbl_batches) = decode_ipc_response(tbl_resp);
+        assert_eq!(
+            tbl_schema.metadata().get("application").map(String::as_str),
+            Some("Pulex-Tauri-v2")
+        );
+        assert!(tbl_schema.metadata().contains_key("toadSchema"));
+        let view_meta: PulexViewMeta = serde_json::from_str(
+            tbl_schema
+                .metadata()
+                .get("pulexViewMeta")
+                .expect("pulexViewMeta"),
+        )
+        .unwrap();
+        assert_eq!(view_meta.base_row_count, 5);
+        assert_eq!(view_meta.total_row_count, 5);
+
+        let open_meta: Value = serde_json::from_str(
+            tbl_schema
+                .metadata()
+                .get("pulexOpenMeta")
+                .expect("pulexOpenMeta"),
+        )
+        .unwrap();
+        assert_eq!(open_meta["isContainer"], json!(false));
+        assert!(open_meta["tableName"].as_str().unwrap().starts_with("tbl_"));
+        assert_eq!(open_meta["baseSchema"]["columns"], json!(["id", "msg", "Rec"]));
+        assert_eq!(open_meta["displayColumns"], json!(["id", "msg", "Rec"]));
+        assert_eq!(tbl_batches[0].num_rows(), 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1184,6 +1184,7 @@ async fn qa_fetch_view_page_1shot_ipc_filter_before_project_pivot_autosort_and_a
         current_page: 1,
         page_size: 1000,
         auto_sort_max_rows: None,
+        known_filter_row_count: None,
     };
 
     let flat_resp = fetch_view_page_with_state(&state, flat_req.clone())
@@ -1245,6 +1246,7 @@ async fn qa_fetch_view_page_1shot_ipc_filter_before_project_pivot_autosort_and_a
         current_page: 1,
         page_size: 1000,
         auto_sort_max_rows: None,
+        known_filter_row_count: None,
     };
 
     let pivot_resp = fetch_view_page_with_state(&state, pivot_req)

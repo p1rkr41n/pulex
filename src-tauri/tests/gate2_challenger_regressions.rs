@@ -150,6 +150,7 @@ async fn reg_fetch_view_page_pivot_sort_joins_null_groups() {
             current_page: 1,
             page_size: 1000,
             auto_sort_max_rows: None,
+            known_filter_row_count: None,
         },
     )
     .await

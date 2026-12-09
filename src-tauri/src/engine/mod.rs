@@ -13,6 +13,7 @@
 pub mod arrow_encoder;
 pub mod duckdb_pool;
 pub mod fast_count;
+pub mod histogram;
 pub mod json_scanner;
 pub mod query_compiler;
 pub mod schema_mapper;
@@ -23,6 +24,7 @@ pub mod view_planner;
 pub use arrow_encoder::ArrowIpcEncoder;
 pub use duckdb_pool::DuckDbEnginePool;
 pub use fast_count::FastCounter;
+pub use histogram::NumericColumnHistogramDto;
 pub use query_compiler::{QueryExpCompiler, QueryRep};
 pub use schema_mapper::{ColumnMetadataDto, SchemaDto, SchemaMapper, ToadSchemaMetadata};
 pub use stats_cache::{ColumnStatsDto, ColumnStatsMap, StatsCache};

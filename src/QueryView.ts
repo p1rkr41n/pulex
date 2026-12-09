@@ -12,6 +12,7 @@ export interface QueryViewProps {
   rowCount: number;
   baseRowCount: number;
   filterRowCount: number;
+  viewRequest?: any | null;
 }
 
 const defaultQueryViewProps: QueryViewProps = {
@@ -23,6 +24,7 @@ const defaultQueryViewProps: QueryViewProps = {
   // The following fields are just for auxiliary info in footer
   baseRowCount: 0,
   filterRowCount: 0,
+  viewRequest: null,
 };
 
 export class QueryView
@@ -36,4 +38,5 @@ export class QueryView
   public readonly rowCount!: number;
   public readonly baseRowCount!: number;
   public readonly filterRowCount!: number;
+  public readonly viewRequest!: any | null;
 }

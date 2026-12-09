@@ -459,6 +459,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     fullRowError?: string | null;
   } | null>(null);
   const expandRequestIdRef = useRef(0);
+  const fullRowCacheRef = useRef<Map<string, DataRow>>(new Map());
   const lastQueryErrorToastRef = useRef<{ msg: string; at: number }>({
     msg: "",
     at: 0,
@@ -466,6 +467,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
 
   const handleExpandEvent = useCallback(
     (rowData: DataRow, rowIndex: number, _forceOpen?: boolean) => {
+      const MAX_FULL_ROW_CACHE_ENTRIES = 20;
       const reqId = ++expandRequestIdRef.current;
       const curVs = mutableGet(stateRef).viewState;
       const hasMissingSchemaCols = curVs?.baseSchema?.columns
@@ -475,13 +477,38 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               !Object.prototype.hasOwnProperty.call(rowData || {}, c)
           )
         : false;
+      const isPivoted =
+        (curVs?.viewParams?.vpivots?.length || 0) > 0 ||
+        Boolean(curVs?.viewParams?.showRoot) ||
+        curVs?.queryView?.fullRowQuery == null;
+
+      let bridge: ReturnType<typeof getHostBridge> | null = null;
+      try {
+        bridge = getHostBridge();
+      } catch {}
+      const isTauriRuntime =
+        bridge != null &&
+        bridge.engineName === "tauri" &&
+        typeof bridge.invoke === "function" &&
+        ((typeof window !== "undefined" &&
+          Boolean((window as any).__TAURI__?.core?.invoke)) ||
+          typeof (globalThis as any).__tauriMockInvoke === "function");
+
+      const canFetchViaTauriFullRow =
+        !isPivoted &&
+        isTauriRuntime &&
+        curVs?.queryView?.viewRequest != null;
+      const canFetchViaEvalQuery =
+        !isPivoted &&
+        curVs?.queryView?.fullRowQuery != null &&
+        curVs?.dbc != null;
+
       const needsFullRow =
         rowIndex >= 0 &&
         curVs != null &&
         curVs.baseSchema != null &&
-        curVs.queryView?.fullRowQuery != null &&
-        curVs.dbc != null &&
-        hasMissingSchemaCols;
+        hasMissingSchemaCols &&
+        (canFetchViaTauriFullRow || canFetchViaEvalQuery);
 
       if (!needsFullRow) {
         setExpandedEvent({
@@ -493,6 +520,44 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         return;
       }
 
+      const globalRowIndex0Based =
+        ((curVs.currentPage || 1) - 1) * (curVs.pageSize || 1000) + rowIndex;
+      const rawRecordId =
+        (rowData as any)?.__lp_record_id ??
+        (rowData as any)?.record_id ??
+        null;
+      const cacheKey =
+        rawRecordId != null
+          ? `rec:${String(rawRecordId)}`
+          : `idx:${globalRowIndex0Based}`;
+
+      const cachedRow = fullRowCacheRef.current.get(cacheKey);
+      if (cachedRow) {
+        fullRowCacheRef.current.delete(cacheKey);
+        fullRowCacheRef.current.set(cacheKey, cachedRow);
+        setExpandedEvent({
+          rowData: { ...rowData, ...cachedRow },
+          rowIndex,
+          isLoadingFullRow: false,
+          fullRowError: null,
+        });
+        return;
+      }
+
+      const cacheFullRow = (key: string, fullRow: DataRow) => {
+        const cache = fullRowCacheRef.current;
+        if (cache.has(key)) {
+          cache.delete(key);
+        } else {
+          while (cache.size >= MAX_FULL_ROW_CACHE_ENTRIES) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey === undefined) break;
+            cache.delete(oldestKey);
+          }
+        }
+        cache.set(key, fullRow);
+      };
+
       setExpandedEvent({
         rowData,
         rowIndex,
@@ -500,14 +565,60 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         fullRowError: null,
       });
 
-      const globalRowIndex0Based =
-        ((curVs.currentPage || 1) - 1) * (curVs.pageSize || 1000) + rowIndex;
+      if (canFetchViaTauriFullRow) {
+        bridge!
+          .invoke<DataRow | null>("pulex:fetch_full_row", {
+            viewRequest: curVs.queryView!.viewRequest,
+            rowIndex: globalRowIndex0Based,
+            recordId: rawRecordId,
+          })
+          .then((res) => {
+            if (reqId !== expandRequestIdRef.current) return;
+            if (res && typeof res === "object") {
+              cacheFullRow(cacheKey, res);
+              setExpandedEvent((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      rowData: { ...prev.rowData, ...res },
+                      isLoadingFullRow: false,
+                      fullRowError: null,
+                    }
+                  : null
+              );
+            } else {
+              setExpandedEvent((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      isLoadingFullRow: false,
+                    }
+                  : null
+              );
+            }
+          })
+          .catch((err) => {
+            if (reqId !== expandRequestIdRef.current) return;
+            const errMsg = err?.message || String(err);
+            setExpandedEvent((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    isLoadingFullRow: false,
+                    fullRowError: errMsg,
+                  }
+                : null
+            );
+          });
+        return;
+      }
 
-      curVs.dbc
+      curVs.dbc!
         .evalQuery(curVs.queryView!.fullRowQuery!, globalRowIndex0Based, 1)
         .then((res) => {
           if (reqId !== expandRequestIdRef.current) return;
           if (res?.rowData && res.rowData.length > 0) {
+            cacheFullRow(cacheKey, res.rowData[0] as DataRow);
             setExpandedEvent((prev) =>
               prev
                 ? {
@@ -589,6 +700,17 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     expandRequestIdRef.current++;
     setExpandedEvent(null);
   }, [dsPath, viewState?.currentPage]);
+
+  // Clear full-row LRU cache when dataset, query, filter, omni-search, or sort changes
+  useEffect(() => {
+    fullRowCacheRef.current.clear();
+  }, [
+    dsPath,
+    viewState?.baseQuery,
+    viewState?.viewParams?.filterExp,
+    viewState?.viewParams?.omniSearch,
+    viewState?.viewParams?.sortKey,
+  ]);
 
   // Global keyboard shortcuts router
   useEffect(() => {

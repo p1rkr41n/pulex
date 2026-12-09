@@ -47,6 +47,7 @@ pub enum CommandAction {
     GetRootNode,
     GetChildren,
     GetColumnStatsMap,
+    GetColumnHistograms,
     RunSql,
     GetDataSources,
     RegisterDerivedView,
@@ -55,6 +56,8 @@ pub enum CommandAction {
     CreateDerivedView,
     GetDistinctValues,
     FetchViewPage,
+    FetchFullRow,
+    OpenTableView,
 
     // Project Workspace CRUD Stubs (Milestone M4)
     ProjectGetWorkspace,
@@ -163,6 +166,10 @@ pub fn route_command(cmd: &str) -> CommandAction {
         | "getColumnStatsMap"
         | "get_column_stats_map" => CommandAction::GetColumnStatsMap,
 
+        "pulex:get_column_histograms"
+        | "get_column_histograms"
+        | "getColumnHistograms" => CommandAction::GetColumnHistograms,
+
         "toad:run_sql"
         | "DataSourceConnection.runSqlQuery"
         | "runSqlQuery"
@@ -196,6 +203,14 @@ pub fn route_command(cmd: &str) -> CommandAction {
         "pulex:fetch_view_page"
         | "fetch_view_page"
         | "fetchViewPage" => CommandAction::FetchViewPage,
+
+        "pulex:fetch_full_row"
+        | "fetch_full_row"
+        | "fetchFullRow" => CommandAction::FetchFullRow,
+
+        "pulex:open_table_view"
+        | "open_table_view"
+        | "openTableView" => CommandAction::OpenTableView,
 
         // ================================================================
         // Project Workspace CRUD Stubs (Milestone M4)
@@ -638,6 +653,18 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 true
             }
 
+            CommandAction::GetColumnHistograms => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_get_column_histograms(state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
             CommandAction::RunSql => {
                 let resolver = invoke.resolver;
                 tauri::async_runtime::spawn(async move {
@@ -732,6 +759,30 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     match query::handle_fetch_view_page(app.clone(), &state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::FetchFullRow => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_fetch_full_row(state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::OpenTableView => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_open_table_view(&state, payload).await {
                         Ok(res) => resolver.resolve(res),
                         Err(e) => resolver.reject(e),
                     }
@@ -1006,6 +1057,27 @@ mod tests {
         assert_eq!(route_command("pulex:fetch_view_page"), CommandAction::FetchViewPage);
         assert_eq!(route_command("fetch_view_page"), CommandAction::FetchViewPage);
         assert_eq!(route_command("fetchViewPage"), CommandAction::FetchViewPage);
+
+        assert_eq!(
+            route_command("pulex:get_column_histograms"),
+            CommandAction::GetColumnHistograms
+        );
+        assert_eq!(
+            route_command("get_column_histograms"),
+            CommandAction::GetColumnHistograms
+        );
+        assert_eq!(
+            route_command("getColumnHistograms"),
+            CommandAction::GetColumnHistograms
+        );
+
+        assert_eq!(route_command("pulex:fetch_full_row"), CommandAction::FetchFullRow);
+        assert_eq!(route_command("fetch_full_row"), CommandAction::FetchFullRow);
+        assert_eq!(route_command("fetchFullRow"), CommandAction::FetchFullRow);
+
+        assert_eq!(route_command("pulex:open_table_view"), CommandAction::OpenTableView);
+        assert_eq!(route_command("open_table_view"), CommandAction::OpenTableView);
+        assert_eq!(route_command("openTableView"), CommandAction::OpenTableView);
 
         // Preserve existing aliases
         assert_eq!(route_command("toad:eval_query"), CommandAction::EvalQuery);

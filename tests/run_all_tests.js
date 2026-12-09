@@ -66,6 +66,11 @@ const SUITES = [
     file: "test_stage1_stage2_hardening.js",
     description: "Verifies CellLineCalculator/ForensicDecoder bounds, 200-col hard cap & virtualization, FilterEditorRow/PivotSidebar/Footer guards, openExternal security, Stage 2 cleanup, and English-only policy",
   },
+  {
+    name: "Stage 3 Rust-Offload Gate Suite",
+    file: "test_stage3_rust_offload.js",
+    description: "Verifies R1 histograms 1-IPC & d3utils math, R2 VPivotTree retirement & full-row LRU, R3 open_table_view & event-driven MultipleLoadingManager, R4 knownFilterRowCount pagination, and R5 hygiene",
+  },
 ];
 
 function main() {

@@ -37,6 +37,7 @@ import { getHostBridge } from "host-bridge";
 import { Intent } from "@blueprintjs/core";
 import { getAppToaster } from "./appToaster";
 import { DiscoveredLeafField } from "./types/NestedJsonContracts";
+import { getAutoSortMaxRows } from "./PivotRequester";
 
 export const DEFAULT_VISIBLE_COLS = 100;
 export const MAX_VISIBLE_DISPLAY_COLS = 200;
@@ -173,6 +174,31 @@ export const setQueryView = async (
   );
 };
 
+function buildEffectiveFilterExpForView(
+  baseSchema: reltab.Schema,
+  vp: ViewParams
+): reltab.FilterExp {
+  const baseFilter = vp.filterExp || new reltab.FilterExp();
+  const omni = (vp.omniSearch || "").trim();
+  if (!omni) {
+    return baseFilter;
+  }
+  const searchableCols = (baseSchema?.columns || []).filter(
+    (c) => !c.startsWith("_") && c !== "Rec"
+  );
+  if (searchableCols.length === 0) {
+    return baseFilter;
+  }
+  const omniRel = new reltab.OmniSearchRelExp(vp.omniSearch, searchableCols);
+  if (baseFilter.opArgs.length === 0) {
+    return new reltab.FilterExp("AND", [omniRel]);
+  }
+  if (baseFilter.op === "AND") {
+    return new reltab.FilterExp("AND", [...baseFilter.opArgs, omniRel]);
+  }
+  return new reltab.FilterExp("AND", [baseFilter, omniRel]);
+}
+
 export const replaceCurrentView = async (
   dsPath: DataSourcePath,
   stateRef: StateRef<AppState>,
@@ -181,6 +207,274 @@ export const replaceCurrentView = async (
 ): Promise<void> => {
   log.debug("*** replaceCurrentView: dsPath: ", dsPath, " forceReopen: ", forceReopen);
   const appState = mutableGet(stateRef);
+
+  const manager = MultipleLoadingManager.getInstance();
+  const canon = getCanonicalPathFromDSPath(dsPath);
+  const key = JSON.stringify(dsPath);
+  const ramCache = !forceReopen
+    ? manager.getFirstPageCache(canon) || manager.getFirstPageCache(key)
+    : null;
+
+  let clampedInputViewParams = viewParams;
+  if (
+    clampedInputViewParams &&
+    clampedInputViewParams.displayColumns.length > MAX_VISIBLE_DISPLAY_COLS
+  ) {
+    clampedInputViewParams = clampedInputViewParams.set(
+      "displayColumns",
+      clampDisplayColumns(clampedInputViewParams.displayColumns, false)
+    ) as ViewParams;
+  }
+
+  let bridge: ReturnType<typeof getHostBridge> | null = null;
+  try {
+    bridge = getHostBridge();
+  } catch {
+    bridge = null;
+  }
+  const hasTauriBinaryRuntime =
+    bridge != null &&
+    bridge.engineName === "tauri" &&
+    typeof bridge.invokeBinary === "function" &&
+    ((typeof window !== "undefined" &&
+      Boolean((window as any).__TAURI__?.core?.invoke)) ||
+      typeof (globalThis as any).__tauriMockInvoke === "function");
+
+  if (!ramCache && hasTauriBinaryRuntime && bridge) {
+    const reqPayload: Record<string, any> = {
+      dsPath,
+      forceReopen: Boolean(forceReopen),
+      showRecordCount: Boolean(appState.showRecordCount),
+      pageSize: getDefaultPageSize(),
+      autoSortMaxRows: getAutoSortMaxRows(),
+    };
+    if (clampedInputViewParams) {
+      reqPayload.displayColumns = clampedInputViewParams.displayColumns || [];
+      reqPayload.filterExp =
+        clampedInputViewParams.filterExp &&
+        clampedInputViewParams.filterExp.opArgs?.length > 0
+          ? JSON.parse(
+              JSON.stringify(
+                clampedInputViewParams.filterExp,
+                reltab.safeJsonReplacer
+              )
+            )
+          : null;
+      reqPayload.omniSearch = clampedInputViewParams.omniSearch || "";
+      reqPayload.sortKey = clampedInputViewParams.sortKey || [];
+      reqPayload.vpivots = clampedInputViewParams.vpivots || [];
+      reqPayload.pivotLeafColumn =
+        clampedInputViewParams.pivotLeafColumn ?? null;
+      reqPayload.showRoot = Boolean(clampedInputViewParams.showRoot);
+      reqPayload.openPaths =
+        clampedInputViewParams.openPaths &&
+        typeof clampedInputViewParams.openPaths.iter === "function"
+          ? Array.from(clampedInputViewParams.openPaths.iter())
+          : [];
+      reqPayload.aggMap = clampedInputViewParams.aggMap || {};
+    }
+
+    const u8 = await bridge.invokeBinary("pulex:open_table_view", reqPayload);
+    if (u8 && u8.byteLength > 0) {
+      let tableRep = reltab.arrowIPCToTableRep(u8);
+      const rawMeta = (tableRep as any).arrowTable?.schema?.metadata;
+      const getMeta = (metaKey: string): string | undefined =>
+        rawMeta instanceof Map ? rawMeta.get(metaKey) : rawMeta?.[metaKey];
+
+      const openMetaStr = getMeta("pulexOpenMeta");
+      if (openMetaStr) {
+        const openMeta = JSON.parse(openMetaStr);
+        if (openMeta.isContainer) {
+          await setActivity("DataSource", stateRef);
+          return;
+        }
+        const viewMetaStr = getMeta("pulexViewMeta");
+        if (viewMetaStr && openMeta.tableName && openMeta.baseSchema) {
+          const viewMeta = JSON.parse(viewMetaStr);
+          const dbc = await appState.rtc.connect(dsPath.sourceId);
+          const baseSchema = reltab.Schema.fromJSON(openMeta.baseSchema);
+          const baseQuery = reltab.tableQuery(openMeta.tableName);
+          const defaultDisplayCols: string[] = Array.isArray(
+            openMeta.displayColumns
+          )
+            ? openMeta.displayColumns
+            : baseSchema.columns.length > DEFAULT_VISIBLE_COLS
+              ? baseSchema.columns.slice(0, DEFAULT_VISIBLE_COLS)
+              : baseSchema.columns.slice();
+
+          const effectiveViewParams =
+            clampedInputViewParams ||
+            new ViewParams({
+              displayColumns: clampDisplayColumns(defaultDisplayCols, false),
+              openPaths: new PathTree(),
+            });
+          const initialViewParams = effectiveViewParams;
+
+          if (baseSchema && tableRep.schema) {
+            let nextSchema = tableRep.schema;
+            for (const cid of tableRep.schema.columns) {
+              const baseDn = baseSchema.displayName(cid);
+              if (baseDn && baseDn !== cid) {
+                nextSchema = nextSchema.withDisplayName(cid, baseDn);
+              }
+            }
+            if (nextSchema !== tableRep.schema) {
+              tableRep =
+                typeof (tableRep as any).withSchema === "function"
+                  ? (tableRep as any).withSchema(nextSchema)
+                  : new reltab.TableRep(nextSchema, tableRep.rowData);
+            }
+          }
+
+          let histoMap: reltab.ColumnHistogramMap | null = null;
+          if (effectiveViewParams.showColumnHistograms) {
+            try {
+              const res = await bridge.invoke<reltab.ColumnHistogramMap | null>(
+                "pulex:get_column_histograms",
+                {
+                  baseQuery: JSON.parse(
+                    JSON.stringify(baseQuery, reltab.safeJsonReplacer)
+                  ),
+                }
+              );
+              if (res && typeof res === "object") {
+                histoMap = res;
+              }
+            } catch (histErr) {
+              log.warn(
+                "[Actions] Non-fatal histogram fetch failed on open:",
+                histErr
+              );
+            }
+          }
+
+          const effectiveFilterExp = buildEffectiveFilterExpForView(
+            baseSchema,
+            effectiveViewParams
+          );
+          const filterQuery =
+            effectiveFilterExp.opArgs.length > 0
+              ? baseQuery.filter(effectiveFilterExp)
+              : baseQuery;
+          const effectiveSortKey: [string, boolean][] =
+            viewMeta.effectiveSortKey || [];
+          const projectedCols: string[] =
+            viewMeta.projectedCols || effectiveViewParams.displayColumns || [];
+          const isPivoted =
+            effectiveViewParams.vpivots.length > 0 ||
+            Boolean(effectiveViewParams.showRoot);
+
+          let viewQuery: reltab.QueryExp;
+          if (isPivoted) {
+            viewQuery = filterQuery;
+          } else {
+            let flatQuery = filterQuery;
+            if (appState.showRecordCount && projectedCols.includes("Rec")) {
+              flatQuery = flatQuery.extend("Rec", reltab.constVal(1));
+            }
+            if (projectedCols.length > 0) {
+              flatQuery = flatQuery.project(projectedCols);
+            }
+            if (effectiveSortKey.length > 0) {
+              flatQuery = flatQuery.sort(effectiveSortKey);
+            }
+            viewQuery = flatQuery;
+          }
+
+          const fullRowQuery = !isPivoted
+            ? effectiveSortKey.length > 0
+              ? filterQuery.sort(effectiveSortKey)
+              : filterQuery
+            : null;
+
+          const resolvedPageSize = viewMeta.pageSize || getDefaultPageSize();
+          const resolvedPage = viewMeta.currentPage || 1;
+
+          const viewRequest = {
+            baseQuery: JSON.parse(
+              JSON.stringify(baseQuery, reltab.safeJsonReplacer)
+            ),
+            displayColumns: effectiveViewParams.displayColumns || [],
+            filterExp:
+              effectiveViewParams.filterExp &&
+              effectiveViewParams.filterExp.opArgs?.length > 0
+                ? JSON.parse(
+                    JSON.stringify(
+                      effectiveViewParams.filterExp,
+                      reltab.safeJsonReplacer
+                    )
+                  )
+                : null,
+            omniSearch: effectiveViewParams.omniSearch || "",
+            sortKey: effectiveViewParams.sortKey || [],
+            vpivots: effectiveViewParams.vpivots || [],
+            pivotLeafColumn: effectiveViewParams.pivotLeafColumn ?? null,
+            showRoot: Boolean(effectiveViewParams.showRoot),
+            showRecordCount: Boolean(appState.showRecordCount),
+            openPaths:
+              effectiveViewParams.openPaths &&
+              typeof effectiveViewParams.openPaths.iter === "function"
+                ? Array.from(effectiveViewParams.openPaths.iter())
+                : [],
+            aggMap: effectiveViewParams.aggMap || {},
+            currentPage: resolvedPage,
+            pageSize: resolvedPageSize,
+            autoSortMaxRows: getAutoSortMaxRows(),
+            knownFilterRowCount: null,
+          };
+
+          const queryView = new QueryView({
+            baseQuery,
+            query: viewQuery,
+            fullRowQuery,
+            histoMap,
+            baseRowCount: viewMeta.baseRowCount,
+            filterRowCount: viewMeta.filterRowCount,
+            rowCount: viewMeta.totalRowCount,
+            viewRequest,
+          });
+
+          const dataView = new PagedDataView(
+            tableRep.schema,
+            viewMeta.totalRowCount,
+            viewMeta.offset,
+            tableRep,
+            resolvedPage,
+            resolvedPageSize,
+            Boolean(viewMeta.isPartialCache),
+            {
+              nPivots: effectiveViewParams.vpivots.length,
+              showRoot: Boolean(effectiveViewParams.showRoot),
+              openPaths: effectiveViewParams.openPaths,
+            }
+          );
+
+          const viewState = new ViewState({
+            dbc,
+            dsPath,
+            baseSchema,
+            baseQuery,
+            viewParams: effectiveViewParams,
+            initialViewParams,
+            pageSize: resolvedPageSize,
+            currentPage: resolvedPage,
+            queryView,
+            dataView,
+          });
+
+          await awaitableUpdate_(
+            stateRef,
+            (st: AppState): AppState => st.set("viewState", viewState) as AppState
+          );
+
+          try {
+            MultipleLoadingManager.getInstance().markReady(dsPath);
+          } catch {}
+          return;
+        }
+      }
+    }
+  }
 
   const targetNode = await resolvePath(appState.rtc, dsPath);
   if (targetNode.isContainer) {
@@ -198,15 +492,6 @@ export const replaceCurrentView = async (
         ? (dsPath.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
         : "dataset"
       : lastSeg;
-
-  const windowTitle = baseTableName;
-
-  const manager = MultipleLoadingManager.getInstance();
-  const canon = getCanonicalPathFromDSPath(dsPath);
-  const key = JSON.stringify(dsPath);
-  const ramCache = !forceReopen
-    ? manager.getFirstPageCache(canon) || manager.getFirstPageCache(key)
-    : null;
 
   let queryTableName: string;
   let baseSchema: reltab.Schema;

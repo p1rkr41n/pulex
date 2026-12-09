@@ -1,5 +1,4 @@
 import * as reltab from "reltab";
-import * as aggtree from "aggtree";
 import { PagedDataView, DataRow } from "./PagedDataView";
 import { ViewParams } from "./ViewParams";
 import { AppState } from "./AppState";
@@ -18,7 +17,6 @@ import * as util from "./util";
 import { ViewState } from "./ViewState";
 import { Timer, TimerUpdater } from "./Timer";
 import { getHostBridge } from "host-bridge";
-import _ from "lodash";
 
 // Configurable maximum row count eligible for automatic `ORDER BY timeCol DESC` on open.
 // Default: 500,000 rows (0 = disabled, -1 = always enabled). Prevents 15-25s full-table sort stalls on 40GB datasets.
@@ -193,64 +191,6 @@ const mkDataView = (
   );
   return dataView;
 };
-/*
- * hacky opt for filter count: If empty filter, just retun baseRowCount
- */
-
-const fastFilterRowCount = async (
-  rt: DataSourceConnection,
-  baseRowCount: number,
-  filterExp: reltab.FilterExp,
-  filterQuery: reltab.QueryExp,
-  onViewRowCount?: (
-    query: reltab.QueryExp,
-    type: "filtered" | "unfiltered" | "view"
-  ) => void,
-  onViewRowCountResolved?: (
-    query: reltab.QueryExp,
-    rowCount: number,
-    type: "filtered" | "unfiltered" | "view"
-  ) => void
-): Promise<number> => {
-  if (filterExp.opArgs.length === 0) {
-    // short circuit!
-    return baseRowCount;
-  }
-
-  onViewRowCount?.(filterQuery, "filtered");
-  const resolvedNumber = await rt.rowCount(filterQuery);
-  onViewRowCountResolved?.(filterQuery, resolvedNumber, "filtered");
-  return resolvedNumber;
-};
-/*
- * hacky opt for using filterRowCount as viewRowCount if not pivoted
- */
-
-const fastViewRowCount = async (
-  rt: DataSourceConnection,
-  filterRowCount: number,
-  vpivots: Array<string>,
-  viewQuery: reltab.QueryExp,
-  onViewRowCount?: (
-    query: reltab.QueryExp,
-    type: "filtered" | "unfiltered" | "view"
-  ) => void,
-  onViewRowCountResolved?: (
-    query: reltab.QueryExp,
-    rowCount: number,
-    type: "filtered" | "unfiltered" | "view"
-  ) => void
-): Promise<number> => {
-  if (vpivots.length === 0) {
-    // short circuit!
-    return filterRowCount;
-  }
-
-  onViewRowCount?.(viewQuery, "view");
-  const resolvedNumber = await rt.rowCount(viewQuery);
-  onViewRowCountResolved?.(viewQuery, resolvedNumber, "view");
-  return resolvedNumber;
-};
 export function findBestTimeColumn(baseSchema: reltab.Schema): string | null {
   if (!baseSchema || !baseSchema.columns || baseSchema.columns.length === 0) {
     return null;
@@ -395,8 +335,47 @@ function propagateDisplayNames(
   return nextRep;
 }
 
+function buildViewRequest(
+  baseQuery: reltab.QueryExp,
+  viewParams: ViewParams,
+  showRecordCount: boolean,
+  currentPage: number = 1,
+  pageSize: number = 1000,
+  knownFilterRowCount: number | null = null
+): Record<string, any> {
+  return {
+    baseQuery: JSON.parse(JSON.stringify(baseQuery, reltab.safeJsonReplacer)),
+    displayColumns: viewParams.displayColumns || [],
+    filterExp:
+      viewParams.filterExp && viewParams.filterExp.opArgs.length > 0
+        ? JSON.parse(
+            JSON.stringify(viewParams.filterExp, reltab.safeJsonReplacer)
+          )
+        : null,
+    omniSearch: viewParams.omniSearch || "",
+    sortKey: viewParams.sortKey || [],
+    vpivots: viewParams.vpivots || [],
+    pivotLeafColumn: viewParams.pivotLeafColumn ?? null,
+    showRoot: Boolean(viewParams.showRoot),
+    showRecordCount: Boolean(showRecordCount),
+    openPaths:
+      viewParams.openPaths && typeof viewParams.openPaths.iter === "function"
+        ? Array.from(viewParams.openPaths.iter())
+        : [],
+    aggMap: viewParams.aggMap || {},
+    currentPage: currentPage || 1,
+    pageSize: pageSize || 1000,
+    autoSortMaxRows: getAutoSortMaxRows(),
+    knownFilterRowCount:
+      typeof knownFilterRowCount === "number" &&
+      Number.isFinite(knownFilterRowCount) &&
+      knownFilterRowCount >= 0
+        ? knownFilterRowCount
+        : null,
+  };
+}
+
 function buildReconstructedQueryView(
-  rt: DataSourceConnection,
   baseQuery: reltab.QueryExp,
   baseSchema: reltab.Schema,
   viewParams: ViewParams,
@@ -406,7 +385,9 @@ function buildReconstructedQueryView(
   baseRowCount: number,
   filterRowCount: number,
   totalRowCount: number,
-  histoMap: ColumnHistogramMap | null
+  histoMap: ColumnHistogramMap | null,
+  currentPage: number = 1,
+  pageSize: number = 1000
 ): QueryView {
   const effectiveFilterExp = buildEffectiveFilterExp(baseSchema, viewParams);
   const filterQuery =
@@ -414,25 +395,10 @@ function buildReconstructedQueryView(
       ? baseQuery.filter(effectiveFilterExp)
       : baseQuery;
 
+  const isPivoted = viewParams.vpivots.length > 0 || Boolean(viewParams.showRoot);
   let query: reltab.QueryExp;
-  if (viewParams.vpivots.length > 0 || viewParams.showRoot) {
-    const prunedSchema = buildPrunedSchema(baseSchema, projectedCols);
-    const aggMap: any = {};
-    for (const cid of prunedSchema.columns) {
-      aggMap[cid] = viewParams.getAggFn(prunedSchema, cid);
-    }
-    const ptree = aggtree.vpivot(
-      rt,
-      filterQuery,
-      prunedSchema,
-      viewParams.vpivots,
-      viewParams.pivotLeafColumn,
-      viewParams.showRoot,
-      effectiveSortKey,
-      aggMap,
-      showRecordCount
-    );
-    query = ptree.getSortedTreeQuery(viewParams.openPaths);
+  if (isPivoted) {
+    query = filterQuery;
   } else {
     let flatQuery = filterQuery;
     if (showRecordCount && projectedCols.includes("Rec")) {
@@ -447,12 +413,20 @@ function buildReconstructedQueryView(
     query = flatQuery;
   }
 
-  const fullRowQuery =
-    viewParams.vpivots.length === 0
-      ? effectiveSortKey.length > 0
-        ? filterQuery.sort(effectiveSortKey)
-        : filterQuery
-      : null;
+  const fullRowQuery = !isPivoted
+    ? effectiveSortKey.length > 0
+      ? filterQuery.sort(effectiveSortKey)
+      : filterQuery
+    : null;
+
+  const viewRequest = buildViewRequest(
+    baseQuery,
+    viewParams,
+    showRecordCount,
+    currentPage,
+    pageSize,
+    null
+  );
 
   return new QueryView({
     baseQuery,
@@ -462,6 +436,7 @@ function buildReconstructedQueryView(
     baseRowCount,
     filterRowCount,
     rowCount: totalRowCount,
+    viewRequest,
   });
 }
 
@@ -483,34 +458,22 @@ async function fetchViewPageViaTauri(
     query: reltab.QueryExp,
     rowCount: number,
     type: "filtered" | "unfiltered" | "view"
-  ) => void
+  ) => void,
+  knownFilterRowCount: number | null = null
 ): Promise<{
   queryView: QueryView;
   dataView: PagedDataView;
   meta: PulexViewMeta;
 } | null> {
   const bridge = getHostBridge();
-  const req = {
-    baseQuery: JSON.parse(JSON.stringify(baseQuery, reltab.safeJsonReplacer)),
-    displayColumns: viewParams.displayColumns || [],
-    filterExp:
-      viewParams.filterExp && viewParams.filterExp.opArgs.length > 0
-        ? JSON.parse(
-            JSON.stringify(viewParams.filterExp, reltab.safeJsonReplacer)
-          )
-        : null,
-    omniSearch: viewParams.omniSearch || "",
-    sortKey: viewParams.sortKey || [],
-    vpivots: viewParams.vpivots || [],
-    pivotLeafColumn: viewParams.pivotLeafColumn ?? null,
-    showRoot: Boolean(viewParams.showRoot),
-    showRecordCount: Boolean(showRecordCount),
-    openPaths: Array.from(viewParams.openPaths.iter()),
-    aggMap: viewParams.aggMap || {},
-    currentPage: currentPage || 1,
-    pageSize: pageSize || 1000,
-    autoSortMaxRows: autoSortMaxRowsThreshold,
-  };
+  const req = buildViewRequest(
+    baseQuery,
+    viewParams,
+    showRecordCount,
+    currentPage,
+    pageSize,
+    knownFilterRowCount
+  );
 
   const u8 = await bridge.invokeBinary("pulex:fetch_view_page", req);
   if (!u8 || u8.byteLength === 0) {
@@ -536,14 +499,29 @@ async function fetchViewPageViaTauri(
       prevQueryView.baseQuery !== baseQuery ||
       prevQueryView.histoMap == null)
   ) {
-    const statsMap = await rt.getColumnStatsMap(baseQuery);
-    histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
+    let loadedFromTauri: ColumnHistogramMap | null = null;
+    try {
+      const res = await bridge.invoke<ColumnHistogramMap | null>(
+        "pulex:get_column_histograms",
+        { baseQuery: req.baseQuery }
+      );
+      if (res != null && typeof res === "object") {
+        loadedFromTauri = res;
+      }
+    } catch {
+      loadedFromTauri = null;
+    }
+    if (loadedFromTauri !== null) {
+      histoMap = loadedFromTauri;
+    } else {
+      const statsMap = await rt.getColumnStatsMap(baseQuery);
+      histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
+    }
   } else if (prevQueryView != null) {
     histoMap = prevQueryView.histoMap;
   }
 
   const queryView = buildReconstructedQueryView(
-    rt,
     baseQuery,
     baseSchema,
     viewParams,
@@ -553,7 +531,9 @@ async function fetchViewPageViaTauri(
     meta.baseRowCount,
     meta.filterRowCount,
     meta.totalRowCount,
-    histoMap
+    histoMap,
+    meta.currentPage,
+    meta.pageSize
   );
 
   onViewRowCountResolved?.(baseQuery, meta.baseRowCount, "unfiltered");
@@ -578,20 +558,15 @@ async function fetchViewPageViaTauri(
   return { queryView, dataView, meta };
 }
 
-/**
- * Use the current ViewParams to construct a QueryExp to send to
- * reltab using aggtree.
- * Map the resulting TableRep from the query into a PagedDataView for
- * use with SlickGrid
- */
-
-const requestQueryView = async (
+async function buildFallbackQueryView(
   rt: DataSourceConnection,
   baseQuery: reltab.QueryExp,
   baseSchema: reltab.Schema,
   viewParams: ViewParams,
   showRecordCount: boolean,
   prevQueryView: QueryView | null | undefined,
+  currentPage: number = 1,
+  pageSize: number = 1000,
   onViewRowCount?: (
     query: reltab.QueryExp,
     type: "filtered" | "unfiltered" | "view"
@@ -601,7 +576,7 @@ const requestQueryView = async (
     rowCount: number,
     type: "filtered" | "unfiltered" | "view"
   ) => void
-): Promise<QueryView> => {
+): Promise<QueryView> {
   const effectiveFilterExp = buildEffectiveFilterExp(baseSchema, viewParams);
 
   onViewRowCount?.(baseQuery, "unfiltered");
@@ -618,44 +593,18 @@ const requestQueryView = async (
     viewParams,
     effectiveSortKey
   );
-  const prunedSchema = buildPrunedSchema(baseSchema, projectedCols);
-  const aggMap: any = {};
 
-  for (const cid of prunedSchema.columns) {
-    aggMap[cid] = viewParams.getAggFn(prunedSchema, cid);
+  const filterQuery =
+    effectiveFilterExp.opArgs.length > 0
+      ? baseQuery.filter(effectiveFilterExp)
+      : baseQuery;
+
+  let filterRowCount = baseRowCount;
+  if (effectiveFilterExp.opArgs.length > 0) {
+    onViewRowCount?.(filterQuery, "filtered");
+    filterRowCount = await rt.rowCount(filterQuery);
+    onViewRowCountResolved?.(filterQuery, filterRowCount, "filtered");
   }
-
-  const filterQuery = baseQuery.filter(effectiveFilterExp);
-  const ptree = await aggtree.vpivot(
-    rt,
-    filterQuery,
-    prunedSchema,
-    viewParams.vpivots,
-    viewParams.pivotLeafColumn,
-    viewParams.showRoot,
-    effectiveSortKey,
-    aggMap,
-    showRecordCount
-  );
-  const treeQuery = await ptree.getSortedTreeQuery(viewParams.openPaths); // const t0 = performance.now()  // eslint-disable-line
-
-  const filterRowCount = await fastFilterRowCount(
-    rt,
-    baseRowCount,
-    effectiveFilterExp,
-    filterQuery,
-    onViewRowCount,
-    onViewRowCountResolved
-  );
-  const rowCount = await fastViewRowCount(
-    rt,
-    filterRowCount,
-    viewParams.vpivots,
-    treeQuery,
-    onViewRowCount,
-    onViewRowCountResolved
-  ); // const t1 = performance.now() // eslint-disable-line
-  // console.log('gathering row counts took ', (t1 - t0) / 1000, ' sec')
 
   let histoMap: ColumnHistogramMap | null = null;
   if (
@@ -666,61 +615,25 @@ const requestQueryView = async (
   ) {
     const statsMap = await rt.getColumnStatsMap(baseQuery);
     histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
-  } else {
-    if (prevQueryView != null) {
-      histoMap = prevQueryView.histoMap;
-    } else {
-      histoMap = null;
-    }
+  } else if (prevQueryView != null) {
+    histoMap = prevQueryView.histoMap;
   }
 
-  const fullRowQuery =
-    viewParams.vpivots.length === 0
-      ? effectiveSortKey && effectiveSortKey.length > 0
-        ? filterQuery.sort(effectiveSortKey)
-        : filterQuery
-      : null;
-
-  const ret = new QueryView({
+  return buildReconstructedQueryView(
     baseQuery,
-    query: treeQuery,
-    fullRowQuery,
-    histoMap,
+    baseSchema,
+    viewParams,
+    showRecordCount,
+    effectiveSortKey,
+    projectedCols,
     baseRowCount,
     filterRowCount,
-    rowCount,
-  });
-  return ret;
-};
-
-const requestDataView = async (
-  rt: DataSourceConnection,
-  viewParams: ViewParams,
-  queryView: QueryView,
-  offset: number,
-  limit: number,
-  onViewQuery?: (
-    query: reltab.QueryExp,
-    offset?: number,
-    limit?: number
-  ) => void,
-  currentPage: number = 1,
-  pageSize: number = 1000,
-  isPartialCache: boolean = false
-): Promise<PagedDataView> => {
-  onViewQuery?.(queryView.query, offset, limit);
-  const tableData = await rt.evalQuery(queryView.query, offset, limit);
-  const dataView = mkDataView(
-    viewParams,
-    queryView.rowCount,
-    offset,
-    tableData,
+    filterRowCount,
+    histoMap,
     currentPage,
-    pageSize,
-    isPartialCache
+    pageSize
   );
-  return dataView;
-};
+}
 
 const vsUpdate =
   (f: (vs: ViewState) => ViewState) =>
@@ -728,21 +641,6 @@ const vsUpdate =
     s.update("viewState", (vs: ViewState | null) =>
       vs == null ? null : f(vs)
     ) as AppState;
-
-/* for debugging: */
-function getObjectDiff(obj1: any, obj2: any) {
-  const diff = Object.keys(obj1).reduce((result, key) => {
-    if (!obj2.hasOwnProperty(key)) {
-      result.push(key);
-    } else if (_.isEqual(obj1[key], obj2[key])) {
-      const resultKeyIndex = result.indexOf(key);
-      result.splice(resultKeyIndex, 1);
-    }
-    return result;
-  }, Object.keys(obj2));
-
-  return diff;
-}
 
 const noopSetLoadingCallback = (loading: boolean) => {};
 
@@ -912,6 +810,11 @@ export class PivotRequester {
 
     const dreq: Promise<PagedDataView> = (async () => {
       if (canUseTauriViewPlanner(viewState.dbc) && viewState.baseSchema) {
+        const knownFltCount =
+          typeof queryView.filterRowCount === "number" &&
+          queryView.filterRowCount >= 0
+            ? queryView.filterRowCount
+            : null;
         const tauriRes = await fetchViewPageViaTauri(
           viewState.dbc,
           viewState.baseQuery,
@@ -922,7 +825,8 @@ export class PivotRequester {
           pSize,
           queryView,
           this.onViewQuery,
-          this.onViewRowCountResolved
+          this.onViewRowCountResolved,
+          knownFltCount
         );
         if (tauriRes) {
           this.pendingOffset = tauriRes.meta.offset;
@@ -933,13 +837,17 @@ export class PivotRequester {
           return tauriRes.dataView;
         }
       }
-      return requestDataView(
-        viewState.dbc,
-        viewParams,
-        queryView,
+      this.onViewQuery?.(queryView.query, offset, limit);
+      const tableData = await viewState.dbc.evalQuery(
+        queryView.query,
         offset,
-        limit,
-        this.onViewQuery,
+        limit
+      );
+      return mkDataView(
+        viewParams,
+        queryView.rowCount,
+        offset,
+        tableData,
         safePage,
         pSize,
         isPartialCache
@@ -1137,6 +1045,78 @@ export class PivotRequester {
         // In-memory DataView already contains all columns; skip expensive DuckDB re-query and IPC transfer!
         return;
       }
+
+      // Zero-refetch adoption when cold-open (`pulex:open_table_view`) already populated queryView + dataView
+      if (
+        baseQueryChanged &&
+        queryView != null &&
+        curDv != null &&
+        queryView !== this.currentQueryView
+      ) {
+        const pSizeAdopt =
+          curDv.pageSize || viewState.pageSize || this.pageSize || 1000;
+        const itemCountAdopt = curDv.getItemCount();
+        this.pendingQueryRequest = null;
+        this.pendingDataRequest = null;
+        this.currentQueryView = queryView;
+        this.pendingOffset = curDv.offset;
+        this.pendingLimit = itemCountAdopt;
+        this.pendingPage = curDv.currentPage || viewState.currentPage || 1;
+        this.pendingIsPartialCache = Boolean(curDv.isPartialCache);
+        this.pageSize = pSizeAdopt;
+
+        this.onViewRowCountResolved?.(
+          viewState.baseQuery,
+          queryView.baseRowCount,
+          "unfiltered"
+        );
+        if (queryView.filterRowCount !== queryView.baseRowCount) {
+          this.onViewRowCountResolved?.(
+            queryView.query,
+            queryView.filterRowCount,
+            "filtered"
+          );
+        }
+        if (viewParams.vpivots.length > 0 || viewParams.showRoot) {
+          this.onViewRowCountResolved?.(
+            queryView.query,
+            queryView.rowCount,
+            "view"
+          );
+        }
+        this.onViewQuery?.(queryView.query, curDv.offset, itemCountAdopt);
+
+        this.setLoadingCallback(false);
+        if (
+          viewState.loadingTimer?.running ||
+          viewState.queryError != null ||
+          viewState.viewportBottom > queryView.rowCount
+        ) {
+          this.isInternalStateUpdate = true;
+          try {
+            oneref.update(
+              stateRef,
+              vsUpdate((vs: ViewState) => {
+                const [viewportTop, viewportBottom] = paging.clampViewport(
+                  queryView.rowCount,
+                  vs.viewportTop,
+                  vs.viewportBottom
+                );
+                return (
+                  vs.update("loadingTimer", (lt) => lt.stop()) as ViewState
+                )
+                  .set("viewportTop", viewportTop)
+                  .set("viewportBottom", viewportBottom)
+                  .set("queryError", null) as ViewState;
+              })
+            );
+          } finally {
+            this.isInternalStateUpdate = false;
+          }
+        }
+        return;
+      }
+
       const requestDsPath = viewState.dsPath;
       const requestBaseQuery = viewState.baseQuery;
       this.currentQueryView = null;
@@ -1193,7 +1173,6 @@ export class PivotRequester {
             const expectedLimit0 = Math.min(curDv0.totalRowCount, pSize0, maxRows0);
             if (colsMatch0 && curDv0Count >= expectedLimit0) {
               const reusedQv = buildReconstructedQueryView(
-                viewState.dbc,
                 viewState.baseQuery,
                 viewState.baseSchema,
                 viewParams,
@@ -1203,7 +1182,9 @@ export class PivotRequester {
                 curDv0.totalRowCount,
                 curDv0.totalRowCount,
                 curDv0.totalRowCount,
-                null
+                null,
+                1,
+                pSize0
               );
               this.currentQueryView = reusedQv;
               this.pendingQueryRequest = null;
@@ -1253,7 +1234,8 @@ export class PivotRequester {
           pSize,
           queryView,
           this.onViewQuery,
-          this.onViewRowCountResolved
+          this.onViewRowCountResolved,
+          null
         );
         const singleQReq: Promise<QueryView> = oneShotPromise.then((tauriRes) => {
           if (this.pendingQueryRequest !== singleQReq) {
@@ -1307,14 +1289,16 @@ export class PivotRequester {
             }
             return tauriRes.queryView;
           }
-          // Fallback to legacy multi-call path when mock bridge returns empty
-          return requestQueryView(
+          // Fallback to flat query path when mock bridge returns empty
+          return buildFallbackQueryView(
             viewState.dbc,
             viewState.baseQuery,
             viewState.baseSchema,
             this.pendingViewParams!,
             appState.showRecordCount,
             queryView,
+            curPage,
+            pSize,
             this.onViewRowCount,
             this.onViewRowCountResolved
           );
@@ -1434,17 +1418,17 @@ export class PivotRequester {
         return;
       }
 
-      // NOTE!  Very important to pass queryView (latest from appState) and not
-      // this.currentQueryView, which may be stale.
-      // TODO:  The sequencing and control flow here is really subtle; we should rework this to make
-      // it easier to reason about the sequencing.
-      const qreq = requestQueryView(
+      const fallbackPage = viewState.currentPage || 1;
+      const fallbackPageSize = viewState.pageSize || this.pageSize || 1000;
+      const qreq = buildFallbackQueryView(
         viewState.dbc,
         viewState.baseQuery,
         viewState.baseSchema,
         this.pendingViewParams,
         appState.showRecordCount,
         queryView,
+        fallbackPage,
+        fallbackPageSize,
         this.onViewRowCount,
         this.onViewRowCountResolved
       );

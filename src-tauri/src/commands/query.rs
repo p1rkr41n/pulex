@@ -4,6 +4,10 @@
 //! Bridges frontend Reltab and Viewer IPC commands to the native DuckDB engine,
 //! Binary Guard, Streaming Transcoder, Derived View Registry, and Arrow IPC streamer.
 
+use crate::engine::histogram::{
+    assemble_histograms, build_histogram_union_sql, plan_histogram_columns, HistogramBinRow,
+    NumericColumnHistogramDto,
+};
 use crate::engine::json_scanner::{scan_json_schema_with_state, ScanJsonSchemaRequest};
 use crate::engine::query_compiler::{QueryExpCompiler, QueryRep};
 use crate::engine::stats_cache::{
@@ -11,7 +15,10 @@ use crate::engine::stats_cache::{
     GetDistinctValuesResponse, DISTINCT_DEFAULT_LIMIT, DISTINCT_MAX_LIMIT,
 };
 use crate::engine::view_builder::{create_derived_view_with_state, DerivedViewRequest};
-use crate::engine::view_planner::{fetch_view_page_with_state, FetchViewPageRequest};
+use crate::engine::view_planner::{
+    fetch_full_row_with_state, fetch_view_page_with_state, open_table_view_with_state,
+    FetchFullRowRequest, FetchViewPageRequest, OpenTableViewRequest,
+};
 use crate::ingest::binary_guard::{inspect_file, FileFormatCategory};
 use crate::ingest::csv_streamer::{
     effective_extension, ingest_csv_file_with_options, CsvIngestOptions,
@@ -24,9 +31,10 @@ use crate::ledger::parquet_ledger::{build_cache_parquet_name, compute_cache_hash
 use crate::state::{AppState, DerivedViewSpec};
 use duckdb::types::ValueRef;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::ipc::Response;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
 /// Evaluates a QueryExp AST and streams the results as an Apache Arrow IPC Stream (0xFFFFFFFF marker)
 pub async fn handle_eval_query(
@@ -336,6 +344,19 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
         })
         .or_else(|| {
             payload
+                .get("dsPath")
+                .or_else(|| payload.get("ds_path"))
+                .and_then(|p| p.get("sourceId"))
+                .and_then(|s| s.get("resourceId"))
+        })
+        .or_else(|| {
+            payload
+                .get("dsPath")
+                .or_else(|| payload.get("ds_path"))
+                .filter(|v| v.is_string())
+        })
+        .or_else(|| {
+            payload
                 .get("req")
                 .and_then(|r| r.get("path"))
                 .and_then(|p| p.get("sourceId"))
@@ -350,6 +371,14 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
         .or_else(|| {
             payload
                 .get("path")
+                .and_then(|p| p.get("path"))
+                .and_then(|arr| arr.as_array())
+                .and_then(|arr| arr.last())
+        })
+        .or_else(|| {
+            payload
+                .get("dsPath")
+                .or_else(|| payload.get("ds_path"))
                 .and_then(|p| p.get("path"))
                 .and_then(|arr| arr.as_array())
                 .and_then(|arr| arr.last())
@@ -876,6 +905,57 @@ pub async fn handle_fetch_view_page(
     fetch_view_page_with_state(state, req).await
 }
 
+fn parse_fetch_full_row_request(payload: Value) -> Result<FetchFullRowRequest, String> {
+    let inner = if payload.get("viewRequest").is_none()
+        && payload.get("view_request").is_none()
+        && payload.get("req").is_some()
+    {
+        payload.get("req").cloned().unwrap_or(payload)
+    } else {
+        payload
+    };
+    serde_json::from_value(inner).map_err(|e| format!("Invalid fetch_full_row payload: {}", e))
+}
+
+/// Core full-row fetch implementation testable without `tauri::State`.
+pub async fn fetch_full_row_payload_with_state(
+    state: &AppState,
+    payload: Value,
+) -> Result<Value, String> {
+    let req = parse_fetch_full_row_request(payload)?;
+    fetch_full_row_with_state(state, req).await
+}
+
+/// Full unprojected row fetch handler (`pulex:fetch_full_row`) for `EventDetailSidebar`.
+pub async fn handle_fetch_full_row(
+    state: State<'_, AppState>,
+    payload: Value,
+) -> Result<Value, String> {
+    let req = parse_fetch_full_row_request(payload)?;
+    fetch_full_row_with_state(&state, req).await
+}
+
+fn parse_open_table_view_request(payload: Value) -> Result<OpenTableViewRequest, String> {
+    let inner = if payload.get("dsPath").is_none()
+        && payload.get("ds_path").is_none()
+        && payload.get("req").is_some()
+    {
+        payload.get("req").cloned().unwrap_or(payload)
+    } else {
+        payload
+    };
+    serde_json::from_value(inner).map_err(|e| format!("Invalid open_table_view payload: {}", e))
+}
+
+/// Consolidated cold-open handler (`pulex:open_table_view`) returning binary Arrow IPC.
+pub async fn handle_open_table_view(
+    state: &AppState,
+    payload: Value,
+) -> Result<Response, String> {
+    let req = parse_open_table_view_request(payload)?;
+    open_table_view_with_state(state, req).await
+}
+
 /// Bounded distinct-values handler (`pulex:get_distinct_values`)
 pub async fn handle_get_distinct_values(state: &AppState, payload: Value) -> Result<Value, String> {
     let resp = get_distinct_values_with_state(state, payload).await?;
@@ -1020,9 +1100,12 @@ fn extract_query_and_pagination(
 
     let query_val = payload
         .get("queryExp")
-        .or_else(|| payload.get("query"))
-        .or_else(|| payload.get("queryStr"))
-        .or_else(|| payload.get("req"))
+        .filter(|v| !v.is_null())
+        .or_else(|| payload.get("query").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("queryStr").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("baseQuery").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("base_query").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("req").filter(|v| !v.is_null()))
         .unwrap_or(payload);
 
     let query_rep = QueryExpCompiler::parse_query_exp(query_val)?;
@@ -1186,7 +1269,7 @@ pub async fn handle_get_children(
 const MAX_SUMMARIZE_COLUMNS: usize = 100;
 
 #[derive(Clone)]
-enum WorkerViewSource {
+pub(crate) enum WorkerViewSource {
     Parquet {
         view_name: String,
         parquet_path: PathBuf,
@@ -1278,7 +1361,7 @@ fn resolve_worker_view_source_rec<'a>(
     })
 }
 
-async fn resolve_worker_view_sources(
+pub(crate) async fn resolve_worker_view_sources(
     state: &AppState,
     tables: &[String],
 ) -> Option<Vec<WorkerViewSource>> {
@@ -1299,6 +1382,40 @@ async fn resolve_worker_view_sources(
     }
 
     Some(ordered)
+}
+
+pub(crate) fn apply_worker_view_sources_on_conn(
+    conn: &duckdb::Connection,
+    sources: Vec<WorkerViewSource>,
+) -> Result<(), String> {
+    for src in sources {
+        match src {
+            WorkerViewSource::Parquet {
+                view_name,
+                parquet_path,
+            } => {
+                let safe_pq = parquet_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .replace('\'', "''");
+                let src_expr = if is_evtx_parquet_schema(conn, &safe_pq) {
+                    build_evtx_parquet_projection(&safe_pq)
+                } else {
+                    format!("read_parquet('{}')", safe_pq)
+                };
+                let ddl = format!(
+                    "CREATE OR REPLACE VIEW {} AS SELECT * FROM {};",
+                    QueryExpCompiler::quote_ident(&view_name),
+                    src_expr
+                );
+                conn.execute_batch(&ddl).map_err(|e| e.to_string())?;
+            }
+            WorkerViewSource::DerivedDdl { sql_ddl } => {
+                conn.execute_batch(&sql_ddl).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_evtx_parquet_schema(conn: &duckdb::Connection, safe_pq: &str) -> bool {
@@ -1487,33 +1604,7 @@ pub async fn get_column_stats_map_with_state(
                 let computed_res = if let Some(sources) = worker_sources {
                     let sum_sql_worker = sum_sql.clone();
                     pool.run_read_worker_task(move |conn| {
-                        for src in sources {
-                            match src {
-                                WorkerViewSource::Parquet {
-                                    view_name,
-                                    parquet_path,
-                                } => {
-                                    let safe_pq = parquet_path
-                                        .to_string_lossy()
-                                        .replace('\\', "/")
-                                        .replace('\'', "''");
-                                    let src_expr = if is_evtx_parquet_schema(conn, &safe_pq) {
-                                        build_evtx_parquet_projection(&safe_pq)
-                                    } else {
-                                        format!("read_parquet('{}')", safe_pq)
-                                    };
-                                    let ddl = format!(
-                                        "CREATE OR REPLACE VIEW {} AS SELECT * FROM {};",
-                                        QueryExpCompiler::quote_ident(&view_name),
-                                        src_expr
-                                    );
-                                    conn.execute_batch(&ddl).map_err(|e| e.to_string())?;
-                                }
-                                WorkerViewSource::DerivedDdl { sql_ddl } => {
-                                    conn.execute_batch(&sql_ddl).map_err(|e| e.to_string())?;
-                                }
-                            }
-                        }
+                        apply_worker_view_sources_on_conn(conn, sources)?;
                         execute_summarize_on_conn(conn, &sum_sql_worker)
                     })
                     .await
@@ -1533,6 +1624,287 @@ pub async fn get_column_stats_map_with_state(
         }
     }
     Ok(json!({}))
+}
+
+fn find_numeric_cols_needing_finite_bounds(
+    schema: &crate::engine::schema_mapper::SchemaDto,
+    stats_map: &ColumnStatsMap,
+    requested_columns: Option<&[String]>,
+) -> Vec<String> {
+    let requested_set: Option<std::collections::HashSet<&str>> =
+        requested_columns.map(|cols| cols.iter().map(|s| s.as_str()).collect());
+    let candidate_cols: &[String] = if requested_columns.is_none()
+        && schema.columns.len() > MAX_SUMMARIZE_COLUMNS
+    {
+        &schema.columns[..MAX_SUMMARIZE_COLUMNS]
+    } else {
+        &schema.columns
+    };
+
+    let mut cols = Vec::new();
+    for col_id in candidate_cols {
+        if let Some(ref filter) = requested_set {
+            if !filter.contains(col_id.as_str()) {
+                continue;
+            }
+        }
+        let is_numeric = schema
+            .column_types
+            .get(col_id)
+            .map(|kind| kind == "integer" || kind == "real")
+            .unwrap_or(true);
+        if !is_numeric {
+            continue;
+        }
+        match stats_map.get(col_id) {
+            None => {
+                // SUMMARIZE may fail when a DOUBLE column contains NaN/Infinity; recover bounds directly.
+                cols.push(col_id.clone());
+            }
+            Some(ColumnStatsDto::Numeric {
+                min,
+                max,
+                count,
+                pct_null,
+                ..
+            }) => {
+                let all_null = pct_null.map(|p| p >= 1.0).unwrap_or(false);
+                let needs_bounds = *count > 0
+                    && !all_null
+                    && (min.map(|v| !v.is_finite()).unwrap_or(true)
+                        || max.map(|v| !v.is_finite()).unwrap_or(true));
+                if needs_bounds {
+                    cols.push(col_id.clone());
+                }
+            }
+            Some(ColumnStatsDto::Text { .. }) => {}
+        }
+    }
+    cols
+}
+
+fn execute_finite_bounds_on_conn(
+    conn: &duckdb::Connection,
+    base_sql: &str,
+    cols: &[String],
+) -> Result<(i64, Vec<(String, Option<f64>, Option<f64>, Option<f64>)>), String> {
+    let clean_base = base_sql.trim().trim_end_matches(';');
+    let mut select_exprs = Vec::with_capacity(1 + cols.len() * 3);
+    select_exprs.push("COUNT(*)::BIGINT".to_string());
+    for c in cols {
+        let q = QueryExpCompiler::quote_ident(c);
+        select_exprs.push(format!(
+            "MIN(CASE WHEN {q} IS NOT NULL AND ISFINITE(CAST({q} AS DOUBLE)) THEN CAST({q} AS DOUBLE) END)",
+            q = q
+        ));
+        select_exprs.push(format!(
+            "MAX(CASE WHEN {q} IS NOT NULL AND ISFINITE(CAST({q} AS DOUBLE)) THEN CAST({q} AS DOUBLE) END)",
+            q = q
+        ));
+        select_exprs.push(format!("COUNT(CASE WHEN {q} IS NULL THEN 1 END)::BIGINT", q = q));
+    }
+    let sql = format!("SELECT {} FROM ({}) AS _hb", select_exprs.join(", "), clean_base);
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(cols.len());
+    let mut total_count = 0_i64;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        total_count = row.get::<_, i64>(0).unwrap_or(0);
+        for (idx, col_id) in cols.iter().enumerate() {
+            let base_i = 1 + idx * 3;
+            let min_val = row
+                .get::<_, Option<f64>>(base_i)
+                .ok()
+                .flatten()
+                .filter(|v| v.is_finite());
+            let max_val = row
+                .get::<_, Option<f64>>(base_i + 1)
+                .ok()
+                .flatten()
+                .filter(|v| v.is_finite());
+            let null_count = row.get::<_, i64>(base_i + 2).unwrap_or(0);
+            let pct_null = if total_count > 0 {
+                Some(null_count as f64 / total_count as f64)
+            } else {
+                Some(0.0)
+            };
+            out.push((col_id.clone(), min_val, max_val, pct_null));
+        }
+    }
+    Ok((total_count, out))
+}
+
+fn execute_histogram_union_on_conn(
+    conn: &duckdb::Connection,
+    sql: &str,
+) -> Result<Vec<HistogramBinRow>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let mut rows_iter = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut collected = Vec::new();
+    while let Some(row) = rows_iter.next().map_err(|e| e.to_string())? {
+        let col_name: String = row.get(0).map_err(|e| e.to_string())?;
+        let bin: Option<f64> = match row.get_ref(1) {
+            Ok(ValueRef::Null) | Err(_) => None,
+            Ok(ValueRef::TinyInt(v)) => Some(v as f64),
+            Ok(ValueRef::SmallInt(v)) => Some(v as f64),
+            Ok(ValueRef::Int(v)) => Some(v as f64),
+            Ok(ValueRef::BigInt(v)) => Some(v as f64),
+            Ok(ValueRef::HugeInt(v)) => Some(v as f64),
+            Ok(ValueRef::UTinyInt(v)) => Some(v as f64),
+            Ok(ValueRef::USmallInt(v)) => Some(v as f64),
+            Ok(ValueRef::UInt(v)) => Some(v as f64),
+            Ok(ValueRef::UBigInt(v)) => Some(v as f64),
+            Ok(ValueRef::Float(v)) => Some(v as f64),
+            Ok(ValueRef::Double(v)) => Some(v),
+            Ok(_) => row.get::<_, Option<i64>>(1).ok().flatten().map(|b| b as f64),
+        };
+        let bin_count: i64 = row.get(2).unwrap_or(0);
+        collected.push(HistogramBinRow::new(col_name, bin, bin_count));
+    }
+    Ok(collected)
+}
+
+/// Core numeric column histogram implementation testable without `tauri::State`.
+pub async fn get_column_histograms_with_state(
+    state: &AppState,
+    payload: Value,
+) -> Result<Value, String> {
+    let (query_rep, _, _) = extract_query_and_pagination(&payload)?;
+    ensure_referenced_view_exists(state, &query_rep).await;
+
+    let requested_columns: Option<Vec<String>> = payload
+        .get("columns")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<String>>()
+        })
+        .filter(|cols| !cols.is_empty());
+
+    let mut referenced_tables = Vec::new();
+    collect_referenced_tables(&query_rep, &mut referenced_tables);
+
+    let base_cache_key = match &query_rep {
+        QueryRep::Table { table_name } => table_name.clone(),
+        other => QueryExpCompiler::compile(other, None, None).unwrap_or_default(),
+    };
+
+    let cache_key = if !base_cache_key.is_empty() {
+        if let Some(ref cols) = requested_columns {
+            let cols_json = serde_json::to_string(cols).unwrap_or_default();
+            Some(format!("{}::cols:{}", base_cache_key, cols_json))
+        } else {
+            Some(base_cache_key)
+        }
+    } else {
+        None
+    };
+
+    let pool = state.get_duckdb_pool().await;
+    if let Some(ref key) = cache_key {
+        if let Some(cached) = pool.stats_cache().get_histogram(key).await {
+            return serde_json::to_value(&cached)
+                .map_err(|e| format!("Histogram serialization error: {}", e));
+        }
+    }
+
+    let stats_val = get_column_stats_map_with_state(state, payload).await?;
+    let mut stats_map: ColumnStatsMap = serde_json::from_value(stats_val)
+        .map_err(|e| format!("Failed to parse column stats map: {}", e))?;
+
+    let base_sql = QueryExpCompiler::compile(&query_rep, None, None)?;
+    let schema_target = match &query_rep {
+        QueryRep::Table { table_name } => table_name.clone(),
+        _ => base_sql.clone(),
+    };
+    let schema_dto = pool.eval_schema(schema_target).await?;
+
+    let worker_sources = resolve_worker_view_sources(state, &referenced_tables).await;
+
+    // Recover finite [min, max] bounds if DuckDB SUMMARIZE failed or produced NaN/Infinity
+    let needs_bounds_cols =
+        find_numeric_cols_needing_finite_bounds(&schema_dto, &stats_map, requested_columns.as_deref());
+    if !needs_bounds_cols.is_empty() {
+        let (total_count, recovered) = if let Some(sources) = worker_sources.clone() {
+            let base_sql_worker = base_sql.clone();
+            let cols_worker = needs_bounds_cols.clone();
+            pool.run_read_worker_task(move |conn| {
+                apply_worker_view_sources_on_conn(conn, sources)?;
+                execute_finite_bounds_on_conn(conn, &base_sql_worker, &cols_worker)
+            })
+            .await?
+        } else {
+            let base_sql_ui = base_sql.clone();
+            let cols_ui = needs_bounds_cols.clone();
+            pool.eval_ui_conn(move |conn| execute_finite_bounds_on_conn(conn, &base_sql_ui, &cols_ui))
+                .await?
+        };
+        for (col_id, finite_min, finite_max, fallback_pct_null) in recovered {
+            match stats_map.get_mut(&col_id) {
+                Some(ColumnStatsDto::Numeric { min, max, .. }) => {
+                    *min = finite_min;
+                    *max = finite_max;
+                }
+                _ => {
+                    stats_map.insert(
+                        col_id,
+                        ColumnStatsDto::Numeric {
+                            min: finite_min,
+                            max: finite_max,
+                            approx_unique: None,
+                            count: total_count,
+                            pct_null: fallback_pct_null,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let plans = plan_histogram_columns(&schema_dto, &stats_map, requested_columns.as_deref());
+    let Some(union_sql) = build_histogram_union_sql(&base_sql, &plans) else {
+        let empty: HashMap<String, NumericColumnHistogramDto> = HashMap::new();
+        if let Some(key) = cache_key {
+            pool.stats_cache()
+                .insert_histogram(key, empty.clone(), referenced_tables)
+                .await;
+        }
+        return serde_json::to_value(&empty)
+            .map_err(|e| format!("Histogram serialization error: {}", e));
+    };
+
+    let rows = if let Some(sources) = worker_sources {
+        let sql_worker = union_sql.clone();
+        pool.run_read_worker_task(move |conn| {
+            apply_worker_view_sources_on_conn(conn, sources)?;
+            execute_histogram_union_on_conn(conn, &sql_worker)
+        })
+        .await?
+    } else {
+        // Fallback to ui_conn for attached .duckdb / .sqlite or raw SQL without parquet backing
+        pool.eval_ui_conn(move |conn| execute_histogram_union_on_conn(conn, &union_sql))
+            .await?
+    };
+
+    let histograms = assemble_histograms(&plans, &rows);
+    if let Some(key) = cache_key {
+        pool.stats_cache()
+            .insert_histogram(key, histograms.clone(), referenced_tables)
+            .await;
+    }
+
+    serde_json::to_value(&histograms)
+        .map_err(|e| format!("Histogram serialization error: {}", e))
+}
+
+/// Computes and caches numeric column histograms (`pulex:get_column_histograms`) in 1 IPC.
+pub async fn handle_get_column_histograms(
+    state: State<'_, AppState>,
+    payload: Value,
+) -> Result<Value, String> {
+    get_column_histograms_with_state(&state, payload).await
 }
 
 fn duckdb_value_ref_to_json(v: ValueRef<'_>) -> Value {
@@ -2029,6 +2401,281 @@ mod tests {
         .await
         .unwrap();
         assert!(!r3.from_cache);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_get_column_histograms_base_query_cache_hit_and_invalidation() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_m2b_histograms_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+        let pq_path = tmp_dir.join("metrics.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        {
+            let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+            conn.execute_batch(&format!(
+                "COPY ( \
+                    SELECT 0.0::DOUBLE AS val, 10::BIGINT AS extra, 'a'::VARCHAR AS tag \
+                    UNION ALL SELECT 5.0::DOUBLE, 20::BIGINT, 'b' \
+                    UNION ALL SELECT 10.0::DOUBLE, 30::BIGINT, 'c' \
+                    UNION ALL SELECT 'NaN'::DOUBLE, 40::BIGINT, 'd' \
+                    UNION ALL SELECT 'Infinity'::DOUBLE, 50::BIGINT, 'e' \
+                    UNION ALL SELECT NULL::DOUBLE, 60::BIGINT, 'f' \
+                ) TO '{}' (FORMAT PARQUET);",
+                pq_str
+            ))
+            .expect("write metrics parquet");
+        }
+
+        let state = AppState::new(tmp_dir.clone(), crate::portable::ToadConfig::default());
+        let tbl_val = get_table_name_with_state(
+            &state,
+            json!({ "filePath": pq_path.to_string_lossy().to_string() }),
+        )
+        .await
+        .expect("bind table");
+        let view_name = tbl_val.as_str().expect("view name").to_string();
+
+        // 1. Extract via `baseQuery` and handle NaN/Infinity cleanly on worker connection
+        let hist_val = get_column_histograms_with_state(
+            &state,
+            json!({
+                "baseQuery": {
+                    "operator": "table",
+                    "tableName": view_name
+                }
+            }),
+        )
+        .await
+        .expect("get_column_histograms_with_state should succeed");
+        let hist_obj = hist_val.as_object().expect("histogram map object");
+        assert!(hist_obj.contains_key("val"));
+        assert!(hist_obj.contains_key("extra"));
+        assert!(!hist_obj.contains_key("tag"));
+
+        let val_dto: NumericColumnHistogramDto =
+            serde_json::from_value(hist_obj["val"].clone()).expect("val dto");
+        let val_sum: i64 = val_dto.bin_data.iter().sum();
+        assert_eq!(val_sum, 3, "only finite non-null values (0, 5, 10) counted");
+
+        let extra_dto: NumericColumnHistogramDto =
+            serde_json::from_value(hist_obj["extra"].clone()).expect("extra dto");
+        let extra_sum: i64 = extra_dto.bin_data.iter().sum();
+        assert_eq!(extra_sum, 6);
+
+        // 2. Verify StatsCache hit: drop backing parquet temporarily? No, inspect cache directly
+        let pool = state.get_duckdb_pool().await;
+        assert_eq!(pool.stats_cache().histogram_len().await, 1);
+        assert!(pool.stats_cache().get_histogram(&view_name).await.is_some());
+
+        // Second call returns cached value seamlessly
+        let cached_val = get_column_histograms_with_state(
+            &state,
+            json!({
+                "baseQuery": {
+                    "operator": "table",
+                    "tableName": view_name
+                }
+            }),
+        )
+        .await
+        .expect("cached histogram fetch");
+        assert_eq!(cached_val, hist_val);
+
+        // 3. Explicit columns filter uses distinct cache key
+        let filtered_val = get_column_histograms_with_state(
+            &state,
+            json!({
+                "baseQuery": {
+                    "operator": "table",
+                    "tableName": view_name
+                },
+                "columns": ["extra"]
+            }),
+        )
+        .await
+        .expect("filtered histogram fetch");
+        let filtered_obj = filtered_val.as_object().expect("filtered obj");
+        assert_eq!(filtered_obj.len(), 1);
+        assert!(filtered_obj.contains_key("extra"));
+        assert_eq!(pool.stats_cache().histogram_len().await, 2);
+
+        // 4. forceReopen invalidates all histogram entries for view_name
+        let _ = get_table_name_with_state(
+            &state,
+            json!({
+                "filePath": pq_path.to_string_lossy().to_string(),
+                "forceReopen": true
+            }),
+        )
+        .await
+        .expect("forceReopen table");
+        assert_eq!(pool.stats_cache().histogram_len().await, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_get_column_histograms_attached_duckdb_fallback() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_m2b_hist_attach_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+        let db_path = tmp_dir.join("attached.duckdb");
+        {
+            let conn = duckdb::Connection::open(&db_path).expect("create duckdb file");
+            conn.execute_batch(
+                "CREATE TABLE \"readings\" (\"score\" DOUBLE, \"label\" VARCHAR); \
+                 INSERT INTO \"readings\" VALUES \
+                    (1.0, 'ok'), (2.5, 'ok'), (9.0, 'hi'), ('NaN'::DOUBLE, 'nan');",
+            )
+            .expect("seed attached duckdb");
+        }
+
+        let state = AppState::new(tmp_dir.clone(), crate::portable::ToadConfig::default());
+        let tbl_val = get_table_name_with_state(
+            &state,
+            json!({
+                "dsPath": {
+                    "sourceId": { "providerName": "duckdb", "resourceId": db_path.to_string_lossy().to_string() },
+                    "path": ["readings"]
+                }
+            }),
+        )
+        .await
+        .expect("bind attached duckdb table");
+        let view_name = tbl_val.as_str().expect("view name").to_string();
+        assert!(state.get_view_parquet_path(&view_name).await.is_none());
+
+        let hist_val = get_column_histograms_with_state(
+            &state,
+            json!({
+                "baseQuery": {
+                    "operator": "table",
+                    "tableName": view_name
+                }
+            }),
+        )
+        .await
+        .expect("histogram fallback on attached duckdb must succeed");
+        let hist_obj = hist_val.as_object().expect("histogram map");
+        assert!(hist_obj.contains_key("score"));
+        assert!(!hist_obj.contains_key("label"));
+        let dto: NumericColumnHistogramDto =
+            serde_json::from_value(hist_obj["score"].clone()).expect("score dto");
+        assert_eq!(dto.bin_data.iter().sum::<i64>(), 3);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_handle_open_table_view_and_fetch_full_row_payloads() {
+        use arrow::ipc::reader::StreamReader;
+        use std::io::Cursor;
+        use tauri::ipc::{InvokeResponseBody, IpcResponse};
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_m2b_open_fullrow_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+        let pq_path = tmp_dir.join("events.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        {
+            let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+            conn.execute_batch(&format!(
+                "COPY ( \
+                    SELECT 101::BIGINT AS __lp_record_id, 'alpha'::VARCHAR AS msg, 'hidden_a'::VARCHAR AS raw_blob \
+                    UNION ALL SELECT 102::BIGINT, 'beta'::VARCHAR, 'hidden_b'::VARCHAR \
+                ) TO '{}' (FORMAT PARQUET);",
+                pq_str
+            ))
+            .expect("write events parquet");
+        }
+
+        let state = AppState::new(tmp_dir.clone(), crate::portable::ToadConfig::default());
+
+        // 1. Directory container payload via nested `{ req: { dsPath, ... } }`
+        let dir_resp = handle_open_table_view(
+            &state,
+            json!({
+                "req": {
+                    "dsPath": {
+                        "sourceId": { "providerName": "localfs", "resourceId": tmp_dir.to_string_lossy().to_string() },
+                        "path": ["."]
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("directory open_table_view should succeed");
+        let dir_bytes = match dir_resp.body().unwrap() {
+            InvokeResponseBody::Raw(b) => b,
+            _ => panic!("expected raw Arrow IPC"),
+        };
+        let dir_reader = StreamReader::try_new(Cursor::new(dir_bytes), None).expect("parse IPC");
+        let dir_meta: Value = serde_json::from_str(
+            dir_reader.schema().metadata().get("pulexOpenMeta").expect("pulexOpenMeta"),
+        )
+        .expect("parse pulexOpenMeta");
+        assert_eq!(dir_meta["isContainer"], json!(true));
+
+        // 2. Direct `{ dsPath, showRecordCount, pageSize }` on Parquet file
+        let file_resp = handle_open_table_view(
+            &state,
+            json!({
+                "dsPath": {
+                    "sourceId": { "providerName": "localfs", "resourceId": pq_path.to_string_lossy().to_string() },
+                    "path": ["."]
+                },
+                "showRecordCount": true,
+                "pageSize": 50
+            }),
+        )
+        .await
+        .expect("file open_table_view should succeed");
+        let file_bytes = match file_resp.body().unwrap() {
+            InvokeResponseBody::Raw(b) => b,
+            _ => panic!("expected raw Arrow IPC"),
+        };
+        let file_reader = StreamReader::try_new(Cursor::new(file_bytes), None).expect("parse IPC");
+        let file_meta: Value = serde_json::from_str(
+            file_reader.schema().metadata().get("pulexOpenMeta").expect("pulexOpenMeta"),
+        )
+        .expect("parse pulexOpenMeta");
+        assert_eq!(file_meta["isContainer"], json!(false));
+        let table_name = file_meta["tableName"].as_str().unwrap().to_string();
+        assert!(!table_name.is_empty());
+
+        // 3. `fetch_full_row_payload_with_state` payload parsing & execution
+        let bad_parse = parse_fetch_full_row_request(json!({ "rowIndex": 0 }));
+        assert!(bad_parse.is_err());
+
+        let full_row = fetch_full_row_payload_with_state(
+            &state,
+            json!({
+                "viewRequest": {
+                    "baseQuery": { "operator": "table", "tableName": table_name },
+                    "displayColumns": ["msg"]
+                },
+                "rowIndex": 0,
+                "recordId": 102
+            }),
+        )
+        .await
+        .expect("fetch_full_row_payload_with_state should succeed");
+        assert_eq!(full_row["msg"], json!("beta"));
+        assert_eq!(full_row["raw_blob"], json!("hidden_b"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

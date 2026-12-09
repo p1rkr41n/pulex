@@ -5,6 +5,7 @@ import { DataSourcePath } from "reltab";
 import * as actions from "./actions";
 import { AppState } from "./AppState";
 import { getAppToaster } from "./appToaster";
+import { handleTuiKeyDown, TuiKeyCallbacks } from "./keyboardNav";
 import { ProjectWorkspaceManager } from "./ProjectWorkspaceManager";
 import { ViewParams } from "./ViewParams";
 
@@ -522,13 +523,22 @@ export async function quitApp(): Promise<void> {
 // Global Keyboard Shortcut Router
 // ---------------------------------------------------------------------------
 
+export interface GlobalKeyDownOptions extends TuiKeyCallbacks {
+  toggleFilterPanel?: () => void;
+  enableTui?: boolean;
+}
+
 export function handleGlobalKeyDown(
   e: KeyboardEvent,
   stateRef: StateRef<AppState>,
-  options?: { toggleFilterPanel?: () => void }
+  options?: GlobalKeyDownOptions
 ): boolean {
+  const canDelegateToTui =
+    (options !== undefined || typeof document !== "undefined") &&
+    options?.enableTui !== false;
+
   if (e.altKey) {
-    return false;
+    return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
   }
 
   const key = (e.key || "").toLowerCase();
@@ -545,7 +555,7 @@ export function handleGlobalKeyDown(
   }
 
   if (!hasMod) {
-    return false;
+    return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
   }
 
   // Never interfere with native editing/clipboard/undo shortcuts
@@ -649,5 +659,6 @@ export function handleGlobalKeyDown(
     return true;
   }
 
-  return false;
+  // Delegate remaining modifier combinations (such as Ctrl/Cmd+Enter) to TUI router
+  return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
 }

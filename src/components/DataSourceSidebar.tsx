@@ -800,7 +800,7 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
   };
 
   return (
-    <Sidebar expanded={expanded}>
+    <Sidebar expanded={expanded} zone="projects">
       <div className="project-workspace-header">
         <div className="project-header-top-row">
           <span className="project-header-title">Projects</span>
@@ -883,6 +883,7 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
               >
                 <div
                   className="project-accordion-header"
+                  tabIndex={0}
                   onClick={() => handleToggleProject(project.projectId)}
                 >
                   <span className="project-caret-wrapper">
@@ -897,7 +898,9 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
                     size={14}
                     className="project-kind-icon"
                     style={{
-                      color: project.isOrphan ? "#f59e0b" : "#0284c7",
+                      color: project.isOrphan
+                        ? "var(--pulex-group-transform, #d97706)"
+                        : "var(--pulex-group-data, #0284c7)",
                       marginRight: 6,
                       flexShrink: 0,
                     }}

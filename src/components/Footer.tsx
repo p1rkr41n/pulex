@@ -8,12 +8,24 @@ import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { getDefaultDialect } from "reltab";
 import { Button, Spinner, Tag, Intent } from "@blueprintjs/core";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
+import {
+  FocusZone,
+  ZONE_LABELS,
+  getFocusZone,
+  getZoneColorGroup,
+  setFocusZone,
+  subscribeFocusZone,
+  toggleHintOverlay,
+  toggleKeymapOverlay,
+} from "../keyboardNav";
 
 export interface FooterControl {
   isExpanded: () => boolean;
   addRuleFromDetail: (colId: string, val: any) => void;
   toggleExpanded: () => void;
   setExpanded: (expanded: boolean) => void;
+  applyFilter?: () => void;
+  focusFilter?: () => void;
 }
 
 export interface FooterProps {
@@ -39,6 +51,9 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const [footerHeight, setFooterHeight] = useState<number>(200);
   const [isResizing, setIsResizing] = useState(false);
   const [liveUpdate, setLiveUpdate] = useState(false);
+  const [focusZone, setLocalFocusZone] = useState<FocusZone>(() => getFocusZone());
+
+  useEffect(() => subscribeFocusZone(setLocalFocusZone), []);
 
   const viewState = appState.viewState;
   const currentAppFE = viewState?.viewParams?.filterExp || new reltab.FilterExp();
@@ -56,6 +71,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const dragStartY = useRef(0);
   const startHeight = useRef(200);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const footerRootRef = useRef<HTMLDivElement | null>(null);
+  const activeFERef = useRef<reltab.FilterExp>(activeFE);
+  activeFERef.current = activeFE;
+  const expandedRef = useRef<boolean>(expanded);
+  expandedRef.current = expanded;
+  const currentAppFERef = useRef<reltab.FilterExp>(currentAppFE);
+  currentAppFERef.current = currentAppFE;
   const FILTER_DEBOUNCE_MS = 180;
 
   const clearPendingDebounce = useCallback(() => {
@@ -102,6 +124,9 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     setDirty(false);
     onFilter?.(fe);
   };
+
+  const handleFilterApplyRef = useRef(handleFilterApply);
+  handleFilterApplyRef.current = handleFilterApply;
 
   const handleFilterDone = () => {
     setExpanded(false);
@@ -174,6 +199,35 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setDirty(false);
           }
           setExpanded(val);
+        },
+        applyFilter: () => {
+          handleFilterApplyRef.current(activeFERef.current);
+        },
+        focusFilter: () => {
+          if (!expandedRef.current) {
+            setAppliedFE(currentAppFERef.current);
+            setActiveFE(currentAppFERef.current);
+            setDirty(false);
+            setExpanded(true);
+          }
+          setFocusZone("filter");
+          if (typeof setTimeout === "function") {
+            setTimeout(() => {
+              const root = footerRootRef.current;
+              if (!root || typeof root.querySelector !== "function") return;
+              const target =
+                (root.querySelector(
+                  ".filter-editor-scroll-pane select, .filter-editor-scroll-pane input, .filter-raw-sql-textarea"
+                ) as HTMLElement | null) ||
+                (root.querySelector(
+                  ".filter-editor input:not([type=\"checkbox\"]), .filter-editor select, .filter-editor textarea"
+                ) as HTMLElement | null) ||
+                (root.querySelector(
+                  ".filter-editor input, .filter-editor select, .filter-editor textarea"
+                ) as HTMLElement | null);
+              target?.focus?.();
+            }, 0);
+          }
         },
       });
     }
@@ -437,8 +491,16 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   return (
     <div
-      className={"footer " + expandClass + resizingClass}
+      ref={footerRootRef}
+      className={
+        "footer " +
+        expandClass +
+        resizingClass +
+        (focusZone === "filter" ? " is-zone-focused" : "")
+      }
       style={expanded ? { height: `${footerHeight}px` } : undefined}
+      data-pulex-zone="filter"
+      onMouseDown={() => setFocusZone("filter")}
     >
       {expanded && (
         <div
@@ -487,6 +549,34 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           {rowCountBlock}
           {statusBlock}
           {rightFooterSlot}
+          <div
+            className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(focusZone)}`}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <span className="pulex-footer-zone-badge">[{ZONE_LABELS[focusZone]}]</span>
+            <button
+              type="button"
+              className="pulex-footer-hint-trigger"
+              title="Spatial key hints (f / Alt+F)"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleHintOverlay();
+              }}
+            >
+              f hints
+            </button>
+            <button
+              type="button"
+              className="pulex-footer-hint-trigger"
+              title="Keyboard shortcuts (? / Alt+?)"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleKeymapOverlay();
+              }}
+            >
+              ? keys
+            </button>
+          </div>
         </div>
       </div>
       {editorComponent}

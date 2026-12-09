@@ -37,7 +37,11 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   const [tabResetCounter, setTabResetCounter] = useState<number>(0);
 
   if (!expanded) {
-    return <Sidebar expanded={false}>{null}</Sidebar>;
+    return (
+      <Sidebar expanded={false} zone="pivot">
+        {null}
+      </Sidebar>
+    );
   }
 
   const onLeafColumnSelect = (event: React.ChangeEvent<HTMLSelectElement>) => {
@@ -96,7 +100,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   };
 
   return (
-    <Sidebar expanded={expanded}>
+    <Sidebar expanded={expanded} zone="pivot">
       <div className="ui-block">
         <h5 className="bp4-heading">General</h5>
         <div className="root-check-group">

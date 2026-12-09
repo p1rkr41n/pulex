@@ -7,6 +7,7 @@ import * as actions from "../actions";
 import { ExtractionFormatType, ExtractionFieldMapping } from "../actions";
 import { Sidebar } from "./Sidebar";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
+import { registerParseApplyHandler } from "../keyboardNav";
 import {
   emitDismissGridCellExpand,
   emitParseDialogOpened,
@@ -400,6 +401,33 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
           : simpleRows.filter((r) => r.enabled).length
         : advRows.filter((r) => r.enabled).length;
 
+  const parseApplyStateRef = useRef({
+    isOpen: false,
+    isApplying: false,
+    enabledCount: 0,
+    hasColumns: false,
+    handleApply: () => {},
+  });
+  parseApplyStateRef.current = {
+    isOpen,
+    isApplying,
+    enabledCount,
+    hasColumns: columns.length > 0,
+    handleApply: () => {
+      void handleApply();
+    },
+  };
+
+  useEffect(() => {
+    return registerParseApplyHandler(() => {
+      const cur = parseApplyStateRef.current;
+      if (!cur.isOpen || cur.isApplying || !cur.hasColumns || cur.enabledCount === 0) {
+        return;
+      }
+      cur.handleApply();
+    });
+  }, []);
+
   const totalRowsAvailable = viewState?.dataView
     ? typeof viewState.dataView.getItemCount === "function"
       ? viewState.dataView.getItemCount()
@@ -428,12 +456,13 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
       expanded={isOpen}
       initialWidth={460}
       minWidth={300}
+      zone="parse"
       className="pulex-parse-sidebar-shell"
     >
       <div className="pulex-parse-panel">
         <div className="pulex-parse-header">
           <div className="pulex-parse-header-title">
-            <ParseSplitIcon size={15} color="var(--md-sys-color-primary, #0284c7)" />
+            <ParseSplitIcon size={15} color="var(--pulex-group-transform, #d97706)" />
             <span>PARSE COLUMNS</span>
           </div>
           <div className="pulex-parse-header-controls">
@@ -450,7 +479,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     width="12"
                     height="12"
                     viewBox="0 0 16 16"
-                    fill={isVisualActive ? "var(--md-sys-color-primary, #0284c7)" : "currentColor"}
+                    fill={isVisualActive ? "var(--pulex-group-transform, #d97706)" : "currentColor"}
                   >
                     <path d="M8.5 1.5L2 9h5l-1.5 5.5L14 7H9l.5-5.5z" />
                   </svg>
@@ -467,7 +496,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     width="12"
                     height="12"
                     viewBox="0 0 16 16"
-                    fill={mode === "advanced" ? "var(--md-sys-color-primary, #0284c7)" : "currentColor"}
+                    fill={mode === "advanced" ? "var(--pulex-group-transform, #d97706)" : "currentColor"}
                   >
                     <path
                       fillRule="evenodd"
@@ -625,11 +654,11 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
         {columns.length > 0 && (
           <div className="pulex-parse-footer">
             <div className="pulex-parse-footer-status">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="#0f9960">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-status-ok, #059669)">
                 <path d="M8.5 1.5L2 9h5l-1.5 5.5L14 7H9l.5-5.5z" />
               </svg>
               <span title="Zero-copy virtual table view ready in under 15ms">
-                Ready (<strong style={{ color: "#0f9960" }}>&lt; 15ms</strong>)
+                Ready (<strong style={{ color: "var(--pulex-status-ok, #059669)" }}>&lt; 15ms</strong>)
               </span>
               <button
                 type="button"
@@ -649,7 +678,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
               {hasTested &&
                 (realUnmatchedCount === 0 ? (
                   <span
-                    style={{ fontSize: "10px", color: "#0f9960", fontWeight: 600, marginLeft: "4px" }}
+                    style={{ fontSize: "10px", color: "var(--pulex-status-ok, #059669)", fontWeight: 600, marginLeft: "4px" }}
                     title="All evaluated rows matched"
                   >
                     ✓ 0 Unmatched

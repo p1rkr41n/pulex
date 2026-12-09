@@ -122,7 +122,7 @@ export const NestedJsonPanel: React.FC<NestedJsonPanelProps> = ({
             <span>{isSqlPreviewOpen ? "▼" : "▶"}</span>
             <span>Live DuckDB SQL View Preview</span>
           </span>
-          <span style={{ fontSize: "10px", color: "var(--md-sys-color-primary, #0284c7)" }}>
+          <span style={{ fontSize: "10px", color: "var(--pulex-group-transform, #d97706)" }}>
             {nestedFields.filter((f) => f.enabled).length} active columns &bull; &lt; 15ms execution
           </span>
         </div>

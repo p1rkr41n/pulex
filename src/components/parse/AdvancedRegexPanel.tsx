@@ -278,9 +278,9 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
                       style={{
                         fontFamily: "Consolas, monospace",
                         fontSize: "11px",
-                        color: "var(--md-sys-color-primary, #106ba3)",
-                        background: "rgba(138, 180, 248, 0.15)",
-                        border: "1px solid var(--md-sys-color-outline-variant, #c5e0f5)",
+                        color: "var(--pulex-group-transform, #d97706)",
+                        background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))",
+                        border: "1px solid var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36))",
                         padding: "2px 6px",
                         borderRadius: "2px",
                         fontWeight: 600,

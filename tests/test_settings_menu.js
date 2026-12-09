@@ -1306,7 +1306,7 @@ async function runSettingsMenuTests() {
       const gearBtn = container.querySelector(".settings-activity-btn");
       assert.ok(gearBtn, "ActivityBar must render .settings-activity-btn");
       assert.strictEqual(gearBtn.getAttribute("aria-label"), "Settings");
-      assert.strictEqual(gearBtn.getAttribute("title"), "Settings & Menu");
+      assert.strictEqual(gearBtn.getAttribute("title"), "Settings (4)");
       assert.strictEqual(gearBtn.classList.contains("bp4-active"), false);
 
       // Click gear from None -> Settings

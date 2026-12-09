@@ -36,15 +36,15 @@
     letter-spacing: 0.02em;
 
     &.scan-depth-preview {
-      background: rgba(2, 132, 199, 0.1);
-      color: var(--md-sys-color-primary, #0284c7);
-      border: 1px solid rgba(2, 132, 199, 0.25);
+      background: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12));
+      color: var(--pulex-group-transform, #d97706);
+      border: 1px solid var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36));
     }
 
     &.scan-depth-deep {
-      background: rgba(16, 185, 129, 0.1);
-      color: #059669;
-      border: 1px solid rgba(16, 185, 129, 0.3);
+      background: var(--pulex-status-ok-soft, rgba(5, 150, 105, 0.12));
+      color: var(--pulex-status-ok, #059669);
+      border: 1px solid var(--pulex-status-ok-border, rgba(5, 150, 105, 0.34));
     }
   }
 
@@ -58,13 +58,13 @@
   }
 
   .scan-badge-new {
-    background: rgba(16, 185, 129, 0.15);
-    color: #059669;
+    background: var(--pulex-status-ok-soft, rgba(5, 150, 105, 0.12));
+    color: var(--pulex-status-ok, #059669);
     font-weight: 600;
     font-size: 10px;
     padding: 2px 6px;
     border-radius: 4px;
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    border: 1px solid var(--pulex-status-ok-border, rgba(5, 150, 105, 0.34));
     animation: fadeIn 200ms ease;
   }
 
@@ -81,8 +81,8 @@
     padding: 3px 10px;
     font-size: 11px;
     font-weight: 600;
-    background: var(--md-sys-color-primary, #0284c7);
-    color: #ffffff;
+    background: var(--pulex-group-transform, #d97706);
+    color: var(--pulex-group-transform-on-solid, #ffffff);
     border: none;
     border-radius: 4px;
     cursor: pointer;
@@ -131,7 +131,7 @@
 
   .scan-progress-fill {
     height: 100%;
-    background: var(--md-sys-color-primary, #0284c7);
+    background: var(--pulex-group-transform, #d97706);
     transition: width 100ms linear;
   }
 
@@ -274,7 +274,7 @@
         .sort-arrow {
           margin-left: 3px;
           font-size: 8px;
-          color: var(--md-sys-color-primary, #0284c7);
+          color: var(--pulex-group-transform, #d97706);
         }
       }
     }
@@ -347,7 +347,7 @@
 
       .rename-icon {
         opacity: 0;
-        color: var(--md-sys-color-primary, #0284c7);
+        color: var(--pulex-group-transform, #d97706);
         flex-shrink: 0;
         transition: opacity 100ms ease;
       }
@@ -404,15 +404,15 @@
         border-radius: 3px;
 
         &.fill-high {
-          background: #10b981;
+          background: var(--pulex-status-ok, #059669);
         }
 
         &.fill-med {
-          background: #0284c7;
+          background: var(--pulex-group-transform, #d97706);
         }
 
         &.fill-low {
-          background: #94a3b8;
+          background: var(--pulex-group-system, #475569);
         }
       }
 

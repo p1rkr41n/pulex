@@ -714,6 +714,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                 <tr
                   key={f.filePath}
                   className={rowClass}
+                  tabIndex={0}
                   style={rowStyle}
                   onClick={() => handleRowClick(f)}
                   title={f.filePath}

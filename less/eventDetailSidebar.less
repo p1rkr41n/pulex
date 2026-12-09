@@ -41,7 +41,7 @@
 }
 
 .slick-row.active .slick-cell.slick-cell-expand-col {
-  background-color: #e1f5fe !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
 }
 
 .toad-dark, .bp4-dark {
@@ -62,7 +62,7 @@
   }
 
   .slick-row.active .slick-cell.slick-cell-expand-col {
-    background-color: rgba(138, 180, 248, 0.16) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
   }
 }
 
@@ -110,7 +110,7 @@
   }
 
   &:hover .slick-column-name .bp4-icon {
-    color: #106ba3;
+    color: var(--pulex-group-data, #0284c7);
   }
 
   .slick-sort-indicator,
@@ -130,7 +130,7 @@
     }
 
     &:hover .slick-column-name .bp4-icon {
-      color: var(--md-sys-color-primary, #8ab4f8) !important;
+      color: var(--pulex-group-data, #38bdf8) !important;
     }
   }
 
@@ -138,15 +138,15 @@
     color: var(--md-sys-color-on-surface-variant, #9da1b0);
 
     &:hover {
-      background-color: rgba(138, 180, 248, 0.15) !important;
-      border-color: rgba(138, 180, 248, 0.3) !important;
-      color: var(--md-sys-color-primary, #8ab4f8) !important;
+      background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+      border-color: var(--pulex-group-data-border, rgba(56, 189, 248, 0.38)) !important;
+      color: var(--pulex-group-data, #38bdf8) !important;
     }
 
     &.active {
-      background-color: var(--md-sys-color-primary, #8ab4f8) !important;
-      border-color: var(--md-sys-color-primary, #8ab4f8) !important;
-      color: var(--md-sys-color-on-primary, #041e49) !important;
+      background-color: var(--pulex-group-data, #38bdf8) !important;
+      border-color: var(--pulex-group-data, #38bdf8) !important;
+      color: var(--pulex-group-data-on-solid, #082f49) !important;
     }
   }
 }
@@ -168,16 +168,16 @@
   outline: none;
 
   &:hover {
-    background-color: #ebf1f5;
-    border-color: #c5d1db;
-    color: #106ba3;
+    background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+    border-color: var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
+    color: var(--pulex-group-data, #0284c7);
     transform: scale(1.05);
   }
 
   &.active {
-    background-color: #2b95d6;
-    border-color: #1a7ebc;
-    color: #ffffff;
+    background-color: var(--pulex-group-data, #0284c7);
+    border-color: var(--pulex-group-data, #0284c7);
+    color: var(--pulex-group-data-on-solid, #ffffff);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
   }
 
@@ -214,7 +214,7 @@
   transition: background-color 0.2s ease;
 
   &:hover {
-    background-color: rgba(43, 149, 214, 0.4);
+    background-color: var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
   }
 }
 
@@ -239,7 +239,7 @@
 }
 
 .event-detail-title-icon {
-  color: #2b95d6;
+  color: var(--pulex-group-data, #0284c7);
   font-size: 15px;
 }
 
@@ -253,11 +253,11 @@
 .event-detail-badge {
   font-size: 10px;
   font-weight: 600;
-  background-color: #e1e8ed;
-  color: #495560;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+  color: var(--pulex-group-data, #0284c7);
   padding: 1px 7px;
   border-radius: 10px;
-  border: 1px solid #cdd6dc;
+  border: 1px solid var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
 }
 
 .event-detail-header-right {
@@ -273,17 +273,17 @@
   padding: 3px 8px;
   font-size: 11px;
   font-weight: 500;
-  color: #2b95d6;
+  color: var(--pulex-group-data, #0284c7);
   background-color: #ffffff;
-  border: 1px solid #c5d1db;
+  border: 1px solid var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
   border-radius: 3px;
   cursor: pointer;
   transition: all 0.15s ease;
 
   &:hover {
-    background-color: #f4f8fb;
-    border-color: #2b95d6;
-    color: #106ba3;
+    background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+    border-color: var(--pulex-group-data, #0284c7);
+    color: var(--pulex-group-data, #0284c7);
   }
 
   .event-btn-text {
@@ -291,7 +291,7 @@
   }
 
   .event-icon-success {
-    color: #0f9960;
+    color: var(--pulex-status-ok, #059669);
   }
 }
 
@@ -309,8 +309,8 @@
   transition: all 0.15s ease;
 
   &:hover {
-    background-color: #e1e8ed;
-    color: #bf0e08;
+    background-color: var(--pulex-status-danger-soft, rgba(220, 38, 38, 0.12));
+    color: var(--pulex-status-danger, #dc2626);
   }
 
   .bp4-icon {
@@ -420,7 +420,7 @@
     }
 
     &:hover {
-      background-color: #f2f7fc;
+      background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
 
       .event-btn-copy-val,
       .event-btn-add-filter {
@@ -517,17 +517,17 @@
 }
 
 .event-val-bool-true {
-  background-color: #d5f3de;
-  color: #0d8050;
+  background-color: var(--pulex-status-ok-soft, rgba(5, 150, 105, 0.12));
+  color: var(--pulex-status-ok, #059669);
 }
 
 .event-val-bool-false {
-  background-color: #fbe0dd;
-  color: #c23030;
+  background-color: var(--pulex-status-danger-soft, rgba(220, 38, 38, 0.12));
+  color: var(--pulex-status-danger, #dc2626);
 }
 
 .event-val-number {
-  color: #0b69a3;
+  color: var(--pulex-group-data, #0284c7);
   font-weight: 500;
 }
 
@@ -562,21 +562,21 @@
   height: 20px;
   border-radius: 3px;
   border: none;
-  background-color: #ebf6ec;
-  color: #0f9960;
+  background-color: var(--pulex-status-ok-soft, rgba(5, 150, 105, 0.12));
+  color: var(--pulex-status-ok, #059669);
   cursor: pointer;
   flex-shrink: 0;
   transition: all 0.15s ease;
 
   &:hover {
-    background-color: #0f9960;
+    background-color: var(--pulex-status-ok, #059669);
     color: #ffffff;
     transform: scale(1.08);
   }
 
   &.added {
     opacity: 1 !important;
-    background-color: #0f9960;
+    background-color: var(--pulex-status-ok, #059669);
     color: #ffffff;
   }
 
@@ -594,15 +594,15 @@
   height: 20px;
   border-radius: 3px;
   border: none;
-  background-color: #e5edf5;
-  color: #2b95d6;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+  color: var(--pulex-group-data, #0284c7);
   cursor: pointer;
   flex-shrink: 0;
   transition: all 0.15s ease;
 
   &:hover {
-    background-color: #2b95d6;
-    color: #ffffff;
+    background-color: var(--pulex-group-data, #0284c7);
+    color: var(--pulex-group-data-on-solid, #ffffff);
   }
 
   .bp4-icon {
@@ -610,7 +610,7 @@
   }
 
   .event-icon-success {
-    color: #0f9960;
+    color: var(--pulex-status-ok, #059669);
   }
 }
 
@@ -667,44 +667,44 @@
   font-size: 10px;
   font-weight: 500;
   border-radius: 3px;
-  border: 1px solid #c5d1db;
-  background-color: #f5f8fa;
-  color: #106ba3;
+  border: 1px solid var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+  color: var(--pulex-group-data, #0284c7);
   cursor: pointer;
   transition: all 0.15s ease;
   line-height: 1;
 
   &:hover {
-    background-color: #106ba3;
-    color: #ffffff;
-    border-color: #0e5a8a;
+    background-color: var(--pulex-group-data, #0284c7);
+    color: var(--pulex-group-data-on-solid, #ffffff);
+    border-color: var(--pulex-group-data, #0284c7);
   }
 
   &.active {
-    background-color: #0e5a8a;
-    color: #ffffff;
-    border-color: #0a4063;
+    background-color: var(--pulex-group-data, #0284c7);
+    color: var(--pulex-group-data-on-solid, #ffffff);
+    border-color: var(--pulex-group-data, #0284c7);
   }
 
   &.btn-ps-b64 {
-    border-color: #48aff0;
-    color: #005a9e;
-    background-color: #eaf5fc;
+    border-color: var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
+    color: var(--pulex-group-data, #0284c7);
+    background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
 
     &:hover {
-      background-color: #005a9e;
-      color: #ffffff;
+      background-color: var(--pulex-group-data, #0284c7);
+      color: var(--pulex-group-data-on-solid, #ffffff);
     }
   }
 
   &.btn-defang {
-    border-color: #ffb366;
-    color: #b05200;
-    background-color: #fff8f0;
+    border-color: var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36));
+    color: var(--pulex-group-transform, #d97706);
+    background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12));
 
     &:hover {
-      background-color: #b05200;
-      color: #ffffff;
+      background-color: var(--pulex-group-transform, #d97706);
+      color: var(--pulex-group-transform-on-solid, #ffffff);
     }
   }
 }
@@ -732,7 +732,7 @@
 .event-decoded-card-title {
   font-size: 10px;
   font-weight: 600;
-  color: #48aff0;
+  color: var(--pulex-group-data, #38bdf8);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -830,20 +830,20 @@
   }
 
   .event-detail-badge {
-    background-color: var(--md-sys-color-surface-container-high, #2d2f36);
-    color: var(--md-sys-color-on-surface-variant, #9da1b0);
-    border-color: var(--md-sys-color-outline-variant, #3c3e47);
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16));
+    color: var(--pulex-group-data, #38bdf8);
+    border-color: var(--pulex-group-data-border, rgba(56, 189, 248, 0.38));
   }
 
   .event-detail-btn-action {
     background-color: var(--md-sys-color-surface-container-high, #2d2f36);
-    color: var(--md-sys-color-primary, #8ab4f8);
-    border-color: var(--md-sys-color-outline-variant, #3c3e47);
+    color: var(--pulex-group-data, #38bdf8);
+    border-color: var(--pulex-group-data-border, rgba(56, 189, 248, 0.38));
 
     &:hover {
-      background-color: var(--md-sys-color-surface-container, #25262c);
+      background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16));
       color: #ffffff;
-      border-color: var(--md-sys-color-primary, #8ab4f8);
+      border-color: var(--pulex-group-data, #38bdf8);
     }
   }
 
@@ -851,8 +851,8 @@
     color: var(--md-sys-color-on-surface-variant, #9da1b0);
 
     &:hover {
-      background-color: rgba(239, 68, 68, 0.2);
-      color: #f28b82;
+      background-color: var(--pulex-status-danger-soft, rgba(248, 113, 113, 0.16));
+      color: var(--pulex-status-danger, #f87171);
     }
   }
 
@@ -904,7 +904,7 @@
       }
 
       &:hover {
-        background-color: rgba(138, 180, 248, 0.12);
+        background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16));
       }
     }
   }
@@ -935,7 +935,7 @@
   }
 
   .event-val-number {
-    color: var(--md-sys-color-primary, #8ab4f8);
+    color: var(--pulex-group-data, #38bdf8);
   }
 
   .event-val-null {
@@ -949,22 +949,22 @@
   }
 
   .event-btn-add-filter {
-    background-color: rgba(15, 153, 96, 0.15);
-    color: #48bb78;
+    background-color: var(--pulex-status-ok-soft, rgba(52, 211, 153, 0.16));
+    color: var(--pulex-status-ok, #34d399);
 
     &:hover {
-      background-color: #0f9960;
-      color: #ffffff;
+      background-color: var(--pulex-status-ok, #34d399);
+      color: #06281e;
     }
   }
 
   .event-btn-copy-val {
-    background-color: rgba(138, 180, 248, 0.15);
-    color: var(--md-sys-color-primary, #8ab4f8);
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16));
+    color: var(--pulex-group-data, #38bdf8);
 
     &:hover {
-      background-color: var(--md-sys-color-primary, #8ab4f8);
-      color: #041e49;
+      background-color: var(--pulex-group-data, #38bdf8);
+      color: var(--pulex-group-data-on-solid, #082f49);
     }
   }
 
@@ -988,33 +988,33 @@
 
   .event-btn-forensic {
     background-color: var(--md-sys-color-surface-container-high, #2d2f36);
-    border-color: var(--md-sys-color-outline-variant, #3c3e47);
-    color: var(--md-sys-color-primary, #8ab4f8);
+    border-color: var(--pulex-group-data-border, rgba(56, 189, 248, 0.38));
+    color: var(--pulex-group-data, #38bdf8);
 
     &:hover {
-      background-color: var(--md-sys-color-primary, #8ab4f8);
-      color: #041e49;
+      background-color: var(--pulex-group-data, #38bdf8);
+      color: var(--pulex-group-data-on-solid, #082f49);
     }
 
     &.btn-ps-b64 {
-      background-color: rgba(138, 180, 248, 0.15);
-      border-color: rgba(138, 180, 248, 0.3);
-      color: var(--md-sys-color-primary, #8ab4f8);
+      background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16));
+      border-color: var(--pulex-group-data-border, rgba(56, 189, 248, 0.38));
+      color: var(--pulex-group-data, #38bdf8);
 
       &:hover {
-        background-color: var(--md-sys-color-primary, #8ab4f8);
-        color: #041e49;
+        background-color: var(--pulex-group-data, #38bdf8);
+        color: var(--pulex-group-data-on-solid, #082f49);
       }
     }
 
     &.btn-defang {
-      background-color: rgba(253, 214, 99, 0.15);
-      border-color: rgba(253, 214, 99, 0.3);
-      color: var(--md-sys-color-tertiary, #fdd663);
+      background-color: var(--pulex-group-transform-soft, rgba(251, 191, 36, 0.16));
+      border-color: var(--pulex-group-transform-border, rgba(251, 191, 36, 0.40));
+      color: var(--pulex-group-transform, #fbbf24);
 
       &:hover {
-        background-color: var(--md-sys-color-tertiary, #fdd663);
-        color: #2e1d00;
+        background-color: var(--pulex-group-transform, #fbbf24);
+        color: var(--pulex-group-transform-on-solid, #291802);
       }
     }
   }

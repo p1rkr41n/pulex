@@ -36,13 +36,13 @@
   transition: top 0.12s ease-out;
 }
 
-/* Full-Row Uniform Light Blue Highlight (Light Theme) */
+/* Full-Row Uniform Group 1 (Data) Soft Highlight (Light Theme) */
 .slickgrid-container .slick-row.slick-row-highlighted,
 .slickgrid-container .slick-row.slick-row-expanded,
 .slick-row.slick-row-highlighted,
 .slick-row.slick-row-expanded {
-  background-color: #e3f2fd !important;
-  background: #e3f2fd !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
 }
 
 .slickgrid-container .slick-row.slick-row-highlighted .slick-cell,
@@ -61,8 +61,8 @@
 .slick-row.slick-row-highlighted .slick-cell,
 .slick-row.slick-row-expanded .slick-cell,
 .slick-cell.slick-row-cell-highlighted {
-  background-color: #e3f2fd !important;
-  background: #e3f2fd !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
   color: #0f172a !important;
 }
 
@@ -72,18 +72,20 @@
 .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
 .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted) {
   outline: none !important;
+  box-shadow: none !important;
 }
 
-/* Single Active Cell Focus Border (Light Theme) */
+/* Single Active Cell Highlight (Light Theme, Zero Focus Ring) */
 .slickgrid-container .slick-row.slick-row-expanded .slick-cell.slick-cell-highlighted,
 .slickgrid-container .slick-row.slick-row-highlighted .slick-cell.slick-cell-highlighted,
 .slickgrid-container .slick-row .slick-cell.slick-cell-highlighted,
 .slick-row .slick-cell.slick-cell-highlighted,
 .slick-cell.slick-cell-highlighted {
-  background-color: #e3f2fd !important;
-  background: #e3f2fd !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
   outline: none !important;
   outline-offset: 0;
+  box-shadow: none !important;
   color: #0f172a !important;
   z-index: 2;
 }
@@ -128,7 +130,7 @@
   }
 }
 
-/* Dark Theme Adaptive Light Blue Highlight (.bp4-dark / .toad-dark) */
+/* Dark Theme Adaptive Group 1 (Data) Soft Highlight (.bp4-dark / .toad-dark) */
 .toad-dark,
 .bp4-dark {
 
@@ -136,8 +138,8 @@
   .slickgrid-container .slick-row.slick-row-expanded,
   .slick-row.slick-row-highlighted,
   .slick-row.slick-row-expanded {
-    background-color: rgba(56, 189, 248, 0.22) !important;
-    background: rgba(56, 189, 248, 0.22) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
   }
 
   .slickgrid-container .slick-row.slick-row-highlighted .slick-cell,
@@ -158,8 +160,8 @@
   .slick-row.slick-row-highlighted .slick-cell,
   .slick-row.slick-row-expanded .slick-cell,
   .slick-cell.slick-row-cell-highlighted {
-    background-color: rgba(56, 189, 248, 0.22) !important;
-    background: rgba(56, 189, 248, 0.22) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
     color: var(--md-sys-color-on-surface, #e3e3e8) !important;
   }
 
@@ -169,16 +171,17 @@
   .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
   .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted) {
     outline: none !important;
+    box-shadow: none !important;
   }
 
-  /* Single Active Cell Focus Border (Dark Theme) */
+  /* Single Active Cell Highlight (Dark Theme, Zero Focus Ring) */
   .slickgrid-container .slick-row.slick-row-expanded .slick-cell.slick-cell-highlighted,
   .slickgrid-container .slick-row.slick-row-highlighted .slick-cell.slick-cell-highlighted,
   .slickgrid-container .slick-row .slick-cell.slick-cell-highlighted,
   .slick-row .slick-cell.slick-cell-highlighted,
   .slick-cell.slick-cell-highlighted {
-    background-color: rgba(56, 189, 248, 0.22) !important;
-    background: rgba(56, 189, 248, 0.22) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
     outline: none !important;
     outline-offset: 0;
     border-color: rgba(255, 255, 255, 0.04) !important;

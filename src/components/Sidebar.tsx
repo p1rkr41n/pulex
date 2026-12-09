@@ -1,6 +1,12 @@
 import * as React from "react";
 import { useState, useRef, useCallback, useEffect } from "react";
 import * as actions from "../actions";
+import {
+  FocusZone,
+  getFocusZone,
+  setFocusZone,
+  subscribeFocusZone,
+} from "../keyboardNav";
 
 export interface SidebarProps {
   expanded: boolean;
@@ -8,6 +14,7 @@ export interface SidebarProps {
   initialWidth?: number;
   minWidth?: number;
   className?: string;
+  zone?: FocusZone;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -16,13 +23,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   initialWidth = 340,
   minWidth = 220,
   className,
+  zone,
 }) => {
   const [width, setWidth] = useState<number>(initialWidth);
   const [isResizing, setIsResizing] = useState<boolean>(false);
+  const [activeZone, setActiveZone] = useState<FocusZone>(() => getFocusZone());
   const isDraggingRef = useRef(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(initialWidth);
   const cleanupFnRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => subscribeFocusZone(setActiveZone), []);
 
   const stopResizing = useCallback(() => {
     if (!isDraggingRef.current) return;
@@ -100,11 +111,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const expandClass = expanded ? "sidebar-expanded" : "sidebar-collapsed";
   const resizingClass = isResizing ? " is-resizing" : "";
   const extraClass = className ? ` ${className}` : "";
+  const focusedClass =
+    expanded && zone && activeZone === zone ? " is-zone-focused" : "";
 
   return (
     <div
-      className={"sidebar " + expandClass + resizingClass + extraClass}
+      className={"sidebar " + expandClass + resizingClass + extraClass + focusedClass}
       style={expanded ? { width: `${width}px`, minWidth: `${width}px` } : undefined}
+      data-pulex-zone={zone}
+      onMouseDown={() => {
+        if (zone) {
+          setFocusZone(zone);
+        }
+      }}
     >
       <div className="sidebar-content">
         <div className="sidebar-content-inner">{children}</div>

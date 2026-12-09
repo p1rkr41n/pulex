@@ -12,6 +12,18 @@ import {
 } from "../../utils/GridOverlayBus";
 import type { DataGridProps } from "../DataGrid";
 import type { GridState } from "./useGridColumnLayout";
+import {
+  FocusZone,
+  GridNavController,
+  getFocusZone,
+  isEditableTarget,
+  isHintOverlayOpen,
+  isKeymapOverlayOpen,
+  isModalDialogOpen,
+  registerGridNavController,
+  setFocusZone,
+  subscribeFocusZone,
+} from "../../keyboardNav";
 
 // Requirement R2: Interactive Cell Highlight & Dynamic Full-Row Height Expansion
 export interface ActiveRowState {
@@ -663,6 +675,14 @@ export function setupGridCellExpand(
 
   // Escape key dismisses highlight and collapses row
   const handleGridEscape = (e: KeyboardEvent) => {
+    if (
+      e.defaultPrevented ||
+      isHintOverlayOpen() ||
+      isKeymapOverlayOpen() ||
+      isEditableTarget(e.target)
+    ) {
+      return;
+    }
     if (e.key === "Escape" || e.keyCode === 27) {
       collapseFullRow();
     }
@@ -826,6 +846,232 @@ export function useGridCellExpand(
   const prevExpandedRowIndexRef = React.useRef<number | null | undefined>(
     props.expandedRowIndex
   );
+  const gridStateRef = React.useRef(gridState);
+  gridStateRef.current = gridState;
+  const dataViewRef = React.useRef(dataView);
+  dataViewRef.current = dataView;
+  const propsRef = React.useRef(props);
+  propsRef.current = props;
+
+  const getZoneTargetElement = React.useCallback((): HTMLElement | null => {
+    const gs = gridStateRef.current;
+    const container =
+      (gs?.grid && typeof gs.grid.getContainerNode === "function"
+        ? gs.grid.getContainerNode()
+        : null) ||
+      (gs?.containerId && typeof document !== "undefined"
+        ? document.getElementById(gs.containerId)
+        : null);
+    if (!container) return null;
+    if (typeof container.closest === "function") {
+      const outer = container.closest(".gridPaneOuter") as HTMLElement | null;
+      if (outer) return outer;
+    }
+    return container;
+  }, []);
+
+  React.useEffect(() => {
+    const zoneEl = getZoneTargetElement();
+    if (!zoneEl) return;
+
+    zoneEl.setAttribute?.("data-pulex-zone", "grid");
+    const syncZoneClass = (zone: FocusZone) => {
+      if (zoneEl.classList) {
+        zoneEl.classList.toggle("is-zone-focused", zone === "grid");
+      }
+    };
+    syncZoneClass(getFocusZone());
+    const unsubZone = subscribeFocusZone(syncZoneClass);
+
+    const handleMouseDown = () => {
+      setFocusZone("grid");
+    };
+    zoneEl.addEventListener?.("mousedown", handleMouseDown);
+
+    return () => {
+      unsubZone();
+      zoneEl.removeEventListener?.("mousedown", handleMouseDown);
+    };
+  }, [gridState, getZoneTargetElement]);
+
+  React.useEffect(() => {
+    if (!gridState?.grid) return;
+
+    const writeClipboardText = (text: string): boolean => {
+      const clip = propsRef.current.clipboard;
+      if (clip && typeof clip.writeText === "function") {
+        clip.writeText(text);
+        return true;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text);
+        return true;
+      }
+      return false;
+    };
+
+    const controller: GridNavController = {
+      moveCell: (dRow: number, dCol: number): boolean => {
+        const grid = gridStateRef.current?.grid;
+        const dv = dataViewRef.current;
+        if (!grid || !dv) return false;
+        const totalRows = typeof dv.getLength === "function" ? dv.getLength() : 0;
+        if (totalRows <= 0) return false;
+
+        const cols = typeof grid.getColumns === "function" ? grid.getColumns() : [];
+        if (!Array.isArray(cols) || cols.length === 0) return false;
+
+        const minCol = cols[0]?.id === "_expand" ? 1 : 0;
+        const maxCol = Math.max(minCol, cols.length - 1);
+
+        const active =
+          typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+
+        let nextRow: number;
+        let nextCol: number;
+        if (
+          !active ||
+          active.row === null ||
+          active.row === undefined ||
+          active.cell === null ||
+          active.cell === undefined
+        ) {
+          nextRow = 0;
+          nextCol = minCol;
+        } else {
+          nextRow = Math.max(0, Math.min(totalRows - 1, active.row + dRow));
+          nextCol = Math.max(minCol, Math.min(maxCol, active.cell + dCol));
+        }
+
+        if (typeof grid.setActiveCell === "function") {
+          grid.setActiveCell(nextRow, nextCol);
+        }
+        if (typeof grid.scrollRowIntoView === "function") {
+          grid.scrollRowIntoView(nextRow, false);
+        }
+        if (typeof grid.scrollCellIntoView === "function") {
+          grid.scrollCellIntoView(nextRow, nextCol);
+        }
+        return true;
+      },
+
+      openActiveRowDetail: (): boolean => {
+        const grid = gridStateRef.current?.grid;
+        const dv = dataViewRef.current;
+        const curProps = propsRef.current;
+        if (!grid || typeof curProps.onExpandEvent !== "function") return false;
+
+        const active =
+          typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+        let rowIdx: number | null =
+          active && active.row !== null && active.row !== undefined
+            ? active.row
+            : null;
+
+        if (rowIdx === null) {
+          const totalRows = dv && typeof dv.getLength === "function" ? dv.getLength() : 0;
+          if (totalRows <= 0) return false;
+          for (let i = 0; i < Math.min(totalRows, 20); i++) {
+            const candidate =
+              (typeof grid.getDataItem === "function" ? grid.getDataItem(i) : null) ||
+              (typeof dv.getItem === "function" ? dv.getItem(i) : null);
+            if (candidate && candidate._isLeaf !== false) {
+              rowIdx = i;
+              break;
+            }
+          }
+          if (rowIdx === null) {
+            rowIdx = 0;
+          }
+        }
+
+        const item =
+          (typeof grid.getDataItem === "function" ? grid.getDataItem(rowIdx) : null) ||
+          (dv && typeof dv.getItem === "function" ? dv.getItem(rowIdx) : null);
+        if (!item || item._isLeaf === false) return false;
+
+        curProps.onExpandEvent(item, rowIdx, true);
+        return true;
+      },
+
+      copyActiveCell: (): boolean => {
+        const grid = gridStateRef.current?.grid;
+        if (!grid) return false;
+        const active =
+          typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+        if (!active || active.row == null || active.cell == null) return false;
+
+        const cols = typeof grid.getColumns === "function" ? grid.getColumns() : [];
+        const colDef = cols[active.cell];
+        if (!colDef || colDef.id === "_expand") return false;
+
+        const item =
+          typeof grid.getDataItem === "function" ? grid.getDataItem(active.row) : null;
+        if (!item) return false;
+
+        const key = colDef.field || colDef.id;
+        const val = item[key];
+        const text =
+          val === null || val === undefined
+            ? ""
+            : typeof val === "object"
+              ? JSON.stringify(val)
+              : String(val);
+        return writeClipboardText(text);
+      },
+
+      copyActiveRowJson: (): boolean => {
+        const grid = gridStateRef.current?.grid;
+        const dv = dataViewRef.current;
+        if (!grid) return false;
+        const active =
+          typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+        const rowIdx = active && active.row != null ? active.row : 0;
+        const item =
+          (typeof grid.getDataItem === "function" ? grid.getDataItem(rowIdx) : null) ||
+          (dv && typeof dv.getItem === "function" ? dv.getItem(rowIdx) : null);
+        if (!item) return false;
+
+        const cleanObj: Record<string, any> = {};
+        for (const k of Object.keys(item)) {
+          if (!k.startsWith("_")) {
+            cleanObj[k] = item[k];
+          }
+        }
+        return writeClipboardText(JSON.stringify(cleanObj, null, 2));
+      },
+
+      focusGrid: (): boolean => {
+        const grid = gridStateRef.current?.grid;
+        if (grid && typeof grid.focus === "function") {
+          grid.focus();
+          return true;
+        }
+        const zoneEl = getZoneTargetElement();
+        if (zoneEl && typeof zoneEl.querySelector === "function") {
+          const focusTarget = zoneEl.querySelector(
+            ".grid-canvas, .slick-viewport"
+          ) as HTMLElement | null;
+          if (focusTarget && typeof focusTarget.focus === "function") {
+            focusTarget.focus();
+            return true;
+          }
+        }
+        return false;
+      },
+
+      getActiveRowIndex: (): number | null => {
+        const grid = gridStateRef.current?.grid;
+        if (!grid || typeof grid.getActiveCell !== "function") return null;
+        const active = grid.getActiveCell();
+        return active && active.row !== null && active.row !== undefined
+          ? active.row
+          : null;
+      },
+    };
+
+    return registerGridNavController(controller);
+  }, [gridState, getZoneTargetElement]);
 
   React.useEffect(() => {
     if (gridState && gridState.grid) {
@@ -848,17 +1094,14 @@ export function useGridCellExpand(
   // Window keydown handler for ArrowUp and ArrowDown to navigate Event Details
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept if user is typing in an input, textarea, or contentEditable
-      const target = e.target as HTMLElement | null;
-      if (target) {
-        const tagName = target.tagName ? target.tagName.toLowerCase() : "";
-        if (
-          tagName === "input" ||
-          tagName === "textarea" ||
-          target.isContentEditable
-        ) {
-          return;
-        }
+      if (
+        e.defaultPrevented ||
+        isHintOverlayOpen() ||
+        isKeymapOverlayOpen() ||
+        isEditableTarget(e.target) ||
+        isModalDialogOpen()
+      ) {
+        return;
       }
 
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {

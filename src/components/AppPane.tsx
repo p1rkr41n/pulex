@@ -37,6 +37,17 @@ import { EventDetailSidebar } from "./EventDetailSidebar";
 import { DataRow } from "../PagedDataView";
 import { Footer, FooterControl } from "./Footer";
 import { ParseSidebar } from "./RegexDialog";
+import { KeyHintOverlay } from "./KeyHintOverlay";
+import { KeymapOverlay } from "./KeymapOverlay";
+import {
+  FocusZone,
+  getFocusZone,
+  getGridNavController,
+  setFocusZone,
+  subscribeFocusZone,
+  triggerParseApply,
+} from "../keyboardNav";
+import { toggleActiveTheme } from "../toadTheme";
 import * as actions from "../actions";
 import {
   AppState,
@@ -660,9 +671,21 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const handleCloseDetail = useCallback(() => {
     expandRequestIdRef.current++;
     setExpandedEvent(null);
+    if (getFocusZone() === "detail") {
+      setFocusZone("grid");
+    }
   }, []);
 
   const footerControlRef = useRef<FooterControl | null>(null);
+  const expandedEventRef = useRef(expandedEvent);
+  expandedEventRef.current = expandedEvent;
+  const handleExpandEventRef = useRef(handleExpandEvent);
+  handleExpandEventRef.current = handleExpandEvent;
+  const handleCloseDetailRef = useRef(handleCloseDetail);
+  handleCloseDetailRef.current = handleCloseDetail;
+
+  const [focusZone, setLocalFocusZone] = useState<FocusZone>(() => getFocusZone());
+  useEffect(() => subscribeFocusZone(setLocalFocusZone), []);
 
   const handleRegisterFooterControl = useCallback((ctrl: FooterControl) => {
     footerControlRef.current = ctrl;
@@ -683,6 +706,8 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const [aboutDialogOpen, setAboutDialogOpen] = useState<boolean>(() =>
     isAboutDialogOpen()
   );
+  const aboutDialogOpenRef = useRef(aboutDialogOpen);
+  aboutDialogOpenRef.current = aboutDialogOpen;
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -716,7 +741,70 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       handleGlobalKeyDown(e, stateRef, {
-        toggleFilterPanel: () => footerControlRef.current?.toggleExpanded(),
+        toggleFilterPanel: () => footerControlRef.current?.toggleExpanded?.(),
+        openFilterPanel: () => footerControlRef.current?.setExpanded?.(true),
+        closeFilterPanel: () => footerControlRef.current?.setExpanded?.(false),
+        isFilterOpen: () => Boolean(footerControlRef.current?.isExpanded?.()),
+        focusFilterInput: () => footerControlRef.current?.focusFilter?.(),
+        isDetailOpen: () => expandedEventRef.current !== null,
+        toggleDetailForActiveRow: () => {
+          if (expandedEventRef.current !== null) {
+            handleCloseDetailRef.current();
+            return;
+          }
+          const nav = getGridNavController();
+          if (nav?.openActiveRowDetail()) {
+            return;
+          }
+          const curVs = mutableGet(stateRef).viewState;
+          const dv = curVs?.dataView;
+          if (dv && typeof dv.getLength === "function" && dv.getLength() > 0) {
+            const rawIdx = nav?.getActiveRowIndex?.();
+            const rowIdx = rawIdx !== null && rawIdx !== undefined ? rawIdx : 0;
+            const rowItem = typeof dv.getItem === "function" ? dv.getItem(rowIdx) : null;
+            if (rowItem && rowItem._isLeaf !== false) {
+              handleExpandEventRef.current(rowItem, rowIdx, true);
+            }
+          }
+        },
+        closeDetailPanel: () => handleCloseDetailRef.current(),
+        prevPage: () => {
+          const curVs = mutableGet(stateRef).viewState;
+          if (!curVs?.queryView) return;
+          const curPage = curVs.currentPage || 1;
+          if (curPage > 1) {
+            actions.setPage(curPage - 1, stateRef);
+          }
+        },
+        nextPage: () => {
+          const curVs = mutableGet(stateRef).viewState;
+          if (!curVs?.queryView) return;
+          const curPage = curVs.currentPage || 1;
+          const pageSize = curVs.pageSize || 1000;
+          const totalPages = Math.max(
+            1,
+            Math.ceil((curVs.queryView.rowCount || 0) / pageSize)
+          );
+          if (curPage < totalPages) {
+            actions.setPage(curPage + 1, stateRef);
+          }
+        },
+        applyActiveFilter: () => footerControlRef.current?.applyFilter?.(),
+        applyActiveParse: () => {
+          triggerParseApply();
+        },
+        toggleTheme: () => {
+          toggleActiveTheme();
+        },
+        isModalOpen: () => {
+          const cur = mutableGet(stateRef);
+          return Boolean(
+            aboutDialogOpenRef.current ||
+              cur.exportBeginDialogOpen ||
+              cur.exportProgressDialogOpen ||
+              cur.viewConfirmDialogOpen
+          );
+        },
       });
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -845,7 +933,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   if (activeLoading && activeLoading.isLoading) {
     pivotSidebar = null;
     centerPane = (
-      <div className="center-app-pane center-loading-pane">
+      <div
+        className={`center-app-pane center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        data-pulex-zone="grid"
+        onMouseDown={() => setFocusZone("grid")}
+      >
         <div className="main-loading-card">
           <div className="main-loading-spinner-wrap">
             <Spinner size={48} intent="primary" />
@@ -882,7 +974,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   } else if (activeLoading && activeLoading.error) {
     pivotSidebar = null;
     centerPane = (
-      <div className="center-app-pane center-error-pane">
+      <div
+        className={`center-app-pane center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        data-pulex-zone="grid"
+        onMouseDown={() => setFocusZone("grid")}
+      >
         <div className="main-error-card">
           <Icon icon="error" iconSize={40} intent="danger" />
           <h3 className="main-error-title">
@@ -968,7 +1064,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     }
     if (viewState.queryError) {
       centerPane = (
-        <div className="center-app-pane center-error-pane">
+        <div
+          className={`center-app-pane center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+          data-pulex-zone="grid"
+          onMouseDown={() => setFocusZone("grid")}
+        >
           <div className="main-error-card">
             <Icon icon="error" iconSize={40} intent="danger" />
             <h3 className="main-error-title">Error opening {fileName}</h3>
@@ -984,7 +1084,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       );
     } else {
       centerPane = (
-        <div className="center-app-pane center-loading-pane">
+        <div
+          className={`center-app-pane center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+          data-pulex-zone="grid"
+          onMouseDown={() => setFocusZone("grid")}
+        >
           <div className="main-loading-card">
             <div className="main-loading-spinner-wrap">
               <Spinner size={48} intent="primary" />
@@ -1000,7 +1104,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   } else {
     pivotSidebar = null;
     centerPane = (
-      <div className="center-app-pane center-empty-pane">
+      <div
+        className={`center-app-pane center-empty-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        data-pulex-zone="grid"
+        onMouseDown={() => setFocusZone("grid")}
+      >
         <div className="main-empty-card">
           <Icon icon="th" iconSize={48} color="#94a3b8" />
           <h3 className="main-empty-title">Ready for Analysis</h3>
@@ -1051,6 +1159,8 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         stateRef={stateRef}
       />
       <AboutDialog isOpen={aboutDialogOpen} onClose={closeAboutDialog} />
+      <KeyHintOverlay />
+      <KeymapOverlay />
     </div>
   );
   return mainContents;

@@ -53,7 +53,7 @@
 .footer-resizer-bar:hover,
 .footer-resizer-bar:active,
 .footer.is-resizing .footer-resizer-bar {
-  background-color: #2b95d6 !important;
+  background-color: var(--pulex-group-transform, #d97706) !important;
 }
 
 .footer-resizer-pill {
@@ -97,15 +97,40 @@
 
 .filter-toggle-btn {
   font-weight: 600;
+  color: var(--pulex-group-transform, #d97706);
+
+  .bp4-icon {
+    color: var(--pulex-group-transform, #d97706);
+  }
+
+  &.bp4-active {
+    background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12)) !important;
+    color: var(--pulex-group-transform, #d97706) !important;
+  }
 }
 
-.regex-toggle-btn {
+.regex-toggle-btn,
+.parse-toggle-btn {
   font-weight: 600;
-  color: #106ba3;
+  color: var(--pulex-group-transform, #d97706);
+
+  &.bp4-active {
+    background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12)) !important;
+    color: var(--pulex-group-transform, #d97706) !important;
+  }
 }
 
-.bp4-dark .regex-toggle-btn {
-  color: #48aff0;
+.bp4-dark .filter-toggle-btn,
+.toad-dark .filter-toggle-btn,
+.bp4-dark .regex-toggle-btn,
+.toad-dark .regex-toggle-btn,
+.bp4-dark .parse-toggle-btn,
+.toad-dark .parse-toggle-btn {
+  color: var(--pulex-group-transform, #fbbf24);
+
+  .bp4-icon {
+    color: var(--pulex-group-transform, #fbbf24);
+  }
 }
 
 .filter-size-toggle-btn {
@@ -125,15 +150,16 @@
   margin-left: 4px;
   font-family: monospace;
   font-size: 12px;
-  color: #106ba3;
+  color: var(--pulex-group-transform, #d97706);
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
   flex: 1 1 auto;
 }
 
-.bp4-dark .filter-summary {
-  color: #48aff0;
+.bp4-dark .filter-summary,
+.toad-dark .filter-summary {
+  color: var(--pulex-group-transform, #fbbf24);
 }
 
 .footer-pagination-block {
@@ -213,16 +239,23 @@
   cursor: pointer;
 
   &:hover {
-    border-color: #106ba3;
+    border-color: var(--pulex-group-transform, #d97706);
   }
 }
 
-.bp4-dark .footer-pagesize-select {
+.bp4-dark .footer-pagesize-select,
+.toad-dark .footer-pagesize-select {
   background: #30404d;
   color: #f5f8fa;
   border-color: #5c7080;
 
   &:hover {
-    border-color: #48aff0;
+    border-color: var(--pulex-group-transform, #fbbf24);
   }
+}
+
+.footer-right-block .pulex-footer-zone-pill {
+  height: 22px;
+  max-height: 24px;
+  align-self: center;
 }

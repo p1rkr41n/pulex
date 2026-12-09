@@ -171,7 +171,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
               type="checkbox"
               checked={firstRowIsHeader}
               onChange={(e) => onFirstRowIsHeaderChange(e.target.checked)}
-              style={{ cursor: "pointer", accentColor: "#0284c7" }}
+              style={{ cursor: "pointer", accentColor: "var(--pulex-group-transform, #d97706)" }}
             />
             <span>First row is header</span>
           </label>
@@ -228,7 +228,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
           </svg>
           <span>Rules</span>
-          <span style={{ width: "5px", height: "5px", borderRadius: "50%", backgroundColor: hasHeader ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-outline, #94a3b8)" }} />
+          <span style={{ width: "5px", height: "5px", borderRadius: "50%", backgroundColor: hasHeader ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-outline, #94a3b8)" }} />
         </button>
 
         {isRulesOpen && (
@@ -376,17 +376,17 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
         </label>
         <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
           <span>
-            Row <strong style={{ color: "var(--md-sys-color-primary, #0284c7)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
+            Row <strong style={{ color: "var(--pulex-group-transform, #d97706)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
           </span>
           <div style={{ display: "inline-flex", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", borderRadius: "4px", overflow: "hidden" }}>
-            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onPrevSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--md-sys-color-primary, #0284c7)", cursor: "pointer", borderRight: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)" }} title="Previous sample row">
+            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onPrevSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", borderRight: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)" }} title="Previous sample row">
               ◀
             </button>
-            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onNextSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--md-sys-color-primary, #0284c7)", cursor: "pointer" }} title="Next sample row">
+            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onNextSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer" }} title="Next sample row">
               ▶
             </button>
           </div>
-          <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={handleCopySample} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: copiedSample ? "#10b981" : "var(--md-sys-color-on-surface-variant, #64748b)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Copy sample event to clipboard">
+          <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={handleCopySample} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: copiedSample ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #64748b)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Copy sample event to clipboard">
             <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
               <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
             </svg>
@@ -398,10 +398,10 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
             onClick={onScanDeepSchema}
             style={{
               padding: "1px 6px", height: "20px", fontSize: "10px", fontWeight: 600,
-              color: sampleList.length > 50 ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-on-surface-variant, #64748b)",
+              color: sampleList.length > 50 ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)",
               cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px", borderRadius: "4px",
               border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
-              backgroundColor: sampleList.length > 50 ? "rgba(2, 132, 199, 0.08)" : "transparent",
+              backgroundColor: sampleList.length > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))" : "transparent",
             }}
             title="Scan up to 1,000 rows to discover complete nested schema and rare fields"
           >
@@ -1183,7 +1183,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               </th>
               <th
                 onClick={() => handleSort("name")}
-                style={{ width: "38%", padding: "6px 8px", cursor: "pointer", color: sortKey === "name" ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
+                style={{ width: "38%", padding: "6px 8px", cursor: "pointer", color: sortKey === "name" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
                 title="Discovered key or token identifier (Click to sort · Click column name below to rename)"
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -1194,7 +1194,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               </th>
               <th
                 onClick={() => handleSort("val")}
-                style={{ width: "34%", padding: "6px 8px", cursor: "pointer", color: sortKey === "val" ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
+                style={{ width: "34%", padding: "6px 8px", cursor: "pointer", color: sortKey === "val" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
                 title="Sample value extracted from current event row (Click to sort)"
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -1205,7 +1205,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               </th>
               <th
                 onClick={() => handleSort("type")}
-                style={{ width: "16%", padding: "6px 8px", cursor: "pointer", color: sortKey === "type" ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
+                style={{ width: "16%", padding: "6px 8px", cursor: "pointer", color: sortKey === "type" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
                 title="Inferred DuckDB column type (Click to sort)"
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -1216,7 +1216,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               </th>
               <th
                 onClick={() => handleSort("fill")}
-                style={{ width: "12%", padding: "6px 8px", cursor: "pointer", color: sortKey === "fill" ? "var(--md-sys-color-primary, #0284c7)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600, textAlign: "right" }}
+                style={{ width: "12%", padding: "6px 8px", cursor: "pointer", color: sortKey === "fill" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600, textAlign: "right" }}
                 title="Fill rate percentage across sample log lines (Click to sort)"
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", justifyContent: "flex-end" }}>
@@ -1310,7 +1310,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                           {isRenamed && (
                             <>
                               <span style={{ color: "var(--md-sys-color-on-surface-variant, #94a3b8)" }}>→</span>
-                              <span style={{ backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)", padding: "1px 5px", borderRadius: "3px", fontWeight: "bold", color: "var(--md-sys-color-primary, #0284c7)" }}>
+                              <span style={{ backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)", padding: "1px 5px", borderRadius: "3px", fontWeight: "bold", color: "var(--pulex-group-transform, #d97706)" }}>
                                 {row.outputColName}
                               </span>
                             </>
@@ -1323,9 +1323,9 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                                 style={{
                                   fontSize: "9px",
                                   fontWeight: 700,
-                                  color: "var(--md-sys-color-primary, #4338ca)",
-                                  background: "rgba(138, 180, 248, 0.15)",
-                                  border: "1px solid var(--md-sys-color-outline-variant, #c7d2fe)",
+                                  color: "var(--pulex-group-transform, #d97706)",
+                                  background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))",
+                                  border: "1px solid var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36))",
                                   borderRadius: "3px",
                                   padding: "1px 4px",
                                   marginLeft: "4px",
@@ -1442,10 +1442,10 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
             onClick={() => setSqlExpanded(!sqlExpanded)}
             style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", userSelect: "none" }}
           >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--md-sys-color-primary, #106ba3)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-group-transform, #d97706)">
               <path d="M8 0C3.6 0 0 .9 0 2v12c0 1.1 3.6 2 8 2s8-.9 8-2V2c0-1.1-3.6-2-8-2zm6 12c0 .4-2.2 1-6 1s-6-.6-6-1V9.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V12zm0-4c0 .4-2.2 1-6 1s-6-.6-6-1V5.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V8zm0-4.3c-1.6.8-3.7 1.3-6 1.3s-4.4-.5-6-1.3V2c0-.4 2.2-1 6-1s6 .6 6 1v1.7z" />
             </svg>
-            <strong style={{ color: "var(--md-sys-color-primary, #106ba3)" }}>SQL</strong>
+            <strong style={{ color: "var(--pulex-group-transform, #d97706)" }}>SQL</strong>
             <span title="DuckDB vectorized query statement preview">Preview</span>
             <span style={{ fontSize: "10px", marginLeft: "4px" }}>{sqlExpanded ? "▼" : "▶"}</span>
           </div>
@@ -1454,7 +1454,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
             id="btn-copy-sql"
             className="bp4-button bp4-small bp4-minimal"
             onClick={handleCopySql}
-            style={{ fontSize: "10px", padding: "2px 6px", height: "20px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "#0f9960" : "var(--md-sys-color-on-surface-variant, #5c7080)" }}
+            style={{ fontSize: "10px", padding: "2px 6px", height: "20px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #5c7080)" }}
             title="Copy SQL statement to clipboard"
           >
             <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
@@ -1499,7 +1499,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                 type="button"
                 className="bp4-button bp4-small bp4-minimal"
                 onClick={handleCopyUnmatched}
-                style={{ fontSize: "10px", padding: "1px 6px", height: "18px", color: copiedUnmatched ? "#0f9960" : "var(--md-sys-color-on-surface-variant, #5c7080)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
+                style={{ fontSize: "10px", padding: "1px 6px", height: "18px", color: copiedUnmatched ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #5c7080)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
                 title="Copy unmatched sample lines to clipboard"
               >
                 <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">

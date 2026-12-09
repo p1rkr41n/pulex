@@ -12,6 +12,15 @@ import {
   detectForensicCapabilities,
   DecodeResult,
 } from "../utils/ForensicDecoder";
+import {
+  FocusZone,
+  getFocusZone,
+  isEditableTarget,
+  isHintOverlayOpen,
+  isKeymapOverlayOpen,
+  setFocusZone,
+  subscribeFocusZone,
+} from "../keyboardNav";
 
 export interface EventDetailSidebarProps {
   schema: reltab.Schema;
@@ -84,6 +93,15 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   const [addedFilterCid, setAddedFilterCid] = useState<string | null>(null);
   const [activeDecoded, setActiveDecoded] = useState<{ [cid: string]: DecodeResult }>({});
   const [copiedDecodedCid, setCopiedDecodedCid] = useState<string | null>(null);
+  const [activeZone, setActiveZone] = useState<FocusZone>(() => getFocusZone());
+
+  useEffect(() => subscribeFocusZone(setActiveZone), []);
+
+  useEffect(() => {
+    if (rowData !== null || rowIndex !== null) {
+      setFocusZone("detail");
+    }
+  }, []);
 
   useEffect(() => {
     setHideEmptyFields(isWideSchema);
@@ -144,6 +162,14 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        isHintOverlayOpen() ||
+        isKeymapOverlayOpen() ||
+        isEditableTarget(e.target)
+      ) {
+        return;
+      }
       if (e.key === "Escape") {
         onClose();
       }
@@ -407,9 +433,11 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
 
   return (
     <div
-      className="event-detail-sidebar"
+      className={`event-detail-sidebar${activeZone === "detail" ? " is-zone-focused" : ""}`}
       style={{ width: `${sidebarWidth}px` }}
       data-testid="event-detail-sidebar"
+      data-pulex-zone="detail"
+      onMouseDown={() => setFocusZone("detail")}
     >
       <div
         className="event-detail-resizer"

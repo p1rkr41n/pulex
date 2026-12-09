@@ -11,6 +11,7 @@ import { mutableGet, StateRef } from "oneref";
 import { AppState } from "../AppState";
 import { Activity } from "./defs";
 import { Sidebar } from "./Sidebar";
+import { TUI_KEYMAP_SECTIONS } from "../keyboardNav";
 import { useToadTheme } from "../toadTheme";
 import { SunIcon } from "./icons/SunIcon";
 import {
@@ -230,13 +231,51 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   };
 
   return (
-    <Sidebar expanded={isExpanded} className="pulex-settings-sidebar-shell">
+    <Sidebar
+      expanded={isExpanded}
+      zone="settings"
+      className="pulex-settings-sidebar-shell"
+    >
       <div className="pulex-settings-panel">
         <div className="pulex-settings-header">
           <span className="pulex-settings-header-title">Settings</span>
           <span className="pulex-settings-header-tab">
             {activeTabMeta.label}
           </span>
+        </div>
+        <div
+          className="pulex-settings-tui-guide"
+          role="region"
+          aria-label="TUI keyboard triggers"
+        >
+          <div className="pulex-tui-guide-header">
+            <span className="pulex-tui-guide-title">TUI Keyboard Triggers</span>
+            <span className="pulex-tui-guide-subtitle">
+              Normal mode &amp; Alt shortcuts
+            </span>
+          </div>
+          <div className="pulex-tui-guide-sections">
+            {TUI_KEYMAP_SECTIONS.map((section) => (
+              <div
+                key={section.id}
+                className={`pulex-tui-guide-section pulex-tui-guide-group-${section.group}`}
+              >
+                <div className="pulex-tui-guide-section-title">
+                  {section.title}
+                </div>
+                <div className="pulex-tui-guide-list">
+                  {section.items.map((item) => (
+                    <div key={item.keys} className="pulex-tui-guide-row">
+                      <kbd className="pulex-tui-guide-kbd">{item.keys}</kbd>
+                      <span className="pulex-tui-guide-desc">
+                        {item.description}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
         <div
           className="pulex-settings-content"

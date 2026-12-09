@@ -71,6 +71,11 @@ const SUITES = [
     file: "test_stage3_rust_offload.js",
     description: "Verifies R1 histograms 1-IPC & d3utils math, R2 VPivotTree retirement & full-row LRU, R3 open_table_view & event-driven MultipleLoadingManager, R4 knownFilterRowCount pagination, and R5 hygiene",
   },
+  {
+    name: "TUI Keyboard, Semantic Theme & Overlays Suite",
+    file: "test_tui_keyboard_theme.js",
+    description: "Verifies 3-group semantic tokens, 2px zone focus line, zero blue focus rings, Settings TUI guide, keyboardNav routing, prefix-free hints, KeyHintOverlay, KeymapOverlay, and Footer pill",
+  },
 ];
 
 function main() {

@@ -440,6 +440,10 @@
     width: 100%;
 
     .project-header-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
       font-size: 11px;
       font-weight: 700;
       letter-spacing: 0.08em;
@@ -452,12 +456,30 @@
       display: flex;
       align-items: center;
       gap: 2px;
+      flex: 0 0 auto;
 
       .project-toolbar-btn {
         padding: 2px 4px;
         min-width: 22px;
         height: 22px;
         color: #64748b;
+        outline: none !important;
+        box-shadow: none !important;
+
+        &.pulex-toolbar-badge-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          width: auto;
+          padding: 2px 4px;
+        }
+
+        &:focus,
+        &:focus-visible {
+          outline: none !important;
+          outline-offset: 0 !important;
+          box-shadow: none !important;
+        }
 
         &:hover {
           color: #0f172a;
@@ -486,7 +508,17 @@
 
       &:focus {
         background: #ffffff;
+        outline: none !important;
+        box-shadow: none !important;
       }
+    }
+
+    .pulex-input-key-hint {
+      display: inline-flex;
+      align-items: center;
+      height: 100%;
+      padding-right: 4px;
+      pointer-events: none;
     }
   }
 }
@@ -1836,5 +1868,157 @@ body.col-resizing * {
     background-color: var(--md-sys-color-surface-container-high, #2d2f36);
     border-color: var(--md-sys-color-outline-variant, #3c3e47);
     color: var(--md-sys-color-on-surface, #e3e3e8);
+  }
+}
+
+/* ==========================================================================
+   Smart TUI Inline Key Badges Layout Helpers (Projects / Pivot / Parse)
+   Fits cleanly down to 300px sidebar width with zero blue focus outlines
+   ========================================================================== */
+
+.pulex-label-with-badge,
+.pulex-heading-with-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.pulex-pivot-checkbox {
+  .bp4-control-indicator {
+    margin-top: 1px;
+  }
+}
+
+.col-search-key-hint {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.column-selector-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  background-color: #f8fafc;
+  border-left: 1px solid #c0c0c0;
+  border-right: 1px solid #c0c0c0;
+  border-top: 1px solid #d8e1e8;
+  font-size: 10px;
+  box-sizing: border-box;
+}
+
+.column-selector-bulk-count {
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.column-selector-bulk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.column-selector-bulk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid #cbd5e1;
+  background-color: #ffffff;
+  color: #334155;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+  &:hover {
+    background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12));
+    color: var(--pulex-group-transform, #d97706);
+    border-color: var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36));
+  }
+
+  &:focus,
+  &:focus-visible {
+    outline: none !important;
+    outline-offset: 0 !important;
+    box-shadow: none !important;
+  }
+}
+
+.pulex-parse-close-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.pulex-parse-search-key-hint {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.pulex-parse-reset-btn,
+.pulex-parse-apply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+
+  .pulex-key-badge {
+    margin-left: 2px;
+  }
+}
+
+.bp4-dark,
+.toad-dark {
+  .column-selector-bulk-bar {
+    background-color: var(--md-sys-color-surface-container, #1e1f24);
+    border-color: var(--md-sys-color-outline-variant, #44474f);
+  }
+
+  .column-selector-bulk-count {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .column-selector-bulk-btn {
+    background-color: var(--md-sys-color-surface-container-high, #282a30);
+    border-color: var(--md-sys-color-outline-variant, #44474f);
+    color: var(--md-sys-color-on-surface, #e2e2e6);
+
+    &:hover {
+      background-color: var(--pulex-group-transform-soft, rgba(251, 191, 36, 0.16));
+      color: var(--pulex-group-transform, #fbbf24);
+      border-color: var(--pulex-group-transform-border, rgba(251, 191, 36, 0.40));
+    }
+
+    &:focus,
+    &:focus-visible {
+      outline: none !important;
+      outline-offset: 0 !important;
+      box-shadow: none !important;
+    }
   }
 }

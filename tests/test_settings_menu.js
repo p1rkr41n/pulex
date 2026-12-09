@@ -2377,8 +2377,12 @@ async function runSettingsMenuTests() {
 
       const footer = container.querySelector(".pulex-parse-footer");
       assert.ok(footer, "ParseSidebar must render .pulex-parse-footer when columns exist");
-      const resetBtn = footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Reset");
-      const applyBtn = footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Apply");
+      const resetBtn = footer
+        .querySelectorAll("button")
+        .find((b) => b.classList.contains("pulex-parse-reset-btn") || b.textContent.includes("Reset"));
+      const applyBtn = footer
+        .querySelectorAll("button")
+        .find((b) => b.classList.contains("pulex-parse-apply-btn") || b.textContent.includes("Apply"));
       assert.ok(resetBtn, "Footer must render Reset button");
       assert.ok(applyBtn, "Footer must render Apply button");
       assert.strictEqual(
@@ -2413,7 +2417,11 @@ async function runSettingsMenuTests() {
       assert.strictEqual(container.querySelector("#ntab-adv").classList.contains("is-active"), true);
       assert.strictEqual(container.querySelector("#ntab-simple").classList.contains("is-active"), false);
 
-      click(footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Reset"));
+      click(
+        footer
+          .querySelectorAll("button")
+          .find((b) => b.classList.contains("pulex-parse-reset-btn") || b.textContent.includes("Reset"))
+      );
       assert.strictEqual(
         container.querySelector("#ntab-simple").classList.contains("is-active"),
         true,

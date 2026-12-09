@@ -49,6 +49,9 @@ const compileTs = (module, filename) => {
 };
 require.extensions[".ts"] = compileTs;
 require.extensions[".tsx"] = compileTs;
+for (const ext of [".css", ".less", ".scss"]) {
+  require.extensions[ext] = () => {};
+}
 
 const React = require("react");
 const ReactDOMClient = require("react-dom/client");
@@ -608,6 +611,8 @@ async function withDomShim(fn) {
     "addEventListener",
     "removeEventListener",
     "dispatchEvent",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
     "IS_REACT_ACT_ENVIRONMENT",
   ];
   const prev = {};
@@ -716,6 +721,23 @@ async function withDomShim(fn) {
     }
     return !ev.defaultPrevented;
   };
+  const activeTimers = new Set();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    const id = origSetTimeout(() => {
+      activeTimers.delete(id);
+      cb(...args);
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return origClearTimeout(id);
+  };
+  globalThis.requestAnimationFrame = (cb) => globalThis.setTimeout(cb, 0);
+  globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
   const container = doc.createElement("div");
@@ -759,6 +781,12 @@ async function withDomShim(fn) {
   try {
     return await fn(helpers);
   } finally {
+    for (const id of activeTimers) {
+      origClearTimeout(id);
+    }
+    activeTimers.clear();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
     try {
       React.act(() => {
         root.unmount();
@@ -2176,6 +2204,815 @@ async function runTests() {
       [],
       `Found non-English (Vietnamese) characters in: ${violations.join(", ")}`
     );
+  });
+
+  // =========================================================================
+  // SECTION 6: Smart TUI KeyBadge, 7-Zone Actions, Chords & Active-Zone Hints
+  // =========================================================================
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 6: Smart TUI KeyBadge, 7-Zone Actions, Chords & Active-Zone Hints ---${RESET}`);
+
+  await asyncTest("6.1 <KeyBadge> supports smart/always/hidden modes, localStorage persistence, cycleKeyBadgeMode, and Settings [b]/[q] safety", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
+    const { KeyBadge } = require(path.resolve(WORKSPACE_ROOT, "src/components/KeyBadge.tsx"));
+    const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
+
+    const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
+    const tokensCss = (await less.render(tokensLess)).css;
+    assert.ok(tokensCss.includes(".pulex-key-badge"), "tuiTokens.less must define .pulex-key-badge");
+    assert.ok(tokensCss.includes(".pulex-key-badge--corner"), "tuiTokens.less must define .pulex-key-badge--corner");
+    assert.ok(tokensCss.includes(".pulex-key-badge.is-dimmed"), "tuiTokens.less must define .is-dimmed");
+    assert.ok(tokensCss.includes(".pulex-key-badge.is-active-zone"), "tuiTokens.less must define .is-active-zone");
+    assert.ok(tokensCss.includes(".pulex-hint-badge.is-active-zone-hint"), "tuiTokens.less must define .is-active-zone-hint");
+
+    await withDomShim(async ({ container, render, click, localStorage }) => {
+      assert.strictEqual(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY, "pulex-key-badges-mode");
+      keyboardNav.setKeyBadgeMode("smart");
+      keyboardNav.setFocusZone("grid");
+
+      // Render landmark, local-active, local-dimmed, and corner KeyBadges
+      render(
+        React.createElement(
+          "div",
+          null,
+          React.createElement(KeyBadge, { keys: "1", group: "data", scope: "landmark", corner: true }),
+          React.createElement(KeyBadge, { keys: "n", zone: "projects" }),
+          React.createElement(KeyBadge, { keys: "v", zone: "filter" })
+        )
+      );
+
+      let kbds = container.querySelectorAll("kbd.pulex-key-badge");
+      assert.strictEqual(kbds.length, 3);
+      assert.strictEqual(kbds[0].getAttribute("aria-hidden"), "true");
+      assert.ok(kbds[0].classList.contains("is-group-data"));
+      assert.ok(kbds[0].classList.contains("pulex-key-badge--landmark"));
+      assert.ok(kbds[0].classList.contains("pulex-key-badge--corner"));
+      assert.strictEqual(kbds[0].classList.contains("is-dimmed"), false);
+
+      // In smart mode while grid is focused, projects & filter local badges are dimmed
+      assert.ok(kbds[1].classList.contains("is-group-data"));
+      assert.ok(kbds[1].classList.contains("pulex-key-badge--local"));
+      assert.ok(kbds[1].classList.contains("is-dimmed"));
+      assert.ok(kbds[2].classList.contains("is-group-transform"));
+      assert.ok(kbds[2].classList.contains("is-dimmed"));
+
+      // Switching focusZone to projects highlights projects badge only
+      React.act(() => {
+        keyboardNav.setFocusZone("projects");
+      });
+      kbds = container.querySelectorAll("kbd.pulex-key-badge");
+      assert.ok(kbds[1].classList.contains("is-active-zone"));
+      assert.strictEqual(kbds[1].classList.contains("is-dimmed"), false);
+      assert.ok(kbds[2].classList.contains("is-dimmed"));
+
+      // Cycle smart -> always -> hidden -> smart and verify localStorage persistence
+      React.act(() => {
+        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "always");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "always");
+      kbds = container.querySelectorAll("kbd.pulex-key-badge");
+      assert.strictEqual(kbds.length, 3);
+      assert.ok(kbds[1].classList.contains("is-active-zone"));
+      assert.ok(kbds[2].classList.contains("is-active-zone"));
+
+      React.act(() => {
+        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "hidden");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "hidden");
+      assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
+
+      React.act(() => {
+        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "smart");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
+      assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 3);
+
+      // Mount SettingsMenu and verify [b] toggle button, ←/→ tab cycle, t theme, and q quit safety
+      const prevMock = globalThis.__tauriMockInvoke;
+      let quitCalls = 0;
+      globalThis.__tauriMockInvoke = async (cmd) => {
+        if (cmd === "toad:quit_app") quitCalls++;
+        return { ok: true };
+      };
+      try {
+        const stateRef = makeMockStateRef({ activity: "Settings" });
+        keyboardNav.setFocusZone("grid");
+        render(
+          React.createElement(SettingsMenu, {
+            expanded: true,
+            activity: "Settings",
+            stateRef,
+          })
+        );
+
+        const badgeBtn = container.querySelector(".pulex-badge-mode-btn");
+        assert.ok(badgeBtn, "SettingsMenu must render .pulex-badge-mode-btn");
+        assert.ok(badgeBtn.textContent.includes("Badges: Smart"));
+
+        // Verify q and b do NOT fire when focusZone !== settings!
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "q" }), stateRef, {}),
+          false,
+          "'q' must NOT quit when grid is focused"
+        );
+        assert.strictEqual(quitCalls, 0);
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "b" }), stateRef, {}),
+          false,
+          "'b' must NOT cycle badges when grid is focused"
+        );
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "smart");
+
+        // Focus settings zone -> b cycles mode, ArrowRight/ArrowLeft cycle tabs, t toggles theme, q quits
+        React.act(() => {
+          keyboardNav.setFocusZone("settings");
+        });
+
+        let themeToggles = 0;
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "t" }), stateRef, {
+            toggleTheme: () => {
+              themeToggles++;
+            },
+          }),
+          true
+        );
+        assert.strictEqual(themeToggles, 1);
+
+        React.act(() => {
+          assert.strictEqual(
+            appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "b" }), stateRef, {}),
+            true
+          );
+        });
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "always");
+        assert.ok(container.querySelector(".pulex-badge-mode-btn").textContent.includes("Badges: Always"));
+
+        click(container.querySelector(".pulex-badge-mode-btn"));
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
+        assert.ok(container.querySelector(".pulex-badge-mode-btn").textContent.includes("Badges: Off"));
+
+        click(container.querySelector(".pulex-badge-mode-btn"));
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "smart");
+
+        // ArrowRight / ArrowLeft cycle File -> View -> Help -> File
+        const activeTabId = () =>
+          container.querySelector('.pulex-settings-tab[aria-selected="true"]')?.getAttribute("data-settings-tab");
+        assert.strictEqual(activeTabId(), "file");
+        React.act(() => {
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowRight" }), stateRef, {});
+        });
+        assert.strictEqual(activeTabId(), "view");
+        React.act(() => {
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowLeft" }), stateRef, {});
+        });
+        assert.strictEqual(activeTabId(), "file");
+
+        // 'q' fires quitApp ONLY when settings is focused
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "q" }), stateRef, {}),
+          true
+        );
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(quitCalls, 1, "'q' in settings zone must invoke quitApp");
+      } finally {
+        if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
+        else globalThis.__tauriMockInvoke = prevMock;
+        React.act(() => {
+          keyboardNav.setKeyBadgeMode("smart");
+          keyboardNav.setFocusZone("grid");
+        });
+      }
+    });
+  });
+
+  await asyncTest("6.2 Grid chords (gg, G, p, {, }, gp, gf, gd, gs) & useGridCellExpand controller methods", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
+
+    await withDomShim(async () => {
+      keyboardNav.setFocusZone("grid");
+      const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
+      const rowJumps = [];
+      let lastRowJumps = 0;
+      const parsedCols = [];
+      let rawSqlOpens = 0;
+      let firstPages = 0;
+      let lastPages = 0;
+      const chordEvents = [];
+
+      const unsubChord = keyboardNav.subscribePendingChord((c) => chordEvents.push(c));
+      const unregGrid = keyboardNav.registerGridNavController({
+        moveCell: () => true,
+        openActiveRowDetail: () => true,
+        copyActiveCell: () => true,
+        copyActiveRowJson: () => true,
+        focusGrid: () => true,
+        getActiveRowIndex: () => 5,
+        moveToRow: (idx) => {
+          rowJumps.push(idx);
+          return true;
+        },
+        moveToLastRow: () => {
+          lastRowJumps++;
+          return true;
+        },
+        getActiveColumnId: () => "CommandLine",
+      });
+
+      const callbacks = {
+        parseActiveColumn: (col) => parsedCols.push(col),
+        openFilterRawSql: () => {
+          rawSqlOpens++;
+        },
+        firstPage: () => {
+          firstPages++;
+        },
+        lastPage: () => {
+          lastPages++;
+        },
+      };
+
+      try {
+        // g -> sets pending chord "g", then g -> moveToRow(0) and clears chord
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks), true);
+        assert.strictEqual(keyboardNav.getPendingChord(), "g");
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks), true);
+        assert.strictEqual(keyboardNav.getPendingChord(), null);
+        assert.deepStrictEqual(rowJumps, [0]);
+
+        // Shift+G -> moveToLastRow
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "G", shiftKey: true }), stateRef, callbacks),
+          true
+        );
+        assert.strictEqual(lastRowJumps, 1);
+
+        // p -> parseActiveColumn("CommandLine")
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "p" }), stateRef, callbacks), true);
+        assert.deepStrictEqual(parsedCols, ["CommandLine"]);
+
+        // { and } -> firstPage and lastPage
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "{", shiftKey: true }), stateRef, callbacks),
+          true
+        );
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "}", shiftKey: true }), stateRef, callbacks),
+          true
+        );
+        assert.strictEqual(firstPages, 1);
+        assert.strictEqual(lastPages, 1);
+
+        // g p -> parseActiveColumn
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "p" }), stateRef, callbacks);
+        assert.deepStrictEqual(parsedCols, ["CommandLine", "CommandLine"]);
+
+        // g f -> openFilterRawSql
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "f" }), stateRef, callbacks);
+        assert.strictEqual(rawSqlOpens, 1);
+
+        // g d -> open & focus projects
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "d" }), stateRef, callbacks);
+        assert.strictEqual(keyboardNav.getFocusZone(), "projects");
+        assert.strictEqual(oneref.mutableGet(stateRef).activity, "DataSource");
+
+        // g s -> open & focus settings
+        keyboardNav.setFocusZone("grid");
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, callbacks);
+        assert.strictEqual(keyboardNav.getFocusZone(), "settings");
+        assert.strictEqual(oneref.mutableGet(stateRef).activity, "Settings");
+
+        // Esc cancels pending chord before closing panels
+        keyboardNav.setFocusZone("grid");
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        assert.strictEqual(keyboardNav.getPendingChord(), "g");
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "Escape" }), stateRef, callbacks), true);
+        assert.strictEqual(keyboardNav.getPendingChord(), null);
+
+        // Unrelated key cancels pending chord cleanly
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks);
+        assert.strictEqual(keyboardNav.getPendingChord(), "g");
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "z" }), stateRef, callbacks);
+        assert.strictEqual(keyboardNav.getPendingChord(), null);
+        assert.ok(chordEvents.includes("g") && chordEvents.includes(null));
+      } finally {
+        unsubChord();
+        unregGrid();
+        keyboardNav.setFocusZone("grid");
+      }
+    });
+
+    // Verify useGridCellExpand.ts source exposes moveToRow, moveToLastRow, getActiveColumnId skipping _expand
+    const expandSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/grid/useGridCellExpand.ts"),
+      "utf8"
+    );
+    assert.ok(expandSrc.includes("moveToRow:") && expandSrc.includes("moveToLastRow:") && expandSrc.includes("getActiveColumnId:"));
+    assert.ok(expandSrc.includes('colDef.id !== "_expand"'), "getActiveColumnId must skip frozen _expand column");
+  });
+
+  await asyncTest("6.3 registerZoneActions & inline badges across Projects, Pivot, Parse, Filter, and Detail zones", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
+    const { PivotSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/PivotSidebar.tsx"));
+    const { ParseSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx"));
+    const { FilterEditor } = require(path.resolve(WORKSPACE_ROOT, "src/components/FilterEditor.tsx"));
+    const { EventDetailSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/EventDetailSidebar.tsx"));
+
+    const strType = reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName;
+    const schema = new reltab.Schema(reltab.DuckDBDialect, ["msg", "host", "empty_col"], {
+      msg: { displayName: "msg", columnType: strType },
+      host: { displayName: "host", columnType: strType },
+      empty_col: { displayName: "empty_col", columnType: strType },
+    });
+
+    // 1) Projects zone: badges 1, n, r, s and zone actions n, r, s, /
+    await withDomShim(async ({ doc, container, render }) => {
+      const bpCore = require("@blueprintjs/core");
+      const origMount = bpCore.ResizeSensor.prototype.componentDidMount;
+      const origUpdate = bpCore.ResizeSensor.prototype.componentDidUpdate;
+      const origUnmount = bpCore.ResizeSensor.prototype.componentWillUnmount;
+      bpCore.ResizeSensor.prototype.componentDidMount = function () {};
+      bpCore.ResizeSensor.prototype.componentDidUpdate = function () {};
+      bpCore.ResizeSensor.prototype.componentWillUnmount = function () {};
+
+      const toadviewerPath = path.resolve(WORKSPACE_ROOT, "src/toadviewer.ts");
+      const prevToadviewer = require.cache[toadviewerPath];
+      require.cache[toadviewerPath] = {
+        id: toadviewerPath,
+        filename: toadviewerPath,
+        loaded: true,
+        exports: { actions: require(path.resolve(WORKSPACE_ROOT, "src/actions.ts")) },
+      };
+      try {
+        const { DataSourceSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/DataSourceSidebar.tsx"));
+        keyboardNav.setKeyBadgeMode("smart");
+        keyboardNav.setFocusZone("projects");
+        const stateRef = makeMockStateRef({ activity: "DataSource" });
+        render(React.createElement(DataSourceSidebar, { expanded: true, stateRef }));
+
+        const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+        for (const expected of ["1", "n", "r", "s"]) {
+          assert.ok(badgeKeys.includes(expected), `Projects sidebar must render <KeyBadge keys="${expected}">`);
+        }
+
+        // 's' focuses project search input
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
+        const searchInput = container.querySelector(".project-search-input input");
+        assert.strictEqual(doc.activeElement, searchInput, "'s' in projects zone must focus search input");
+
+        // 'r' triggers workspace refresh cleanly
+        doc.activeElement = doc.body;
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "r" }), stateRef, {}), true);
+
+        // 'n' opens New Project dialog
+        React.act(() => {
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "n" }), stateRef, {}), true);
+        });
+        React.act(() => {
+          keyboardNav.setFocusZone("grid");
+        });
+      } finally {
+        bpCore.ResizeSensor.prototype.componentDidMount = origMount;
+        bpCore.ResizeSensor.prototype.componentDidUpdate = origUpdate;
+        bpCore.ResizeSensor.prototype.componentWillUnmount = origUnmount;
+        if (prevToadviewer) require.cache[toadviewerPath] = prevToadviewer;
+        else delete require.cache[toadviewerPath];
+      }
+    });
+
+    // 2) Pivot zone: badges h, g, s, a, u, ←/→ and zone actions (including direct 'g' override without g-chord!)
+    await withDomShim(async ({ doc, container, render }) => {
+      keyboardNav.setKeyBadgeMode("smart");
+      keyboardNav.setFocusZone("pivot");
+      const vp = new ViewParams({
+        displayColumns: ["msg"],
+        showColumnHistograms: false,
+        showRoot: false,
+      });
+      const vs = new ViewState({
+        baseSchema: schema,
+        viewParams: vp,
+        initialViewParams: vp,
+      });
+      const stateRef = oneref.mkRef(new AppState({ activity: "Pivot", viewState: vs }));
+      const { DndProvider } = require("react-dnd");
+      const { HTML5Backend } = require("react-dnd-html5-backend");
+      const { createDragDropManager } = require("dnd-core");
+      const dndManager = createDragDropManager(HTML5Backend);
+      render(
+        React.createElement(
+          DndProvider,
+          { manager: dndManager },
+          React.createElement(PivotSidebar, {
+            expanded: true,
+            schema,
+            viewParams: vp,
+            delayedCalcMode: false,
+            embedded: false,
+            stateRef,
+          })
+        )
+      );
+
+      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+      for (const expected of ["h", "g", "s", "a", "u", "←/→"]) {
+        assert.ok(badgeKeys.includes(expected), `Pivot sidebar must render <KeyBadge keys="${expected}">`);
+      }
+
+      // 'h' toggles histograms, 'g' toggles showRoot WITHOUT starting a pending g-chord
+      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "h" }), stateRef, {}), true);
+      assert.strictEqual(oneref.mutableGet(stateRef).viewState.viewParams.showColumnHistograms, true);
+      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, {}), true);
+      assert.strictEqual(keyboardNav.getPendingChord(), null, "'g' in pivot must not start g-chord");
+      assert.strictEqual(oneref.mutableGet(stateRef).viewState.viewParams.showRoot, true);
+
+      // 's' focuses column search input
+      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
+      assert.strictEqual(doc.activeElement, container.querySelector(".col-search-input"));
+      doc.activeElement = doc.body;
+
+      // 'a' selects all columns, 'u' selects none
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "a" }), stateRef, {}), true);
+      });
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("3/3"));
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "u" }), stateRef, {}), true);
+      });
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("0/3"));
+
+      // ArrowRight / ArrowLeft cycle the 5 Additional Properties tabs
+      const activePivotTab = () =>
+        container.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim();
+      assert.strictEqual(activePivotTab(), "Order");
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowRight" }), stateRef, {});
+      });
+      assert.strictEqual(activePivotTab(), "Pivot");
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowLeft" }), stateRef, {});
+      });
+      assert.strictEqual(activePivotTab(), "Order");
+      keyboardNav.setFocusZone("grid");
+    });
+
+    // 3) Parse zone: badges v, g, Esc, u, s, ,, ., t, r, Ctrl+↵ and zone actions (g -> Regex without chord, v -> Visual, u -> Rules, ,/. -> samples, t -> test, r -> reset)
+    await withDomShim(async ({ doc, container, render }) => {
+      keyboardNav.setKeyBadgeMode("smart");
+      keyboardNav.setFocusZone("parse");
+      const mockDataView = {
+        schema,
+        rawData: [
+          { msg: "user=alice action=login", host: "srv1", empty_col: null },
+          { msg: "user=bob action=logout", host: "srv2", empty_col: null },
+        ],
+        getLength: () => 2,
+        getItemCount: () => 2,
+        getItem: (i) =>
+          i === 0
+            ? { msg: "user=alice action=login", host: "srv1", empty_col: null }
+            : { msg: "user=bob action=logout", host: "srv2", empty_col: null },
+      };
+      const vp = new ViewParams({ displayColumns: ["msg", "host"] });
+      const vs = new ViewState({
+        baseSchema: schema,
+        dataView: mockDataView,
+        viewParams: vp,
+        initialViewParams: vp,
+      });
+      const stateRef = oneref.mkRef(
+        new AppState({
+          activity: "Parse",
+          regexDialogOpen: true,
+          parseTargetCol: "msg",
+          viewState: vs,
+        })
+      );
+      render(
+        React.createElement(ParseSidebar, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+
+      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+      for (const expected of ["v", "g", "Esc", "u", "s", ",", ".", "t", "r", "Ctrl+↵"]) {
+        assert.ok(badgeKeys.includes(expected), `Parse sidebar must render <KeyBadge keys="${expected}">`);
+      }
+
+      // 'u' toggles Rules popover
+      assert.strictEqual(container.querySelector("#minimalRulesPopover"), null);
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "u" }), stateRef, {}), true);
+      });
+      assert.ok(container.querySelector("#minimalRulesPopover"), "'u' in parse zone must open Rules popover");
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "u" }), stateRef, {});
+      });
+
+      // '.' and ',' step sample index
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "." }), stateRef, {}), true);
+      });
+      assert.ok(container.textContent.includes("Row 2 of 2"));
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "," }), stateRef, {}), true);
+      });
+      assert.ok(container.textContent.includes("Row 1 of 2"));
+
+      // 'g' switches to Regex mode WITHOUT starting a g-chord, 'v' returns to Visual mode
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, {}), true);
+      });
+      assert.strictEqual(keyboardNav.getPendingChord(), null, "'g' in parse must not start g-chord");
+      assert.strictEqual(container.querySelector("#ntab-adv").classList.contains("is-active"), true);
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "v" }), stateRef, {}), true);
+      });
+      assert.strictEqual(container.querySelector("#ntab-simple").classList.contains("is-active"), true);
+
+      // 's' (deep scan), 't' (test), 'r' (reset) execute cleanly
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "t" }), stateRef, {}), true);
+      });
+      await new Promise((r) => setTimeout(r, 70));
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "r" }), stateRef, {}), true);
+      });
+      keyboardNav.setFocusZone("grid");
+    });
+
+    // 4) Filter zone: badges v, s, a, c, l, Ctrl+↵ and zone actions v, s, a, c, l, m
+    await withDomShim(async ({ doc, container, render }) => {
+      keyboardNav.setKeyBadgeMode("smart");
+      keyboardNav.setFocusZone("filter");
+      const vp = new ViewParams();
+      const vs = new ViewState({
+        baseSchema: schema,
+        queryView: { rowCount: 10, baseRowCount: 10, filterRowCount: 10 },
+        viewParams: vp,
+        initialViewParams: vp,
+      });
+      const stateRef = oneref.mkRef(new AppState({ activity: "None", viewState: vs }));
+      let liveStates = [];
+      let maximizeCalls = 0;
+      let queryChanges = 0;
+
+      render(
+        React.createElement(FilterEditor, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+          schema,
+          filterExp: new reltab.FilterExp(),
+          liveUpdate: false,
+          onToggleLiveUpdate: (val) => liveStates.push(val),
+          onToggleMaximize: () => {
+            maximizeCalls++;
+          },
+          onQueryChange: () => {
+            queryChanges++;
+          },
+          onCancel: () => {},
+          onApply: () => {},
+          onDone: () => {},
+        })
+      );
+
+      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+      for (const expected of ["v", "s", "a", "c", "l", "Ctrl+↵"]) {
+        assert.ok(badgeKeys.includes(expected), `FilterEditor must render <KeyBadge keys="${expected}">`);
+      }
+
+      // 'a' adds root rule, 'l' toggles live update, 'm' toggles maximize, 'c' clears, 's' switches to Raw SQL, 'v' back to Tree View
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "a" }), stateRef, {}), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "l" }), stateRef, {}), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "m" }), stateRef, {}), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "c" }), stateRef, {}), true);
+      });
+      assert.ok(queryChanges >= 2, "'a' and 'c' must emit filter query updates");
+      assert.deepStrictEqual(liveStates, [true]);
+      assert.strictEqual(maximizeCalls, 1);
+
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
+      });
+      assert.ok(container.querySelector(".filter-raw-sql-textarea"), "'s' in filter zone must switch to Raw SQL");
+      doc.activeElement = doc.body;
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "v" }), stateRef, {}), true);
+      });
+      assert.strictEqual(container.querySelector(".filter-raw-sql-textarea"), null, "'v' in filter zone must switch to Tree View");
+      keyboardNav.setFocusZone("grid");
+    });
+
+    // 5) Detail zone: badges /, y, e, Esc and zone actions /, y, e
+    await withDomShim(async ({ doc, container, render }) => {
+      keyboardNav.setKeyBadgeMode("smart");
+      const copiedPayloads = [];
+      const stateRef = makeMockStateRef({ activity: "None" });
+      render(
+        React.createElement(EventDetailSidebar, {
+          schema,
+          rowData: { msg: "hello", host: "srv1", empty_col: null },
+          rowIndex: 0,
+          onClose: () => {},
+          clipboard: { writeText: (txt) => copiedPayloads.push(txt) },
+        })
+      );
+
+      assert.strictEqual(keyboardNav.getFocusZone(), "detail");
+      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+      for (const expected of ["/", "y", "e", "Esc"]) {
+        assert.ok(badgeKeys.includes(expected), `EventDetailSidebar must render <KeyBadge keys="${expected}">`);
+      }
+
+      // 'e' toggles hideEmptyFields (3/3 -> 2/3)
+      assert.strictEqual(container.querySelector(".event-detail-count-badge").textContent.trim(), "3 / 3");
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "e" }), stateRef, {}), true);
+      });
+      assert.strictEqual(container.querySelector(".event-detail-count-badge").textContent.trim(), "2 / 3");
+
+      // 'y' copies all fields as JSON
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "y" }), stateRef, {}), true);
+      });
+      assert.strictEqual(copiedPayloads.length, 1);
+      assert.ok(copiedPayloads[0].includes('"msg": "hello"'));
+
+      // '/' focuses EventDetail search input (and does NOT open Filter!)
+      let filterOpened = 0;
+      React.act(() => {
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "/" }), stateRef, {
+            openFilterPanel: () => {
+              filterOpened++;
+            },
+          }),
+          true
+        );
+      });
+      assert.strictEqual(filterOpened, 0, "'/' in detail zone must focus detail search, not Filter");
+      assert.strictEqual(doc.activeElement, container.querySelector(".event-detail-search-input input"));
+      keyboardNav.setFocusZone("grid");
+    });
+  });
+
+  await asyncTest("6.4 <KeyHintOverlay> prioritizes active-zone targets with 1-char home-row codes & maintains strict prefix-free invariant", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const { KeyHintOverlay } = require(path.resolve(WORKSPACE_ROOT, "src/components/KeyHintOverlay.tsx"));
+
+    await withDomShim(async ({ doc, container, render }) => {
+      keyboardNav.closeHintOverlay();
+      keyboardNav.setFocusZone("pivot");
+
+      // Place 18 background controls BEFORE 4 active-zone (pivot) controls in DOM order
+      const bgZone = doc.createElement("div");
+      bgZone.setAttribute("data-pulex-zone", "projects");
+      for (let i = 0; i < 18; i++) {
+        const b = doc.createElement("button");
+        b.textContent = `Bg${i}`;
+        bgZone.appendChild(b);
+      }
+      doc.body.appendChild(bgZone);
+
+      const pivotZone = doc.createElement("div");
+      pivotZone.setAttribute("data-pulex-zone", "pivot");
+      for (let i = 0; i < 4; i++) {
+        const b = doc.createElement("button");
+        b.textContent = `Pivot${i}`;
+        pivotZone.appendChild(b);
+      }
+      doc.body.appendChild(pivotZone);
+
+      render(React.createElement(KeyHintOverlay));
+      React.act(() => {
+        keyboardNav.openHintOverlay();
+      });
+
+      const badges = container.querySelectorAll(".pulex-hint-badge");
+      assert.strictEqual(badges.length, 22);
+
+      // First 4 badges MUST belong to active zone (pivot) with .is-active-zone-hint and 1-char home-row codes
+      const activeBadges = badges.slice(0, 4);
+      const activeCodes = activeBadges.map((b) => b.textContent.trim());
+      assert.deepStrictEqual(activeCodes, ["a", "s", "d", "f"], "Active-zone targets must receive home-row 1-char codes first");
+      for (const b of activeBadges) {
+        assert.ok(b.classList.contains("is-active-zone-hint"), "Active-zone hint badge must have .is-active-zone-hint");
+        assert.ok(b.classList.contains("pulex-hint-group-transform"));
+      }
+      for (const b of badges.slice(4)) {
+        assert.strictEqual(b.classList.contains("is-active-zone-hint"), false, "Background hint badge must not have .is-active-zone-hint");
+      }
+
+      // All 22 codes must remain strictly unique and prefix-free
+      const allCodes = badges.map((b) => b.textContent.trim());
+      assert.strictEqual(new Set(allCodes).size, 22);
+      const sorted = allCodes.slice().sort();
+      for (let i = 0; i < sorted.length - 1; i++) {
+        assert.strictEqual(
+          sorted[i + 1].startsWith(sorted[i]),
+          false,
+          `Prefix collision in KeyHintOverlay: "${sorted[i]}" vs "${sorted[i + 1]}"`
+        );
+      }
+
+      keyboardNav.closeHintOverlay();
+      keyboardNav.setFocusZone("grid");
+    });
+  });
+
+  await asyncTest("6.5 <Footer> landmark badges (/, 3, [, ]), dynamic ZONE_CONTEXT_HINTS, pending g… chord, 32px height, and <ActivityBar> corner badges", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
+    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+    const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
+
+    await withDomShim(async ({ container, render }) => {
+      keyboardNav.setKeyBadgeMode("smart");
+      keyboardNav.setFocusZone("grid");
+
+      // Check ActivityBar corner landmark badges 1, 2, 3, 4
+      const stateRef = makeMockStateRef({
+        activity: "None",
+        withViewState: true,
+        queryView: { rowCount: 2500, baseRowCount: 2500, filterRowCount: 2500 },
+        currentPage: 2,
+        pageSize: 1000,
+      });
+
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+      const cornerBadges = container.querySelectorAll("kbd.pulex-key-badge--corner.pulex-key-badge--landmark");
+      assert.deepStrictEqual(
+        cornerBadges.map((b) => b.textContent.trim()),
+        ["1", "2", "3", "4"],
+        "ActivityBar must render corner landmark badges 1, 2, 3, 4"
+      );
+
+      // Render Footer with queryView so pagination buttons & landmark badges render
+      let footerCtrl = null;
+      render(
+        React.createElement(Footer, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+          registerFooterControl: (ctrl) => {
+            footerCtrl = ctrl;
+          },
+        })
+      );
+
+      const landmarkKeys = container
+        .querySelectorAll(".footer-top-row kbd.pulex-key-badge--landmark")
+        .map((b) => b.textContent.trim());
+      for (const expected of ["/", "3", "[", "]"]) {
+        assert.ok(landmarkKeys.includes(expected), `Footer must render landmark KeyBadge "${expected}"`);
+      }
+      assert.strictEqual(typeof footerCtrl?.openRawSql, "function", "FooterControl must expose openRawSql");
+
+      // Verify ZONE_CONTEXT_HINTS across all 7 zones
+      const zones = ["grid", "projects", "pivot", "parse", "settings", "filter", "detail"];
+      for (const z of zones) {
+        React.act(() => {
+          keyboardNav.setFocusZone(z);
+        });
+        const hintEl = container.querySelector(".pulex-footer-zone-hint");
+        assert.ok(hintEl, `Footer must render .pulex-footer-zone-hint for zone=${z}`);
+        assert.strictEqual(hintEl.textContent.trim(), keyboardNav.ZONE_CONTEXT_HINTS[z]);
+      }
+
+      // Pending 'g' chord switches hint text to .pulex-footer-chord-badge ("g…") and Esc clears it
+      React.act(() => {
+        keyboardNav.setFocusZone("grid");
+      });
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, {});
+      });
+      const chordBadge = container.querySelector(".pulex-footer-chord-badge");
+      assert.ok(chordBadge, "Footer must show .pulex-footer-chord-badge while chord is pending");
+      assert.strictEqual(chordBadge.textContent.trim(), "g…");
+      assert.strictEqual(container.querySelector(".pulex-footer-zone-hint"), null);
+
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "Escape" }), stateRef, {});
+      });
+      assert.strictEqual(container.querySelector(".pulex-footer-chord-badge"), null);
+      assert.ok(container.querySelector(".pulex-footer-zone-hint"));
+    });
   });
 
   console.log(`\n${BOLD}${CYAN}----------------------------------------------------------------------${RESET}`);

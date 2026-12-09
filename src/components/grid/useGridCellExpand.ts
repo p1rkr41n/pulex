@@ -910,6 +910,48 @@ export function useGridCellExpand(
       return false;
     };
 
+    const isRealDataColumn = (colDef: any): boolean =>
+      Boolean(
+        colDef &&
+          colDef.id !== "_expand" &&
+          colDef.id !== "_id" &&
+          colDef.id !== "_parentId" &&
+          (colDef.field || colDef.id)
+      );
+
+    const jumpToRow = (rowIndex: number): boolean => {
+      const grid = gridStateRef.current?.grid;
+      const dv = dataViewRef.current;
+      if (!grid || !dv) return false;
+      const itemCount = typeof dv.getLength === "function" ? dv.getLength() : 0;
+      if (itemCount <= 0) return false;
+
+      const cols = typeof grid.getColumns === "function" ? grid.getColumns() : [];
+      if (!Array.isArray(cols) || cols.length === 0) return false;
+
+      const minCol = cols[0]?.id === "_expand" ? 1 : 0;
+      const maxCol = Math.max(minCol, cols.length - 1);
+
+      const active =
+        typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+      const currentCol =
+        active && active.cell !== null && active.cell !== undefined
+          ? Math.max(minCol, Math.min(maxCol, active.cell))
+          : minCol;
+      const clamped = Math.max(0, Math.min(itemCount - 1, Math.floor(rowIndex)));
+
+      if (typeof grid.setActiveCell === "function") {
+        grid.setActiveCell(clamped, currentCol);
+      }
+      if (typeof grid.scrollRowIntoView === "function") {
+        grid.scrollRowIntoView(clamped, false);
+      }
+      if (typeof grid.scrollCellIntoView === "function") {
+        grid.scrollCellIntoView(clamped, currentCol);
+      }
+      return true;
+    };
+
     const controller: GridNavController = {
       moveCell: (dRow: number, dCol: number): boolean => {
         const grid = gridStateRef.current?.grid;
@@ -953,6 +995,39 @@ export function useGridCellExpand(
           grid.scrollCellIntoView(nextRow, nextCol);
         }
         return true;
+      },
+
+      moveToRow: (rowIndex: number): boolean => jumpToRow(rowIndex),
+
+      moveToLastRow: (): boolean => {
+        const dv = dataViewRef.current;
+        const itemCount =
+          dv && typeof dv.getLength === "function" ? dv.getLength() : 0;
+        if (itemCount <= 0) return false;
+        return jumpToRow(itemCount - 1);
+      },
+
+      getActiveColumnId: (): string | null => {
+        const grid = gridStateRef.current?.grid;
+        if (!grid) return null;
+        const cols = typeof grid.getColumns === "function" ? grid.getColumns() : [];
+        if (!Array.isArray(cols) || cols.length === 0) return null;
+
+        const active =
+          typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+        if (active && active.cell !== null && active.cell !== undefined) {
+          const activeCol = cols[active.cell];
+          if (isRealDataColumn(activeCol)) {
+            return String(activeCol.field || activeCol.id);
+          }
+        }
+
+        for (let i = 0; i < cols.length; i++) {
+          if (isRealDataColumn(cols[i])) {
+            return String(cols[i].field || cols[i].id);
+          }
+        }
+        return null;
       },
 
       openActiveRowDetail: (): boolean => {

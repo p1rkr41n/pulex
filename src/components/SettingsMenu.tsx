@@ -11,7 +11,15 @@ import { mutableGet, StateRef } from "oneref";
 import { AppState } from "../AppState";
 import { Activity } from "./defs";
 import { Sidebar } from "./Sidebar";
-import { TUI_KEYMAP_SECTIONS } from "../keyboardNav";
+import {
+  cycleKeyBadgeMode,
+  getKeyBadgeMode,
+  KeyBadgeMode,
+  registerZoneActions,
+  subscribeKeyBadgeMode,
+  TUI_KEYMAP_SECTIONS,
+} from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
 import { useToadTheme } from "../toadTheme";
 import { SunIcon } from "./icons/SunIcon";
 import {
@@ -55,6 +63,12 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "help", label: "Help", icon: "help" },
 ];
 
+const BADGE_MODE_LABELS: Record<KeyBadgeMode, string> = {
+  smart: "Smart",
+  always: "Always",
+  hidden: "Off",
+};
+
 export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   expanded,
   activity,
@@ -64,6 +78,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 }) => {
   const [theme, toggleTheme] = useToadTheme();
   const [zoomPercent, setZoomPercent] = useState<number>(() => getZoomPercent());
+  const [badgeMode, setBadgeMode] = useState<KeyBadgeMode>(() => getKeyBadgeMode());
   const [activeTab, setActiveTab] = useState<SettingsTabId>(
     defaultTab ?? "file"
   );
@@ -75,6 +90,13 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     setZoomPercent(getZoomPercent());
     return subscribeZoom((_zoom, percent) => {
       setZoomPercent(percent);
+    });
+  }, []);
+
+  useEffect(() => {
+    setBadgeMode(getKeyBadgeMode());
+    return subscribeKeyBadgeMode((nextMode) => {
+      setBadgeMode(nextMode);
     });
   }, []);
 
@@ -99,21 +121,60 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     tabRefs.current[nextTab.id]?.focus();
   };
 
+  const activeTabRef = useRef<SettingsTabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const activateTabAtIndexRef = useRef(activateTabAtIndex);
+  activateTabAtIndexRef.current = activateTabAtIndex;
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    return registerZoneActions("settings", {
+      b: () => {
+        cycleKeyBadgeMode();
+        return true;
+      },
+      q: () => {
+        void quitApp();
+        return true;
+      },
+      arrowleft: () => {
+        const curIdx = SETTINGS_TABS.findIndex(
+          (tab) => tab.id === activeTabRef.current
+        );
+        const idx = curIdx >= 0 ? curIdx : 0;
+        activateTabAtIndexRef.current(idx - 1);
+        return true;
+      },
+      arrowright: () => {
+        const curIdx = SETTINGS_TABS.findIndex(
+          (tab) => tab.id === activeTabRef.current
+        );
+        const idx = curIdx >= 0 ? curIdx : 0;
+        activateTabAtIndexRef.current(idx + 1);
+        return true;
+      },
+    });
+  }, [isExpanded]);
+
   const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
     const idx = currentIndex >= 0 ? currentIndex : 0;
 
     if (e.key === "ArrowRight") {
       e.preventDefault();
+      e.stopPropagation();
       activateTabAtIndex(idx + 1);
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
+      e.stopPropagation();
       activateTabAtIndex(idx - 1);
     } else if (e.key === "Home") {
       e.preventDefault();
+      e.stopPropagation();
       activateTabAtIndex(0);
     } else if (e.key === "End") {
       e.preventDefault();
+      e.stopPropagation();
       activateTabAtIndex(SETTINGS_TABS.length - 1);
     }
   };
@@ -239,20 +300,34 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
       <div className="pulex-settings-panel">
         <div className="pulex-settings-header">
           <span className="pulex-settings-header-title">Settings</span>
-          <span className="pulex-settings-header-tab">
-            {activeTabMeta.label}
-          </span>
+          <div className="pulex-settings-header-meta">
+            <KeyBadge keys="←/→" group="system" scope="local" zone="settings" />
+            <span className="pulex-settings-header-tab">
+              {activeTabMeta.label}
+            </span>
+          </div>
         </div>
         <div
           className="pulex-settings-tui-guide"
           role="region"
           aria-label="TUI keyboard triggers"
         >
-          <div className="pulex-tui-guide-header">
-            <span className="pulex-tui-guide-title">TUI Keyboard Triggers</span>
-            <span className="pulex-tui-guide-subtitle">
-              Normal mode &amp; Alt shortcuts
-            </span>
+          <div className="pulex-tui-guide-header pulex-settings-tui-guide-header">
+            <div className="pulex-tui-guide-header-text">
+              <span className="pulex-tui-guide-title">TUI Keyboard Triggers</span>
+              <span className="pulex-tui-guide-subtitle">
+                Normal mode &amp; Alt shortcuts
+              </span>
+            </div>
+            <button
+              type="button"
+              className="pulex-badge-mode-btn"
+              title="Cycle key badge display mode (b)"
+              onClick={() => cycleKeyBadgeMode()}
+            >
+              <span>{`Badges: ${BADGE_MODE_LABELS[badgeMode]}`}</span>
+              <KeyBadge keys="b" group="system" scope="local" zone="settings" />
+            </button>
           </div>
           <div className="pulex-tui-guide-sections">
             {TUI_KEYMAP_SECTIONS.map((section) => (
@@ -322,32 +397,38 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             })}
           </div>
           <div className="pulex-settings-actions">
-            <button
-              type="button"
-              className="pulex-settings-action-btn pulex-settings-theme-btn"
-              aria-label={
-                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
-              }
-              title={
-                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
-              }
-              onClick={toggleTheme}
-            >
-              {theme === "dark" ? (
-                <SunIcon size={15} />
-              ) : (
-                <Icon icon="moon" size={15} />
-              )}
-            </button>
-            <button
-              type="button"
-              className="pulex-settings-action-btn pulex-settings-quit-btn"
-              aria-label="Quit"
-              title="Quit (Alt+F4)"
-              onClick={() => void quitApp()}
-            >
-              <Icon icon="power" size={15} />
-            </button>
+            <div className="pulex-settings-action-item">
+              <button
+                type="button"
+                className="pulex-settings-action-btn pulex-settings-theme-btn"
+                aria-label={
+                  theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                }
+                title={
+                  theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                }
+                onClick={toggleTheme}
+              >
+                {theme === "dark" ? (
+                  <SunIcon size={15} />
+                ) : (
+                  <Icon icon="moon" size={15} />
+                )}
+              </button>
+              <KeyBadge keys="t" group="system" scope="local" zone="settings" />
+            </div>
+            <div className="pulex-settings-action-item">
+              <KeyBadge keys="q" group="system" scope="local" zone="settings" />
+              <button
+                type="button"
+                className="pulex-settings-action-btn pulex-settings-quit-btn"
+                aria-label="Quit"
+                title="Quit (Alt+F4)"
+                onClick={() => void quitApp()}
+              >
+                <Icon icon="power" size={15} />
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -7,7 +7,8 @@ import * as actions from "../actions";
 import { ExtractionFormatType, ExtractionFieldMapping } from "../actions";
 import { Sidebar } from "./Sidebar";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
-import { registerParseApplyHandler } from "../keyboardNav";
+import { registerParseApplyHandler, registerZoneActions } from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
 import {
   emitDismissGridCellExpand,
   emitParseDialogOpened,
@@ -98,6 +99,8 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
   const loadedSampleKeyRef = useRef<string | null>(null);
   const hasHeaderRef = useRef<boolean>(hasHeader);
   const headerSepRef = useRef<string>(headerSep);
+  const rulesToggleRef = useRef<(() => void) | null>(null);
+  const fieldSearchFocusRef = useRef<(() => boolean) | null>(null);
   hasHeaderRef.current = hasHeader;
   headerSepRef.current = headerSep;
 
@@ -428,6 +431,126 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     });
   }, []);
 
+  const focusDiscoveredSearch = useCallback((): boolean => {
+    if (fieldSearchFocusRef.current?.()) {
+      return true;
+    }
+    if (typeof document !== "undefined") {
+      const el = document.querySelector(
+        '[data-pulex-zone="parse"] #native-field-search, [data-pulex-zone="parse"] input[type="text"]'
+      ) as HTMLInputElement | null;
+      if (el && typeof el.focus === "function") {
+        el.focus();
+        el.select?.();
+        return true;
+      }
+    }
+    return false;
+  }, []);
+
+  const parseZoneActionsRef = useRef({
+    hasColumns: false,
+    isApplying: false,
+    isValidating: false,
+    mode: "simple" as DialogMode,
+    formatType: "kv" as DialogFormatType,
+    switchToVisual: () => {},
+    switchToRegex: () => {},
+    toggleRules: () => false as boolean,
+    deepScan: () => {},
+    prevSample: () => {},
+    nextSample: () => {},
+    runTest: () => {},
+    reset: () => {},
+    focusSearch: () => false as boolean,
+  });
+
+  parseZoneActionsRef.current = {
+    hasColumns: columns.length > 0,
+    isApplying,
+    isValidating,
+    mode,
+    formatType,
+    switchToVisual: () => {
+      setMode(formatType === "nested_json" ? "nested_json" : "simple");
+    },
+    switchToRegex: () => {
+      setMode("advanced");
+    },
+    toggleRules: () => {
+      if (rulesToggleRef.current) {
+        rulesToggleRef.current();
+        return true;
+      }
+      return false;
+    },
+    deepScan: () => {
+      if (mode !== "advanced" && (mode === "nested_json" || formatType === "nested_json")) {
+        jsonScan.triggerNestedScan(1000);
+      } else {
+        handleScanDeepSchema();
+      }
+    },
+    prevSample: handlePrevSample,
+    nextSample: handleNextSample,
+    runTest: handleRunBatchTest,
+    reset: handleReset,
+    focusSearch: focusDiscoveredSearch,
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerZoneActions("parse", {
+      v: () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        parseZoneActionsRef.current.switchToVisual();
+        return true;
+      },
+      g: () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        parseZoneActionsRef.current.switchToRegex();
+        return true;
+      },
+      u: () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        return parseZoneActionsRef.current.toggleRules();
+      },
+      s: () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        parseZoneActionsRef.current.deepScan();
+        return true;
+      },
+      ",": () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        parseZoneActionsRef.current.prevSample();
+        return true;
+      },
+      ".": () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        parseZoneActionsRef.current.nextSample();
+        return true;
+      },
+      t: () => {
+        if (!parseZoneActionsRef.current.hasColumns || parseZoneActionsRef.current.isValidating) {
+          return false;
+        }
+        parseZoneActionsRef.current.runTest();
+        return true;
+      },
+      r: () => {
+        if (!parseZoneActionsRef.current.hasColumns || parseZoneActionsRef.current.isApplying) {
+          return false;
+        }
+        parseZoneActionsRef.current.reset();
+        return true;
+      },
+      "/": () => {
+        if (!parseZoneActionsRef.current.hasColumns) return false;
+        return parseZoneActionsRef.current.focusSearch();
+      },
+    });
+  }, [isOpen]);
+
   const totalRowsAvailable = viewState?.dataView
     ? typeof viewState.dataView.getItemCount === "function"
       ? viewState.dataView.getItemCount()
@@ -472,7 +595,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                   type="button"
                   id="ntab-simple"
                   onClick={() => setMode(formatType === "nested_json" ? "nested_json" : "simple")}
-                  title="Visual Mode (Default: Universal visual parsing without regex)"
+                  title="Visual Mode (v): Universal visual parsing without regex"
                   className={`pulex-parse-mode-btn${isVisualActive ? " is-active" : ""}`}
                 >
                   <svg
@@ -484,12 +607,13 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     <path d="M8.5 1.5L2 9h5l-1.5 5.5L14 7H9l.5-5.5z" />
                   </svg>
                   <span>Visual</span>
+                  <KeyBadge keys="v" group="transform" scope="local" zone="parse" />
                 </button>
                 <button
                   type="button"
                   id="ntab-adv"
                   onClick={() => setMode("advanced")}
-                  title="Custom Regex Mode (Regular Expression capture groups)"
+                  title="Custom Regex Mode (g): Regular Expression capture groups"
                   className={`pulex-parse-mode-btn${mode === "advanced" ? " is-active" : ""}`}
                 >
                   <svg
@@ -505,19 +629,23 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     />
                   </svg>
                   <span>Regex</span>
+                  <KeyBadge keys="g" group="transform" scope="local" zone="parse" />
                 </button>
               </div>
             )}
-            <button
-              type="button"
-              className="pulex-parse-close-btn"
-              aria-label="Close Parse Sidebar"
-              title="Close Parse Sidebar"
-              onClick={handleClose}
-              disabled={isApplying}
-            >
-              ×
-            </button>
+            <div className="pulex-parse-close-group">
+              <KeyBadge keys="Esc" group="transform" scope="local" zone="parse" />
+              <button
+                type="button"
+                className="pulex-parse-close-btn"
+                aria-label="Close Parse Sidebar"
+                title="Close Parse Sidebar (Esc)"
+                onClick={handleClose}
+                disabled={isApplying}
+              >
+                ×
+              </button>
+            </div>
           </div>
         </div>
 
@@ -578,6 +706,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     onQuoteOpenChange={setQuoteOpen}
                     quoteClose={quoteClose}
                     onQuoteCloseChange={setQuoteClose}
+                    rulesToggleRef={rulesToggleRef}
                   />
                 )}
 
@@ -606,6 +735,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     unmatchedOpen={unmatchedOpen}
                     onCloseUnmatched={() => setUnmatchedOpen(false)}
                     resetSignal={resetSignal}
+                    searchFocusRef={fieldSearchFocusRef}
                   />
                 </>
               )}
@@ -665,7 +795,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 id="minimalInlineTestBtn"
                 onClick={handleRunBatchTest}
                 disabled={isValidating}
-                title="Evaluate parser against up to 1,000 rows from active data"
+                title="Evaluate parser against up to 1,000 rows from active data (t)"
                 className="pulex-parse-test-btn"
               >
                 <svg width="8" height="8" viewBox="0 0 16 16" fill="currentColor">
@@ -674,6 +804,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 <span>
                   {isValidating ? "Testing..." : hasTested ? `${realMatchPct.toFixed(0)}%` : "Test"}
                 </span>
+                <KeyBadge keys="t" group="transform" scope="local" zone="parse" />
               </button>
               {hasTested &&
                 (realUnmatchedCount === 0 ? (
@@ -694,10 +825,18 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 ))}
             </div>
             <div className="pulex-parse-footer-actions">
-              <Button text="Reset" onClick={handleReset} disabled={isApplying} />
               <Button
+                className="pulex-parse-reset-btn"
+                text="Reset"
+                rightIcon={<KeyBadge keys="r" group="transform" scope="local" zone="parse" />}
+                onClick={handleReset}
+                disabled={isApplying}
+              />
+              <Button
+                className="pulex-parse-apply-btn"
                 intent={Intent.PRIMARY}
                 text="Apply"
+                rightIcon={<KeyBadge keys="Ctrl+↵" group="transform" scope="local" zone="parse" />}
                 loading={isApplying}
                 disabled={enabledCount === 0}
                 onClick={handleApply}

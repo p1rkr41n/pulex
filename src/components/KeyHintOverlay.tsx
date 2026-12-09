@@ -6,6 +6,7 @@ import {
   FocusZone,
   FunctionalColorGroup,
   generateHintCodes,
+  getFocusZone,
   isHintOverlayOpen,
   setFocusZone,
   subscribeHintOverlay,
@@ -17,6 +18,7 @@ interface HintTargetItem {
   group: FunctionalColorGroup;
   top: number;
   left: number;
+  inActiveZone: boolean;
 }
 
 const HINT_TARGET_SELECTOR =
@@ -179,15 +181,18 @@ function collectHintTargets(): HintTargetItem[] {
       ? window.innerHeight
       : 900;
 
-  const visibleEntries: Array<{ el: HTMLElement; top: number; left: number }> = [];
+  const activeZone = getFocusZone();
+  const activeZoneTargets: Array<{ el: HTMLElement; top: number; left: number; inActiveZone: boolean }> = [];
+  const otherTargets: Array<{ el: HTMLElement; top: number; left: number; inActiveZone: boolean }> = [];
   const seen = new Set<any>();
+  let visibleCount = 0;
 
   for (const node of rawNodes) {
     if (!node || seen.has(node)) continue;
     seen.add(node);
     if (!isHintCandidateVisible(node)) continue;
 
-    let top = 12 + visibleEntries.length * 22;
+    let top = 12 + visibleCount * 22;
     let left = 12;
 
     if (typeof node.getBoundingClientRect === "function") {
@@ -213,16 +218,25 @@ function collectHintTargets(): HintTargetItem[] {
       }
     }
 
-    visibleEntries.push({ el: node as HTMLElement, top, left });
+    visibleCount++;
+    const inActiveZone = findZoneForElement(node) === activeZone;
+    const entry = { el: node as HTMLElement, top, left, inActiveZone };
+    if (inActiveZone) {
+      activeZoneTargets.push(entry);
+    } else {
+      otherTargets.push(entry);
+    }
   }
 
-  const codes = generateHintCodes(visibleEntries.length);
-  return visibleEntries.map((entry, idx) => ({
+  const orderedEntries = [...activeZoneTargets, ...otherTargets];
+  const codes = generateHintCodes(orderedEntries.length);
+  return orderedEntries.map((entry, idx) => ({
     el: entry.el,
     code: codes[idx] || String(idx + 1),
     group: classifyElementGroup(entry.el),
     top: entry.top,
     left: entry.left,
+    inActiveZone: entry.inActiveZone,
   }));
 }
 
@@ -353,7 +367,9 @@ export const KeyHintOverlay: React.FC = () => {
       {visibleTargets.map((item) => (
         <div
           key={`${item.code}-${item.top}-${item.left}`}
-          className={`pulex-hint-badge pulex-hint-group-${item.group}`}
+          className={`pulex-hint-badge pulex-hint-group-${item.group}${
+            item.inActiveZone ? " is-active-zone-hint" : ""
+          }`}
           style={{ top: `${item.top}px`, left: `${item.left}px` }}
         >
           {typed.length > 0 ? (

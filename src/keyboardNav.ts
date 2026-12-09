@@ -27,6 +27,14 @@ export interface TuiKeymapSection {
   items: ReadonlyArray<TuiKeymapEntry>;
 }
 
+export type KeyBadgeMode = "smart" | "always" | "hidden";
+
+export const KEY_BADGE_MODE_STORAGE_KEY = "pulex-key-badges-mode";
+
+export type ZoneActionHandler = (e: KeyboardEvent) => boolean | void;
+
+export type ZoneActionMap = Record<string, ZoneActionHandler>;
+
 export const ZONE_LABELS: Record<FocusZone, string> = {
   grid: "GRID",
   projects: "PROJECTS",
@@ -37,6 +45,16 @@ export const ZONE_LABELS: Record<FocusZone, string> = {
   detail: "DETAIL",
 };
 
+export const ZONE_CONTEXT_HINTS: Record<FocusZone, string> = {
+  grid: "j/k move · ↵ detail · p parse · / filter",
+  projects: "j/k nav · n new · r refresh · s search",
+  pivot: "h/g opts · a/u cols · ←/→ tabs",
+  parse: "v/g mode · t test · r reset · Ctrl+↵ apply",
+  settings: "←/→ tabs · t theme · b badges · q quit",
+  filter: "v/s mode · a rule · c clear · Ctrl+↵ apply",
+  detail: "/ filter · y copy · e empty · Esc close",
+};
+
 export interface GridNavController {
   moveCell: (dRow: number, dCol: number) => boolean;
   openActiveRowDetail: () => boolean;
@@ -44,6 +62,9 @@ export interface GridNavController {
   copyActiveRowJson: () => boolean;
   focusGrid: () => boolean;
   getActiveRowIndex: () => number | null;
+  moveToRow?: (rowIndex: number) => boolean;
+  moveToLastRow?: () => boolean;
+  getActiveColumnId?: () => string | null;
 }
 
 export interface TuiKeyCallbacks {
@@ -57,8 +78,12 @@ export interface TuiKeyCallbacks {
   closeDetailPanel?: () => void;
   prevPage?: () => void;
   nextPage?: () => void;
+  firstPage?: () => void;
+  lastPage?: () => void;
   applyActiveFilter?: () => void;
   applyActiveParse?: () => void;
+  parseActiveColumn?: (colId?: string | null) => void;
+  openFilterRawSql?: () => void;
   toggleTheme?: () => void;
   isModalOpen?: () => boolean;
 }
@@ -73,8 +98,9 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
       { keys: "0 / Alt+0", description: "Focus Data Grid" },
       { keys: "d / Alt+D", description: "Toggle Event Detail for active row" },
       { keys: "j k h l / Arrows", description: "Navigate rows, columns, or list items" },
+      { keys: "gg / G", description: "Jump to first / last row on page" },
       { keys: "Enter", description: "Inspect active row or activate item" },
-      { keys: "[ / ]", description: "Previous / next grid page" },
+      { keys: "[ ] / { }", description: "Prev / next page, or first / last page" },
       { keys: "y / Y", description: "Copy active cell / copy row as JSON" },
     ],
   },
@@ -85,7 +111,8 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
     items: [
       { keys: "2 / Alt+2", description: "Open and focus Pivot & Columns sidebar" },
       { keys: "3 / Alt+3", description: "Open and focus Parse Columns sidebar" },
-      { keys: "/ / Alt+/", description: "Open and focus Filter bar (Ctrl+F)" },
+      { keys: "p / g p", description: "Parse active grid column" },
+      { keys: "/ / g f", description: "Open Filter bar / jump to Raw SQL" },
       { keys: "Ctrl+Enter", description: "Apply active Filter or Parse rules" },
       { keys: "Space", description: "Toggle checkbox or column selection" },
     ],
@@ -96,10 +123,11 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
     group: "system",
     items: [
       { keys: "4 / Alt+4", description: "Open and focus Settings sidebar" },
-      { keys: "f / Alt+F", description: "Trigger spatial key hints on all visible controls" },
+      { keys: "f / Alt+F", description: "Trigger spatial key hints (active zone first)" },
       { keys: "? / Alt+?", description: "Toggle full keyboard shortcuts overlay" },
-      { keys: "t", description: "Toggle Light / Dark theme (in Settings)" },
-      { keys: "Esc", description: "Dismiss overlay, exit input, or return to Grid" },
+      { keys: "t / b", description: "Toggle theme / cycle key badges (in Settings)" },
+      { keys: "Zone badges", description: "Press highlighted inline keys inside focused panel" },
+      { keys: "Esc", description: "Cancel chord, dismiss overlay, or return to Grid" },
     ],
   },
 ];
@@ -119,6 +147,7 @@ export function setFocusZone(zone: FocusZone): void {
   if (currentFocusZone === zone) {
     return;
   }
+  clearPendingChord();
   currentFocusZone = zone;
   for (const listener of focusZoneListeners) {
     try {
@@ -133,6 +162,194 @@ export function subscribeFocusZone(listener: (zone: FocusZone) => void): () => v
   focusZoneListeners.add(listener);
   return () => {
     focusZoneListeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Key Badge Mode Store
+// ---------------------------------------------------------------------------
+
+const VALID_KEY_BADGE_MODES = new Set<KeyBadgeMode>(["smart", "always", "hidden"]);
+let keyBadgeModeFallback: KeyBadgeMode = "smart";
+let keyBadgeStorageFailed = false;
+const keyBadgeModeListeners = new Set<(mode: KeyBadgeMode) => void>();
+
+export function getKeyBadgeMode(): KeyBadgeMode {
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
+      const raw = localStorage.getItem(KEY_BADGE_MODE_STORAGE_KEY);
+      if (raw && VALID_KEY_BADGE_MODES.has(raw as KeyBadgeMode)) {
+        return raw as KeyBadgeMode;
+      }
+      if (!keyBadgeStorageFailed) {
+        return "smart";
+      }
+    }
+  } catch {
+    // Fall back to in-memory cache when storage is unavailable
+  }
+  return keyBadgeModeFallback;
+}
+
+export function setKeyBadgeMode(mode: KeyBadgeMode): void {
+  const normalized: KeyBadgeMode = VALID_KEY_BADGE_MODES.has(mode) ? mode : "smart";
+  const prev = getKeyBadgeMode();
+  keyBadgeModeFallback = normalized;
+  keyBadgeStorageFailed = false;
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
+      localStorage.setItem(KEY_BADGE_MODE_STORAGE_KEY, normalized);
+    }
+  } catch {
+    keyBadgeStorageFailed = true;
+  }
+  if (prev !== normalized) {
+    for (const listener of keyBadgeModeListeners) {
+      try {
+        listener(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+}
+
+export function cycleKeyBadgeMode(): KeyBadgeMode {
+  const current = getKeyBadgeMode();
+  const next: KeyBadgeMode =
+    current === "smart" ? "always" : current === "always" ? "hidden" : "smart";
+  setKeyBadgeMode(next);
+  return next;
+}
+
+export function subscribeKeyBadgeMode(listener: (mode: KeyBadgeMode) => void): () => void {
+  keyBadgeModeListeners.add(listener);
+  return () => {
+    keyBadgeModeListeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Zone-Local Action Registry
+// ---------------------------------------------------------------------------
+
+interface ZoneActionRegistration {
+  id: number;
+  handlers: Map<string, ZoneActionHandler>;
+}
+
+let nextZoneActionId = 1;
+const zoneActionRegistry = new Map<FocusZone, ZoneActionRegistration[]>();
+
+export function registerZoneActions(zone: FocusZone, handlers: ZoneActionMap): () => void {
+  const normalized = new Map<string, ZoneActionHandler>();
+  if (handlers && typeof handlers === "object") {
+    for (const [rawKey, fn] of Object.entries(handlers)) {
+      if (typeof fn === "function") {
+        normalized.set(rawKey.toLowerCase(), fn);
+      }
+    }
+  }
+  const entry: ZoneActionRegistration = {
+    id: nextZoneActionId++,
+    handlers: normalized,
+  };
+  let list = zoneActionRegistry.get(zone);
+  if (!list) {
+    list = [];
+    zoneActionRegistry.set(zone, list);
+  }
+  list.push(entry);
+
+  return () => {
+    const current = zoneActionRegistry.get(zone);
+    if (!current) return;
+    const idx = current.findIndex((item) => item.id === entry.id);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    }
+    if (current.length === 0) {
+      zoneActionRegistry.delete(zone);
+    }
+  };
+}
+
+function getZoneActionHandler(zone: FocusZone, normalizedKey: string): ZoneActionHandler | null {
+  const list = zoneActionRegistry.get(zone);
+  if (!list || list.length === 0) {
+    return null;
+  }
+  for (let i = list.length - 1; i >= 0; i--) {
+    const fn = list[i].handlers.get(normalizedKey);
+    if (fn) {
+      return fn;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Pending Chord Store (2-Key 'g' Prefix)
+// ---------------------------------------------------------------------------
+
+const CHORD_TIMEOUT_MS = 800;
+let pendingChord: string | null = null;
+let pendingChordTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingChordListeners = new Set<(chord: string | null) => void>();
+
+function notifyPendingChordListeners(): void {
+  for (const listener of pendingChordListeners) {
+    try {
+      listener(pendingChord);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+function clearPendingChord(): void {
+  if (pendingChordTimer !== null && typeof clearTimeout === "function") {
+    clearTimeout(pendingChordTimer);
+    pendingChordTimer = null;
+  }
+  if (pendingChord !== null) {
+    pendingChord = null;
+    notifyPendingChordListeners();
+  }
+}
+
+function setPendingChord(chord: string | null): void {
+  if (pendingChordTimer !== null && typeof clearTimeout === "function") {
+    clearTimeout(pendingChordTimer);
+    pendingChordTimer = null;
+  }
+  const changed = pendingChord !== chord;
+  pendingChord = chord;
+  if (chord !== null && typeof setTimeout === "function") {
+    pendingChordTimer = setTimeout(() => {
+      pendingChordTimer = null;
+      if (pendingChord !== null) {
+        pendingChord = null;
+        notifyPendingChordListeners();
+      }
+    }, CHORD_TIMEOUT_MS);
+    if (typeof (pendingChordTimer as any)?.unref === "function") {
+      (pendingChordTimer as any).unref();
+    }
+  }
+  if (changed) {
+    notifyPendingChordListeners();
+  }
+}
+
+export function getPendingChord(): string | null {
+  return pendingChord;
+}
+
+export function subscribePendingChord(listener: (chord: string | null) => void): () => void {
+  pendingChordListeners.add(listener);
+  return () => {
+    pendingChordListeners.delete(listener);
   };
 }
 
@@ -181,6 +398,7 @@ export function closeHintOverlay(): void {
 }
 
 export function openHintOverlay(): void {
+  clearPendingChord();
   if (keymapOverlayOpen) {
     closeKeymapOverlay();
   }
@@ -236,6 +454,7 @@ export function closeKeymapOverlay(): void {
 }
 
 export function openKeymapOverlay(): void {
+  clearPendingChord();
   if (hintOverlayOpen) {
     closeHintOverlay();
   }
@@ -817,6 +1036,11 @@ export function handleTuiKeyDown(
       stopEvent(e, true);
       return true;
     }
+    if (pendingChord !== null) {
+      clearPendingChord();
+      stopEvent(e, true);
+      return true;
+    }
     if (callbacks?.isModalOpen?.() || isModalDialogOpen()) {
       return false;
     }
@@ -938,6 +1162,53 @@ export function handleTuiKeyDown(
     return false;
   }
 
+  if (key === "Shift" || key === "Control" || key === "Alt" || key === "Meta") {
+    return false;
+  }
+
+  const zone = getFocusZone();
+
+  // 6a. Resolve pending 2-key 'g' chord
+  if (pendingChord === "g") {
+    if (e.repeat && keyLower === "g" && !e.shiftKey) {
+      stopEvent(e);
+      return true;
+    }
+    clearPendingChord();
+    if (!e.shiftKey) {
+      if (key === "g") {
+        if (zone === "grid") {
+          stopEvent(e);
+          getGridNavController()?.moveToRow?.(0);
+          return true;
+        }
+        return false;
+      }
+      if (key === "p") {
+        stopEvent(e);
+        callbacks?.parseActiveColumn?.(getGridNavController()?.getActiveColumnId?.());
+        return true;
+      }
+      if (key === "f") {
+        stopEvent(e);
+        callbacks?.openFilterRawSql?.();
+        return true;
+      }
+      if (key === "d") {
+        stopEvent(e);
+        openSidebarZone("projects", stateRef);
+        return true;
+      }
+      if (key === "s") {
+        stopEvent(e);
+        openSidebarZone("settings", stateRef);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 6b. Global landmarks (always active in Normal mode across all zones)
   if (key === "1") {
     stopEvent(e);
     if (!e.repeat) {
@@ -974,20 +1245,6 @@ export function handleTuiKeyDown(
     }
     return true;
   }
-  if (key === "/") {
-    stopEvent(e);
-    if (!e.repeat) {
-      openFilterZone(callbacks);
-    }
-    return true;
-  }
-  if (key === "d" && !e.shiftKey) {
-    stopEvent(e);
-    if (!e.repeat) {
-      callbacks?.toggleDetailForActiveRow?.();
-    }
-    return true;
-  }
   if (key === "f" && !e.shiftKey) {
     stopEvent(e);
     if (!e.repeat) {
@@ -1002,17 +1259,49 @@ export function handleTuiKeyDown(
     }
     return true;
   }
-  if (key === "t" && !e.shiftKey) {
-    if (getFocusZone() !== "settings") {
-      return false;
+
+  // 6c. Zone-local registered actions (checked before zone defaults & g-chord)
+  if (!e.shiftKey) {
+    const zoneHandler = getZoneActionHandler(zone, keyLower);
+    if (zoneHandler) {
+      const allowRepeat =
+        keyLower === "arrowleft" ||
+        keyLower === "arrowright" ||
+        keyLower === "," ||
+        keyLower === ".";
+      if (e.repeat && !allowRepeat) {
+        stopEvent(e);
+        return true;
+      }
+      const handled = zoneHandler(e);
+      if (handled !== false) {
+        stopEvent(e);
+        return true;
+      }
     }
+  }
+
+  // 6d. Start 2-key 'g' chord (only when current zone did not register a direct 'g' action)
+  if (key === "g" && !e.shiftKey) {
     stopEvent(e);
     if (!e.repeat) {
-      if (callbacks?.toggleTheme) {
-        callbacks.toggleTheme();
-      } else {
-        toggleActiveTheme();
-      }
+      setPendingChord("g");
+    }
+    return true;
+  }
+
+  // 6e. Global pagination, filter, detail, copy & settings theme shortcuts
+  if (key === "{" || (e.shiftKey && key === "[")) {
+    stopEvent(e);
+    if (!e.repeat) {
+      callbacks?.firstPage?.();
+    }
+    return true;
+  }
+  if (key === "}" || (e.shiftKey && key === "]")) {
+    stopEvent(e);
+    if (!e.repeat) {
+      callbacks?.lastPage?.();
     }
     return true;
   }
@@ -1024,6 +1313,34 @@ export function handleTuiKeyDown(
   if (key === "]") {
     stopEvent(e);
     callbacks?.nextPage?.();
+    return true;
+  }
+  if (key === "/") {
+    stopEvent(e);
+    if (!e.repeat) {
+      openFilterZone(callbacks);
+    }
+    return true;
+  }
+  if (key === "d" && !e.shiftKey) {
+    stopEvent(e);
+    if (!e.repeat) {
+      callbacks?.toggleDetailForActiveRow?.();
+    }
+    return true;
+  }
+  if (key === "t" && !e.shiftKey) {
+    if (zone !== "settings") {
+      return false;
+    }
+    stopEvent(e);
+    if (!e.repeat) {
+      if (callbacks?.toggleTheme) {
+        callbacks.toggleTheme();
+      } else {
+        toggleActiveTheme();
+      }
+    }
     return true;
   }
   if (key === "y" && !e.shiftKey) {
@@ -1041,9 +1358,21 @@ export function handleTuiKeyDown(
     return true;
   }
 
-  const zone = getFocusZone();
-
   if (zone === "grid") {
+    if (key === "G" || (e.shiftKey && keyLower === "g")) {
+      stopEvent(e);
+      if (!e.repeat) {
+        getGridNavController()?.moveToLastRow?.();
+      }
+      return true;
+    }
+    if (key === "p" && !e.shiftKey) {
+      stopEvent(e);
+      if (!e.repeat) {
+        callbacks?.parseActiveColumn?.(getGridNavController()?.getActiveColumnId?.());
+      }
+      return true;
+    }
     if (key === "j" || key === "ArrowDown") {
       stopEvent(e);
       getGridNavController()?.moveCell(1, 0);
@@ -1092,12 +1421,12 @@ export function handleTuiKeyDown(
     stepZoneFocus(zone, -1);
     return true;
   }
-  if (key === "h" && !e.shiftKey) {
+  if ((key === "h" || key === "ArrowLeft") && !e.shiftKey) {
     stopEvent(e);
     stepHorizontalInZone(zone, -1);
     return true;
   }
-  if (key === "l" && !e.shiftKey) {
+  if ((key === "l" || key === "ArrowRight") && !e.shiftKey) {
     stopEvent(e);
     stepHorizontalInZone(zone, 1);
     return true;

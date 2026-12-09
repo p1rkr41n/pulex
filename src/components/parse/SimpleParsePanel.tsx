@@ -13,6 +13,7 @@ import {
   inferType,
   traverseJsonLeaves,
 } from "./types";
+import { KeyBadge } from "../KeyBadge";
 
 export interface FormatConfigStripProps {
   columns: string[];
@@ -36,6 +37,7 @@ export interface FormatConfigStripProps {
   onQuoteOpenChange: (q: string) => void;
   quoteClose: string;
   onQuoteCloseChange: (q: string) => void;
+  rulesToggleRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
@@ -60,8 +62,17 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
   onQuoteOpenChange,
   quoteClose,
   onQuoteCloseChange,
+  rulesToggleRef,
 }) => {
   const [isRulesOpen, setIsRulesOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!rulesToggleRef) return;
+    rulesToggleRef.current = () => setIsRulesOpen((prev) => !prev);
+    return () => {
+      rulesToggleRef.current = null;
+    };
+  }, [rulesToggleRef]);
 
   return (
     <div
@@ -207,7 +218,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
         <button
           type="button"
           onClick={() => setIsRulesOpen(!isRulesOpen)}
-          title="Advanced Extraction Rules (Header prefix, quote pair)"
+          title="Advanced Extraction Rules (u): Header prefix, quote pair"
           style={{
             display: "inline-flex",
             alignItems: "center",
@@ -228,6 +239,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
           </svg>
           <span>Rules</span>
+          <KeyBadge keys="u" group="transform" scope="local" zone="parse" />
           <span style={{ width: "5px", height: "5px", borderRadius: "50%", backgroundColor: hasHeader ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-outline, #94a3b8)" }} />
         </button>
 
@@ -379,11 +391,13 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
             Row <strong style={{ color: "var(--pulex-group-transform, #d97706)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
           </span>
           <div style={{ display: "inline-flex", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", borderRadius: "4px", overflow: "hidden" }}>
-            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onPrevSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", borderRight: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)" }} title="Previous sample row">
-              ◀
+            <button type="button" className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn" onClick={onPrevSample} disabled={sampleList.length <= 1} style={{ padding: "1px 5px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", borderRight: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Previous sample row (,)">
+              <span>◀</span>
+              <KeyBadge keys="," group="transform" scope="local" zone="parse" />
             </button>
-            <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={onNextSample} disabled={sampleList.length <= 1} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer" }} title="Next sample row">
-              ▶
+            <button type="button" className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn" onClick={onNextSample} disabled={sampleList.length <= 1} style={{ padding: "1px 5px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Next sample row (.)">
+              <span>▶</span>
+              <KeyBadge keys="." group="transform" scope="local" zone="parse" />
             </button>
           </div>
           <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={handleCopySample} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: copiedSample ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #64748b)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Copy sample event to clipboard">
@@ -399,13 +413,14 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
             style={{
               padding: "1px 6px", height: "20px", fontSize: "10px", fontWeight: 600,
               color: sampleList.length > 50 ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)",
-              cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px", borderRadius: "4px",
+              cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", borderRadius: "4px",
               border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
               backgroundColor: sampleList.length > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))" : "transparent",
             }}
-            title="Scan up to 1,000 rows to discover complete nested schema and rare fields"
+            title="Scan up to 1,000 rows to discover complete nested schema and rare fields (s)"
           >
             <span>{sampleList.length > 50 ? `Scanned ${sampleList.length} rows` : "Deep Scan (1,000 rows)"}</span>
+            <KeyBadge keys="s" group="transform" scope="local" zone="parse" />
           </button>
         </div>
       </div>
@@ -455,6 +470,7 @@ export interface SimpleParsePanelProps {
   unmatchedOpen: boolean;
   onCloseUnmatched: () => void;
   resetSignal?: number;
+  searchFocusRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
@@ -479,6 +495,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   unmatchedOpen,
   onCloseUnmatched,
   resetSignal = 0,
+  searchFocusRef,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortKey, setSortKey] = useState<SortKeyType>("fill");
@@ -489,6 +506,23 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
   const [copiedUnmatched, setCopiedUnmatched] = useState<boolean>(false);
   const lastResetSignalRef = useRef<number>(resetSignal);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!searchFocusRef) return;
+    searchFocusRef.current = () => {
+      const el = searchInputRef.current;
+      if (el) {
+        el.focus();
+        el.select?.();
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      searchFocusRef.current = null;
+    };
+  }, [searchFocusRef]);
 
   // Universal Multi-Row Candidate Discovery Engine with strX Fallback
   useEffect(() => {
@@ -1097,13 +1131,14 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               <path d="M15.7 14.3l-4.2-4.2c.8-1.1 1.3-2.5 1.3-4.1C12.8 2.7 10.1 0 6.8 0S.8 2.7.8 6s2.7 6 6 6c1.6 0 3-.5 4.1-1.3l4.2 4.2c.2.2.5.3.7.3s.5-.1.7-.3c.4-.4.4-1 0-1.4zM2.8 6c0-2.2 1.8-4 4-4s4 1.8 4 4-1.8 4-4 4-4-1.8-4-4z" />
             </svg>
             <input
+              ref={searchInputRef}
               type="text"
               id="native-field-search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search discovered fields..."
               style={{
-                padding: "4px 8px 4px 26px",
+                padding: "4px 26px 4px 26px",
                 fontSize: "11px",
                 fontWeight: 500,
                 backgroundColor: "var(--md-sys-color-surface-container, #ffffff)",
@@ -1114,6 +1149,11 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                 outline: "none",
               }}
             />
+            {!searchQuery && (
+              <span className="pulex-parse-search-key-hint">
+                <KeyBadge keys="/" group="transform" scope="local" zone="parse" />
+              </span>
+            )}
           </div>
         </div>
 

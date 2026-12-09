@@ -1,7 +1,7 @@
 import * as React from "react";
 import * as actions from "../actions";
 import { Sidebar } from "./Sidebar";
-import { ColumnSelector } from "./ColumnSelector";
+import { ColumnSelector, ColumnSelectorControl } from "./ColumnSelector";
 import { SingleColumnSelect } from "./SingleColumnSelect";
 import { PivotOrderPanel } from "./PivotOrderPanel";
 import { DisplayOrderPanel } from "./DisplayOrderPanel";
@@ -13,7 +13,19 @@ import * as reltab from "reltab";
 import { ViewParams } from "../ViewParams";
 import { StateRef, update } from "oneref";
 import { AppState } from "../AppState";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { registerZoneActions } from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
+
+const PIVOT_PROP_TAB_IDS = [
+  "shownColumnsTab",
+  "pivotColumnsTab",
+  "sortColumnsTab",
+  "aggColumnsTab",
+  "formatColumnsTab",
+] as const;
+
+type PivotPropTabId = (typeof PIVOT_PROP_TAB_IDS)[number];
 
 export interface PivotSidebarProps {
   expanded: boolean;
@@ -35,6 +47,49 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   stateRef,
 }) => {
   const [tabResetCounter, setTabResetCounter] = useState<number>(0);
+  const [selectedTabId, setSelectedTabId] = useState<PivotPropTabId>("shownColumnsTab");
+  const columnSelectorControlRef = useRef<ColumnSelectorControl | null>(null);
+  const stateRefLatest = useRef<StateRef<AppState>>(stateRef);
+  stateRefLatest.current = stateRef;
+
+  useEffect(() => {
+    if (!expanded) return;
+    const cyclePropTab = (delta: 1 | -1) => {
+      setSelectedTabId((prev) => {
+        const idx = PIVOT_PROP_TAB_IDS.indexOf(prev);
+        const curIdx = idx >= 0 ? idx : 0;
+        const nextIdx =
+          (curIdx + delta + PIVOT_PROP_TAB_IDS.length) % PIVOT_PROP_TAB_IDS.length;
+        return PIVOT_PROP_TAB_IDS[nextIdx];
+      });
+      setTabResetCounter((prev) => prev + 1);
+      return true;
+    };
+
+    return registerZoneActions("pivot", {
+      h: () => {
+        actions.toggleShowColumnHistograms(stateRefLatest.current);
+        return true;
+      },
+      g: () => {
+        actions.toggleShowRoot(stateRefLatest.current);
+        return true;
+      },
+      s: () => columnSelectorControlRef.current?.focusSearch() ?? false,
+      a: () => {
+        if (!columnSelectorControlRef.current) return false;
+        columnSelectorControlRef.current.selectAllShown();
+        return true;
+      },
+      u: () => {
+        if (!columnSelectorControlRef.current) return false;
+        columnSelectorControlRef.current.selectNoneShown();
+        return true;
+      },
+      arrowleft: () => cyclePropTab(-1),
+      arrowright: () => cyclePropTab(1),
+    });
+  }, [expanded]);
 
   if (!expanded) {
     return (
@@ -88,14 +143,22 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
 
   const columnHistoCheckElem = (
     <Checkbox
-      className="bp4-condensed"
+      className="bp4-condensed pulex-pivot-checkbox"
       checked={viewParams.showColumnHistograms}
       onChange={() => actions.toggleShowColumnHistograms(stateRef)}
-      label="Show Numeric Column Histograms"
-    />
+    >
+      <span className="pulex-label-with-badge">
+        <span>Show Numeric Column Histograms</span>
+        <KeyBadge keys="h" group="transform" scope="local" zone="pivot" />
+      </span>
+    </Checkbox>
   );
 
-  const handleTabChange = () => {
+  const handleTabChange = (newTabId: string | number) => {
+    const idStr = String(newTabId) as PivotPropTabId;
+    if ((PIVOT_PROP_TAB_IDS as readonly string[]).includes(idStr)) {
+      setSelectedTabId(idStr);
+    }
     setTabResetCounter((prev) => prev + 1);
   };
 
@@ -106,11 +169,15 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
         <div className="root-check-group">
           {columnHistoCheckElem}
           <Checkbox
-            className="bp4-condensed"
+            className="bp4-condensed pulex-pivot-checkbox"
             checked={viewParams.showRoot}
             onChange={() => actions.toggleShowRoot(stateRef)}
-            label="Show Global Aggregations as Top Row"
-          />
+          >
+            <span className="pulex-label-with-badge">
+              <span>Show Global Aggregations as Top Row</span>
+              <KeyBadge keys="g" group="transform" scope="local" zone="pivot" />
+            </span>
+          </Checkbox>
         </div>
       </div>
       <div className="ui-block">
@@ -121,6 +188,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
           onColumnClick={onColumnClick}
           stateRef={stateRef}
           resetSignal={tabResetCounter}
+          controlRef={columnSelectorControlRef}
         />
         <SingleColumnSelect
           schema={schema}
@@ -131,8 +199,16 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
         />
       </div>
       <div className="ui-block addl-col-props">
-        <h5 className="bp4-heading">Additional Properties</h5>
-        <Tabs animate={false} id="ColumnPropTabs" onChange={handleTabChange}>
+        <h5 className="bp4-heading pulex-heading-with-badge">
+          <span>Additional Properties</span>
+          <KeyBadge keys="←/→" group="transform" scope="local" zone="pivot" />
+        </h5>
+        <Tabs
+          animate={false}
+          id="ColumnPropTabs"
+          selectedTabId={selectedTabId}
+          onChange={handleTabChange}
+        >
           <Tab id="shownColumnsTab" title="Order" panel={displayPanel} />
           <Tab id="pivotColumnsTab" title="Pivot" panel={pivotPanel} />
           <Tab id="sortColumnsTab" title="Sort" panel={sortPanel} />

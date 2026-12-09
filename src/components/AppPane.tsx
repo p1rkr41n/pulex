@@ -789,6 +789,34 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             actions.setPage(curPage + 1, stateRef);
           }
         },
+        firstPage: () => {
+          const curVs = mutableGet(stateRef).viewState;
+          if (!curVs?.queryView) return;
+          const curPage = curVs.currentPage || 1;
+          if (curPage > 1) {
+            actions.setPage(1, stateRef);
+          }
+        },
+        lastPage: () => {
+          const curVs = mutableGet(stateRef).viewState;
+          if (!curVs?.queryView) return;
+          const curPage = curVs.currentPage || 1;
+          const pageSize = curVs.pageSize || 1000;
+          const totalPages = Math.max(
+            1,
+            Math.ceil((curVs.queryView.rowCount || 0) / pageSize)
+          );
+          if (curPage < totalPages) {
+            actions.setPage(totalPages, stateRef);
+          }
+        },
+        parseActiveColumn: (colId?: string | null) => {
+          actions.setRegexDialogOpen(true, stateRef, colId || undefined);
+          setFocusZone("parse");
+        },
+        openFilterRawSql: () => {
+          footerControlRef.current?.openRawSql?.();
+        },
         applyActiveFilter: () => footerControlRef.current?.applyFilter?.(),
         applyActiveParse: () => {
           triggerParseApply();

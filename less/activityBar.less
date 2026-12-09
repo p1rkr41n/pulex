@@ -26,8 +26,35 @@
 }
 
 .activityBar .bp4-button {
+  position: relative;
+  overflow: visible;
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 6px;
   transition: background-color 0.15s ease, color 0.15s ease;
+
+  > .bp4-button-text {
+    position: static;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 0;
+    height: 0;
+    line-height: 0;
+    overflow: visible;
+  }
+
+  .pulex-key-badge--corner {
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    pointer-events: none;
+  }
 
   &.pulex-activity-data {
     &:hover,
@@ -173,6 +200,13 @@
   user-select: none;
 }
 
+.pulex-settings-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
 .pulex-settings-header-tab {
   font-size: 11px;
   font-weight: 600;
@@ -197,9 +231,52 @@
 
 .pulex-tui-guide-header {
   display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.pulex-tui-guide-header-text {
+  display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 4px;
+  min-width: 0;
+}
+
+.pulex-badge-mode-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  background-color: var(--md-sys-color-surface, #ffffff);
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+
+  &:hover {
+    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12));
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+    border-color: var(--pulex-group-system-border, rgba(71, 85, 105, 0.32));
+  }
+
+  &:focus,
+  &:focus-visible {
+    outline: none !important;
+    outline-offset: 0 !important;
+    box-shadow: none !important;
+  }
 }
 
 .pulex-tui-guide-title {
@@ -448,6 +525,12 @@
   border-top: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
 }
 
+.pulex-settings-action-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .pulex-settings-action-btn {
   display: inline-flex;
   align-items: center;
@@ -503,7 +586,14 @@
     color: var(--md-sys-color-on-surface-variant, #9da1b0);
   }
 
-  .pulex-settings-header-tab {
+  .pulex-settings-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.pulex-settings-header-tab {
     background-color: var(--pulex-group-system-soft, rgba(148, 163, 184, 0.16));
     color: var(--pulex-group-system, #94a3b8);
     border-color: var(--pulex-group-system-border, rgba(148, 163, 184, 0.34));
@@ -515,6 +605,25 @@
 
   .pulex-tui-guide-subtitle {
     color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-badge-mode-btn {
+    background-color: var(--md-sys-color-surface-container, #25262c);
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    border-color: var(--md-sys-color-outline-variant, #3c3e47);
+
+    &:hover {
+      background-color: var(--pulex-group-system-soft, rgba(148, 163, 184, 0.16));
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+      border-color: var(--pulex-group-system-border, rgba(148, 163, 184, 0.34));
+    }
+
+    &:focus,
+    &:focus-visible {
+      outline: none !important;
+      outline-offset: 0 !important;
+      box-shadow: none !important;
+    }
   }
 
   .pulex-tui-guide-section {

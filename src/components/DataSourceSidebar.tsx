@@ -47,6 +47,8 @@ import {
   formatFileBytes,
   getFileFormatIcon,
 } from "./ProjectFilesTable";
+import { registerZoneActions } from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
 
 export { getRelativeParentDir, formatFileBytes, getFileFormatIcon };
 
@@ -481,6 +483,8 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
   } | null>(null);
 
   const clickSeqRef = useRef<number>(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const refreshWorkspaceRef = useRef<() => Promise<void>>(async () => {});
   const [, forceUpdate] = useReducer((x) => x + 1, 0);
 
   const appState = mutableGet(stateRef);
@@ -555,6 +559,7 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
       console.error("error loading workspace data: ", err);
     }
   };
+  refreshWorkspaceRef.current = refreshWorkspaceData;
 
   const throttledRefresh = useRef(
     throttle(async function refreshDataSources(): Promise<void> {
@@ -575,6 +580,31 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
       unsubMLM();
     };
   }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const focusSearchInput = () => {
+      const el = searchInputRef.current;
+      if (el) {
+        el.focus();
+        el.select?.();
+        return true;
+      }
+      return false;
+    };
+    return registerZoneActions("projects", {
+      n: () => {
+        setNewProjectOpen(true);
+        return true;
+      },
+      r: () => {
+        void refreshWorkspaceRef.current();
+        return true;
+      },
+      s: focusSearchInput,
+      "/": focusSearchInput,
+    });
+  }, [expanded]);
 
   // Context menu dismissal listeners
   useEffect(() => {
@@ -803,23 +833,28 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
     <Sidebar expanded={expanded} zone="projects">
       <div className="project-workspace-header">
         <div className="project-header-top-row">
-          <span className="project-header-title">Projects</span>
+          <span className="project-header-title">
+            <span>Projects</span>
+            <KeyBadge keys="1" group="data" scope="landmark" />
+          </span>
           <div className="project-header-actions">
-            <Tooltip content="New Project (Create new analysis project)" position={Position.BOTTOM} hoverOpenDelay={300}>
+            <Tooltip content="New Project (n)" position={Position.BOTTOM} hoverOpenDelay={300}>
               <Button
-                className="project-toolbar-btn"
+                className="project-toolbar-btn pulex-toolbar-badge-btn"
                 icon="plus"
                 minimal={true}
                 small={true}
+                rightIcon={<KeyBadge keys="n" group="data" scope="local" zone="projects" />}
                 onClick={() => setNewProjectOpen(true)}
               />
             </Tooltip>
-            <Tooltip content="Refresh Workspace (Sync Ledger state)" position={Position.BOTTOM} hoverOpenDelay={300}>
+            <Tooltip content="Refresh Workspace (r)" position={Position.BOTTOM} hoverOpenDelay={300}>
               <Button
-                className="project-toolbar-btn"
+                className="project-toolbar-btn pulex-toolbar-badge-btn"
                 icon="refresh"
                 minimal={true}
                 small={true}
+                rightIcon={<KeyBadge keys="r" group="data" scope="local" zone="projects" />}
                 onClick={() => refreshWorkspaceData()}
               />
             </Tooltip>
@@ -846,6 +881,7 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
         </div>
 
         <InputGroup
+          inputRef={searchInputRef}
           className="project-search-input"
           leftIcon="search"
           small={true}
@@ -861,7 +897,11 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
                 title="Clear search"
                 onClick={() => setSearchQuery("")}
               />
-            ) : undefined
+            ) : (
+              <span className="pulex-input-key-hint">
+                <KeyBadge keys="s" group="data" scope="local" zone="projects" />
+              </span>
+            )
           }
         />
       </div>

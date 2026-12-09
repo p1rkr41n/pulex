@@ -9,7 +9,12 @@ import { Button, IconName } from "@blueprintjs/core";
 import { Activity } from "./defs";
 import * as actions from "../actions";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
-import { FocusZone, setFocusZone } from "../keyboardNav";
+import {
+  FocusZone,
+  FunctionalColorGroup,
+  setFocusZone,
+} from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
 
 export interface ActivityBarProps {
   activity: Activity;
@@ -44,7 +49,9 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
     target: Activity,
     iconName: IconName,
     className?: string,
-    title?: string
+    title?: string,
+    badgeKeys?: string,
+    badgeGroup?: FunctionalColorGroup
   ): JSX.Element => (
     <Button
       icon={iconName}
@@ -53,11 +60,22 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
       className={className}
       title={title}
       onClick={handleActivityClick(target)}
-    />
+    >
+      {badgeKeys ? (
+        <KeyBadge keys={badgeKeys} group={badgeGroup} scope="landmark" corner />
+      ) : null}
+    </Button>
   );
 
   const dataSourceButton = showDataSources
-    ? activityButton("DataSource", "database", "pulex-activity-data", "Projects (1)")
+    ? activityButton(
+        "DataSource",
+        "database",
+        "pulex-activity-data",
+        "Projects (1)",
+        "1",
+        "data"
+      )
     : null;
 
   const isParseOpen = activity === "Parse" || Boolean(appState?.regexDialogOpen);
@@ -70,7 +88,9 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
         "Pivot",
         "pivot-table",
         "pulex-activity-transform",
-        "Pivot & Columns (2)"
+        "Pivot & Columns (2)",
+        "2",
+        "transform"
       )}
       <Button
         icon={<ParseSplitIcon size={16} />}
@@ -84,7 +104,9 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
           actions.setActivity(nextActivity, stateRef);
           setFocusZone(nextActivity === "Parse" ? "parse" : "grid");
         }}
-      />
+      >
+        <KeyBadge keys="3" group="transform" scope="landmark" corner />
+      </Button>
       <div
         style={{
           marginTop: "auto",
@@ -103,7 +125,9 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
           className="settings-activity-btn pulex-activity-system"
           active={activity === "Settings"}
           onClick={handleActivityClick("Settings")}
-        />
+        >
+          <KeyBadge keys="4" group="system" scope="landmark" corner />
+        </Button>
       </div>
     </div>
   );

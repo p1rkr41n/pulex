@@ -8,13 +8,17 @@ import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { getDefaultDialect } from "reltab";
 import { Button, Spinner, Tag, Intent } from "@blueprintjs/core";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
+import { KeyBadge } from "./KeyBadge";
 import {
   FocusZone,
+  ZONE_CONTEXT_HINTS,
   ZONE_LABELS,
   getFocusZone,
+  getPendingChord,
   getZoneColorGroup,
   setFocusZone,
   subscribeFocusZone,
+  subscribePendingChord,
   toggleHintOverlay,
   toggleKeymapOverlay,
 } from "../keyboardNav";
@@ -26,6 +30,7 @@ export interface FooterControl {
   setExpanded: (expanded: boolean) => void;
   applyFilter?: () => void;
   focusFilter?: () => void;
+  openRawSql?: () => void;
 }
 
 export interface FooterProps {
@@ -51,9 +56,19 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const [footerHeight, setFooterHeight] = useState<number>(200);
   const [isResizing, setIsResizing] = useState(false);
   const [liveUpdate, setLiveUpdate] = useState(false);
+  const [rawSqlSignal, setRawSqlSignal] = useState<number>(0);
   const [focusZone, setLocalFocusZone] = useState<FocusZone>(() => getFocusZone());
+  const [pendingChord, setPendingChord] = useState<string | null>(() =>
+    getPendingChord()
+  );
 
   useEffect(() => subscribeFocusZone(setLocalFocusZone), []);
+  useEffect(() => subscribePendingChord(setPendingChord), []);
+  useEffect(() => {
+    if (!expanded) {
+      setRawSqlSignal(0);
+    }
+  }, [expanded]);
 
   const viewState = appState.viewState;
   const currentAppFE = viewState?.viewParams?.filterExp || new reltab.FilterExp();
@@ -229,6 +244,25 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             }, 0);
           }
         },
+        openRawSql: () => {
+          if (!expandedRef.current) {
+            setAppliedFE(currentAppFERef.current);
+            setActiveFE(currentAppFERef.current);
+            setDirty(false);
+            setExpanded(true);
+          }
+          setRawSqlSignal((prev) => prev + 1);
+          setFocusZone("filter");
+          if (typeof setTimeout === "function") {
+            setTimeout(() => {
+              const root = footerRootRef.current;
+              const textarea = root?.querySelector?.(
+                ".filter-raw-sql-textarea"
+              ) as HTMLElement | null;
+              textarea?.focus?.();
+            }, 0);
+          }
+        },
       });
     }
   }, [expanded, currentAppFE, handleAddRuleFromDetail, registerFooterControl]);
@@ -292,7 +326,9 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       schema={viewState.baseSchema}
       filterExp={activeFE}
       liveUpdate={liveUpdate}
+      requestRawSqlSignal={rawSqlSignal}
       onToggleLiveUpdate={handleToggleLiveUpdate}
+      onToggleMaximize={handleToggleMaximize}
       onQueryChange={handleQueryChange}
       onCancel={handleFilterCancel}
       onApply={handleFilterApply}
@@ -351,10 +387,12 @@ export const Footer: React.FunctionComponent<FooterProps> = (
         <Button
           className="bp4-minimal pager-btn"
           icon="chevron-left"
-          title="Previous Page"
+          title="Previous Page ([)"
           disabled={currentPage <= 1}
           onClick={() => actions.setPage(Math.max(1, currentPage - 1), stateRef)}
-        />
+        >
+          <KeyBadge keys="[" group="data" scope="landmark" />
+        </Button>
         <span className="pager-label">Page</span>
         <input
           type="number"
@@ -374,10 +412,12 @@ export const Footer: React.FunctionComponent<FooterProps> = (
         <Button
           className="bp4-minimal pager-btn"
           icon="chevron-right"
-          title="Next Page"
+          title="Next Page (])"
           disabled={currentPage >= totalPages}
           onClick={() => actions.setPage(Math.min(totalPages, currentPage + 1), stateRef)}
-        />
+        >
+          <KeyBadge keys="]" group="data" scope="landmark" />
+        </Button>
         <Button
           className="bp4-minimal pager-btn"
           icon="double-chevron-right"
@@ -517,28 +557,35 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           <Button
             className="bp4-minimal filter-toggle-btn"
             icon={expanded ? "chevron-down" : "chevron-up"}
-            text="Filter"
+            title="Toggle Filter panel (/ or Ctrl+F)"
             onClick={(event: any) => handleFilterButtonClicked(event)}
-          />
+          >
+            <span>Filter</span>
+            <KeyBadge keys="/" group="transform" scope="landmark" />
+          </Button>
           <Button
             className="bp4-minimal parse-toggle-btn regex-toggle-btn"
             icon={<ParseSplitIcon size={14} />}
-            text="Parse"
             active={isParseOpen}
-            title="Parse & Extract structured columns from semi-structured text (Key-Value, JSON, CSV, Regex)"
+            title="Parse & Extract structured columns from semi-structured text (3)"
             onClick={() => actions.setParseDialogOpen(!isParseOpen, stateRef)}
-          />
+          >
+            <span>Parse</span>
+            <KeyBadge keys="3" group="transform" scope="landmark" />
+          </Button>
           {expanded && (
             <Button
               className="bp4-minimal filter-size-toggle-btn"
               icon={footerHeight >= 450 ? "minimize" : "maximize"}
               title={
                 footerHeight >= 450
-                  ? "Restore compact size"
-                  : "Maximize filter panel"
+                  ? "Restore compact size (m)"
+                  : "Maximize filter panel (m)"
               }
               onClick={handleToggleMaximize}
-            />
+            >
+              <KeyBadge keys="m" group="transform" zone="filter" />
+            </Button>
           )}
           <span className="filter-summary" title={filterStr || undefined}>
             {filterStr ? filterStr : " (no active filter)"}
@@ -554,6 +601,21 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             onMouseDown={(e) => e.stopPropagation()}
           >
             <span className="pulex-footer-zone-badge">[{ZONE_LABELS[focusZone]}]</span>
+            {pendingChord ? (
+              <span
+                className="pulex-footer-chord-badge"
+                title={`Pending chord: ${pendingChord}...`}
+              >
+                {pendingChord}…
+              </span>
+            ) : (
+              <span
+                className="pulex-footer-zone-hint"
+                title={ZONE_CONTEXT_HINTS[focusZone]}
+              >
+                {ZONE_CONTEXT_HINTS[focusZone]}
+              </span>
+            )}
             <button
               type="button"
               className="pulex-footer-hint-trigger"

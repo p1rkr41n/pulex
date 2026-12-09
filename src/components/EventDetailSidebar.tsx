@@ -18,9 +18,11 @@ import {
   isEditableTarget,
   isHintOverlayOpen,
   isKeymapOverlayOpen,
+  registerZoneActions,
   setFocusZone,
   subscribeFocusZone,
 } from "../keyboardNav";
+import { KeyBadge } from "./KeyBadge";
 
 export interface EventDetailSidebarProps {
   schema: reltab.Schema;
@@ -158,6 +160,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   const isDraggingRef = useRef(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(440);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -369,6 +372,27 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
     setTimeout(() => setCopiedAll(false), 1600);
   }, [fieldEntries, copyText]);
 
+  const handleCopyAllRef = useRef(handleCopyAll);
+  handleCopyAllRef.current = handleCopyAll;
+
+  useEffect(() => {
+    return registerZoneActions("detail", {
+      "/": () => {
+        searchInputRef.current?.focus?.();
+        searchInputRef.current?.select?.();
+        return true;
+      },
+      y: () => {
+        handleCopyAllRef.current();
+        return true;
+      },
+      e: () => {
+        setHideEmptyFields((prev) => !prev);
+        return true;
+      },
+    });
+  }, []);
+
   // Copy individual field value
   const handleCopyFieldVal = useCallback(
     (val: any, cid: string) => {
@@ -474,7 +498,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             type="button"
             className="event-detail-btn-action"
             onClick={handleCopyAll}
-            title="Copy event data as formatted JSON"
+            title="Copy event data as formatted JSON (y)"
           >
             <span
               className={
@@ -486,6 +510,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             <span className="event-btn-text">
               {copiedAll ? "Copied!" : "Copy JSON"}
             </span>
+            <KeyBadge keys="y" group="data" zone="detail" />
           </button>
           <button
             type="button"
@@ -493,8 +518,10 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             onClick={onClose}
             title="Close event details (Esc)"
             data-testid="btn-close-event-detail"
+            style={{ width: "auto", minWidth: 26, padding: "0 5px", gap: 4 }}
           >
             <span className="bp4-icon bp4-icon-cross" />
+            <KeyBadge keys="Esc" group="data" zone="detail" />
           </button>
         </div>
       </div>
@@ -532,20 +559,31 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       <div className="event-detail-search-bar">
         <InputGroup
           className="event-detail-search-input"
+          inputRef={searchInputRef}
           leftIcon="search"
           placeholder="Filter fields or values..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           rightElement={
-            searchTerm ? (
-              <Button
-                icon="cross"
-                minimal
-                small
-                onClick={() => setSearchTerm("")}
-                title="Clear search"
-              />
-            ) : undefined
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 2,
+                paddingRight: 4,
+              }}
+            >
+              {searchTerm && (
+                <Button
+                  icon="cross"
+                  minimal
+                  small
+                  onClick={() => setSearchTerm("")}
+                  title="Clear search"
+                />
+              )}
+              <KeyBadge keys="/" group="data" zone="detail" />
+            </span>
           }
           small
         />
@@ -557,12 +595,13 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             onClick={() => setHideEmptyFields((prev) => !prev)}
             title={
               hideEmptyFields
-                ? `Show ${emptyFieldCount} empty/null fields`
-                : "Hide empty/null fields"
+                ? `Show ${emptyFieldCount} empty/null fields (e)`
+                : "Hide empty/null fields (e)"
             }
             style={{ fontSize: 10, whiteSpace: "nowrap", flexShrink: 0 }}
           >
-            {hideEmptyFields ? `Show empty (${emptyFieldCount})` : "Hide empty"}
+            {hideEmptyFields ? `Show empty (${emptyFieldCount})` : "Hide empty"}{" "}
+            <KeyBadge keys="e" group="data" zone="detail" />
           </Button>
         )}
         <span className="event-detail-count-badge">

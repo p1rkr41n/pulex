@@ -9,6 +9,13 @@ import { ViewParams } from "../ViewParams";
 import * as reltab from "reltab";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
+import { KeyBadge } from "./KeyBadge";
+
+export interface ColumnSelectorControl {
+  focusSearch: () => boolean;
+  selectAllShown: () => void;
+  selectNoneShown: () => void;
+}
 
 const VIRTUALIZE_THRESHOLD = 120;
 const ROW_HEIGHT_PX = 28;
@@ -21,6 +28,7 @@ export interface ColumnSelectorProps {
   onColumnClick?: (cid: string) => void;
   stateRef: StateRef<AppState>;
   resetSignal?: any;
+  controlRef?: React.MutableRefObject<ColumnSelectorControl | null>;
 }
 
 const shortenTypeName = (tn: string): string => {
@@ -33,6 +41,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   onColumnClick,
   stateRef,
   resetSignal,
+  controlRef,
 }) => {
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState<string>("");
@@ -60,6 +69,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [scrollTop, setScrollTop] = useState<number>(0);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeDisplayCols = isRealtime
     ? viewParams.displayColumns
@@ -270,6 +280,62 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   };
 
   // Toggle Show All
+  const handleSelectAllShown = useCallback(() => {
+    if (schema.columns.length > MAX_VISIBLE_DISPLAY_COLS) {
+      getAppToaster()?.show({
+        message: `Display limited to ${MAX_VISIBLE_DISPLAY_COLS} of ${schema.columns.length} columns for table performance.`,
+        intent: Intent.WARNING,
+        timeout: 4000,
+      });
+    }
+    const nextCols = schema.columns.slice(0, MAX_VISIBLE_DISPLAY_COLS);
+    if (isRealtime) {
+      actions.applyColumnsChanges(
+        nextCols,
+        viewParams.vpivots,
+        viewParams.sortKey,
+        stateRef
+      );
+      return;
+    }
+    setStagedDisplayColumns(nextCols);
+    setIsDirty(true);
+  }, [isRealtime, schema.columns, viewParams.vpivots, viewParams.sortKey, stateRef]);
+
+  const handleSelectNoneShown = useCallback(() => {
+    if (isRealtime) {
+      actions.applyColumnsChanges(
+        [],
+        viewParams.vpivots,
+        viewParams.sortKey,
+        stateRef
+      );
+      return;
+    }
+    setStagedDisplayColumns([]);
+    setIsDirty(true);
+  }, [isRealtime, viewParams.vpivots, viewParams.sortKey, stateRef]);
+
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      focusSearch: () => {
+        const el = searchInputRef.current;
+        if (el) {
+          el.focus();
+          el.select?.();
+          return true;
+        }
+        return false;
+      },
+      selectAllShown: handleSelectAllShown,
+      selectNoneShown: handleSelectNoneShown,
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef, handleSelectAllShown, handleSelectNoneShown]);
+
   const handleToggleAllShown = () => {
     if (isRealtime) {
       actions.toggleAllShown(stateRef);
@@ -279,18 +345,10 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
     const allShown =
       schema.columns.length > 0 && stagedDisplayColumns.length >= effectiveCap;
     if (allShown) {
-      setStagedDisplayColumns([]);
+      handleSelectNoneShown();
     } else {
-      if (schema.columns.length > MAX_VISIBLE_DISPLAY_COLS) {
-        getAppToaster()?.show({
-          message: `Display limited to ${MAX_VISIBLE_DISPLAY_COLS} of ${schema.columns.length} columns for table performance.`,
-          intent: Intent.WARNING,
-          timeout: 4000,
-        });
-      }
-      setStagedDisplayColumns(schema.columns.slice(0, MAX_VISIBLE_DISPLAY_COLS));
+      handleSelectAllShown();
     }
-    setIsDirty(true);
   };
 
   // Toggle Pivot
@@ -623,15 +681,16 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
         <div className="col-search-wrapper">
           <span className="bp4-icon bp4-icon-search col-search-icon" />
           <input
+            ref={searchInputRef}
             type="text"
             className="col-search-input"
             placeholder="Jump to column (Enter ↵)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
-            title="Search column name and jump to select (does not filter list)"
+            title="Search column name and jump to select (s)"
           />
-          {searchQuery.trim() && (
+          {searchQuery.trim() ? (
             <div className="col-search-actions">
               <span
                 className={`col-search-count ${
@@ -656,6 +715,10 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
                 ×
               </button>
             </div>
+          ) : (
+            <span className="col-search-key-hint">
+              <KeyBadge keys="s" group="transform" scope="local" zone="pivot" />
+            </span>
           )}
         </div>
 
@@ -693,6 +756,32 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             title="Apply staged changes to table (Play)"
           >
             <span className="bp4-icon bp4-icon-play" />
+          </button>
+        </div>
+      </div>
+
+      <div className="column-selector-bulk-bar">
+        <span className="column-selector-bulk-count">
+          {shownSet.size}/{columnIds.length} shown
+        </span>
+        <div className="column-selector-bulk-actions">
+          <button
+            type="button"
+            className="column-selector-bulk-btn"
+            onClick={handleSelectAllShown}
+            title="Select all columns (a)"
+          >
+            <span>Select All</span>
+            <KeyBadge keys="a" group="transform" scope="local" zone="pivot" />
+          </button>
+          <button
+            type="button"
+            className="column-selector-bulk-btn"
+            onClick={handleSelectNoneShown}
+            title="Select none (u)"
+          >
+            <span>Select None</span>
+            <KeyBadge keys="u" group="transform" scope="local" zone="pivot" />
           </button>
         </div>
       </div>

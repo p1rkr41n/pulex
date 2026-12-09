@@ -154,6 +154,117 @@ body.toad-dark,
     opacity: 0.55;
     text-decoration: underline;
   }
+
+  &.is-active-zone-hint {
+    box-shadow: 0 0 0 1.5px var(--md-sys-color-surface, #ffffff),
+      0 3px 10px rgba(15, 23, 42, 0.36);
+    transform: scale(1.06);
+    z-index: 2503;
+  }
+}
+
+.bp4-dark .pulex-hint-badge.is-active-zone-hint,
+.toad-dark .pulex-hint-badge.is-active-zone-hint {
+  box-shadow: 0 0 0 1.5px var(--md-sys-color-surface-container-high, #2d2f36),
+    0 4px 12px rgba(0, 0, 0, 0.62);
+}
+
+/* ==========================================================================
+   Smart TUI Inline & Corner Key Badges
+   ========================================================================== */
+
+.pulex-key-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 13px;
+  letter-spacing: 0.02em;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  white-space: nowrap;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+  outline: none !important;
+  box-shadow: none !important;
+  border: 1px solid var(--pulex-group-system-border, rgba(71, 85, 105, 0.32));
+  background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12));
+  color: var(--pulex-group-system, #475569);
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease;
+
+  &.is-group-data {
+    border-color: var(--pulex-group-data-border, rgba(2, 132, 199, 0.34));
+    background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12));
+    color: var(--pulex-group-data, #0284c7);
+  }
+
+  &.is-group-transform {
+    border-color: var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36));
+    background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12));
+    color: var(--pulex-group-transform, #d97706);
+  }
+
+  &.is-group-system {
+    border-color: var(--pulex-group-system-border, rgba(71, 85, 105, 0.32));
+    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12));
+    color: var(--pulex-group-system, #475569);
+  }
+
+  &.pulex-key-badge--landmark {
+    opacity: 0.92;
+  }
+
+  &.pulex-key-badge--local {
+    opacity: 0.95;
+  }
+
+  &.is-active-zone {
+    opacity: 1;
+  }
+
+  &.is-dimmed {
+    opacity: 0.34;
+  }
+
+  &.pulex-key-badge--corner {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    min-width: 13px;
+    height: 13px;
+    padding: 0 3px;
+    font-size: 8.5px;
+    line-height: 11px;
+    border-radius: 3px;
+    z-index: 2;
+  }
+}
+
+.bp4-dark .pulex-key-badge,
+.toad-dark .pulex-key-badge {
+  &.pulex-key-badge--landmark {
+    opacity: 0.95;
+  }
+
+  &.is-active-zone {
+    opacity: 1;
+  }
+
+  &.is-dimmed {
+    opacity: 0.38;
+  }
+
+  &.pulex-key-badge--corner {
+    background-color: var(--md-sys-color-surface-container-high, #2d2f36);
+  }
 }
 
 .pulex-hint-bar {

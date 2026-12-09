@@ -3,6 +3,8 @@ import * as reltab from "reltab";
 import { AppState } from "../AppState";
 import { Button, Spinner, Intent } from "@blueprintjs/core";
 import { FilterEditorRow } from "./FilterEditorRow";
+import { KeyBadge } from "./KeyBadge";
+import { registerZoneActions } from "../keyboardNav";
 import { StateRef } from "oneref";
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { FilterExp, SubExp, RawSqlRelExp, getDefaultDialect } from "reltab";
@@ -13,7 +15,9 @@ export interface FilterEditorProps {
   schema: reltab.Schema;
   filterExp: reltab.FilterExp | null;
   liveUpdate: boolean;
+  requestRawSqlSignal?: number;
   onToggleLiveUpdate: (live: boolean) => void;
+  onToggleMaximize?: () => void;
   onQueryChange: (fe: reltab.FilterExp) => void;
   onCancel: () => void;
   onApply: (fe: reltab.FilterExp) => void;
@@ -566,9 +570,15 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
             className="bp4-minimal filter-btn-header-add"
             icon="add"
             small
-            title="Add condition to this group"
+            title={
+              isRoot
+                ? "Add condition to this group (a)"
+                : "Add condition to this group"
+            }
             onClick={handleAddRule}
-          />
+          >
+            {isRoot && <KeyBadge keys="a" group="transform" zone="filter" />}
+          </Button>
           <Button
             className="bp4-minimal filter-btn-header-add"
             icon="folder-new"
@@ -705,7 +715,9 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   schema,
   filterExp,
   liveUpdate,
+  requestRawSqlSignal,
   onToggleLiveUpdate,
+  onToggleMaximize,
   onQueryChange,
   onCancel,
   onApply,
@@ -722,6 +734,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const [queryError, setQueryError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"tree" | "raw">("tree");
   const [rawSqlText, setRawSqlText] = useState<string>("");
+  const rawSqlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const queryStartRef = useRef<number>(performance.now());
   const [latency, setLatency] = useState<number>(1.2);
@@ -1009,6 +1022,97 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
     onQueryChange(new FilterExp());
   };
 
+  const currentFERef = useRef(currentFE);
+  currentFERef.current = currentFE;
+  const rawSqlTextRef = useRef(rawSqlText);
+  rawSqlTextRef.current = rawSqlText;
+  const liveUpdateRef = useRef(liveUpdate);
+  liveUpdateRef.current = liveUpdate;
+  const onToggleLiveUpdateRef = useRef(onToggleLiveUpdate);
+  onToggleLiveUpdateRef.current = onToggleLiveUpdate;
+  const onToggleMaximizeRef = useRef(onToggleMaximize);
+  onToggleMaximizeRef.current = onToggleMaximize;
+  const handleClearAllRef = useRef(handleClearAll);
+  handleClearAllRef.current = handleClearAll;
+
+  const switchToRawSql = useCallback((focusInput: boolean = true) => {
+    if (!rawSqlTextRef.current) {
+      let sql = "";
+      try {
+        sql = currentFERef.current.toSqlWhere(getDefaultDialect()) || "";
+      } catch {
+        sql = "";
+      }
+      setRawSqlText(sql);
+    }
+    setViewMode("raw");
+    if (focusInput && typeof setTimeout === "function") {
+      setTimeout(() => {
+        rawSqlTextareaRef.current?.focus?.();
+      }, 0);
+    }
+  }, []);
+
+  const handleAddRootRule = useCallback(() => {
+    const newRule: FilterRuleNode = {
+      id: genNodeId(),
+      type: "rule",
+      relExp: null,
+    };
+    setViewMode("tree");
+    setRootGroup((currentRoot) => {
+      const nextRoot: FilterGroupNode = {
+        ...currentRoot,
+        children: currentRoot.children.concat(newRule),
+      };
+      const nextFE = treeToFilterExp(nextRoot);
+      queryStartRef.current = performance.now();
+      onQueryChange(nextFE);
+      return nextRoot;
+    });
+    setSelectedId(newRule.id);
+  }, [onQueryChange]);
+
+  const switchToRawSqlRef = useRef(switchToRawSql);
+  switchToRawSqlRef.current = switchToRawSql;
+  const handleAddRootRuleRef = useRef(handleAddRootRule);
+  handleAddRootRuleRef.current = handleAddRootRule;
+
+  useEffect(() => {
+    if (requestRawSqlSignal && requestRawSqlSignal > 0) {
+      switchToRawSql(true);
+    }
+  }, [requestRawSqlSignal, switchToRawSql]);
+
+  useEffect(() => {
+    return registerZoneActions("filter", {
+      v: () => {
+        setViewMode("tree");
+        return true;
+      },
+      s: () => {
+        switchToRawSqlRef.current(true);
+        return true;
+      },
+      a: () => {
+        handleAddRootRuleRef.current();
+        return true;
+      },
+      c: () => {
+        handleClearAllRef.current();
+        return true;
+      },
+      l: () => {
+        onToggleLiveUpdateRef.current(!liveUpdateRef.current);
+        return true;
+      },
+      m: () => {
+        onToggleMaximizeRef.current?.();
+        return true;
+      },
+    });
+  }, []);
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     handleApply();
@@ -1065,29 +1169,29 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
                 viewMode === "tree" ? "bp4-active" : ""
               }`}
               small
-              text="Tree View"
+              title="Switch to Tree View (v)"
               onClick={() => setViewMode("tree")}
-            />
+            >
+              <span>Tree View</span>{" "}
+              <KeyBadge keys="v" group="transform" zone="filter" />
+            </Button>
             <Button
               type="button"
               className={`filter-btn-mode ${
                 viewMode === "raw" ? "bp4-active" : ""
               }`}
               small
-              text="Raw SQL"
-              onClick={() => {
-                if (!rawSqlText) {
-                  const sql = currentFE.toSqlWhere(getDefaultDialect());
-                  setRawSqlText(sql || "");
-                }
-                setViewMode("raw");
-              }}
-            />
+              title="Switch to Raw SQL (s)"
+              onClick={() => switchToRawSql(true)}
+            >
+              <span>Raw SQL</span>{" "}
+              <KeyBadge keys="s" group="transform" zone="filter" />
+            </Button>
           </div>
 
           <label
             className="bp4-control bp4-checkbox filter-realtime-checkbox"
-            title="When checked, filters query and updates the main table immediately in real-time."
+            title="When checked, filters query and updates the main table immediately in real-time (l)"
           >
             <input
               type="checkbox"
@@ -1095,7 +1199,10 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
               onChange={(e) => onToggleLiveUpdate(e.target.checked)}
             />
             <span className="bp4-control-indicator" />
-            <span className="filter-checkbox-label">Live update</span>
+            <span className="filter-checkbox-label">
+              Live update{" "}
+              <KeyBadge keys="l" group="transform" zone="filter" />
+            </span>
           </label>
 
           {incompleteCount > 0 && viewMode === "tree" && (
@@ -1146,10 +1253,12 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             type="button"
             className="bp4-minimal filter-btn-clear"
             icon="trash"
-            text="Clear"
-            title="Reset and clear all conditions"
+            title="Reset and clear all conditions (c)"
             onClick={handleClearAll}
-          />
+          >
+            <span>Clear</span>{" "}
+            <KeyBadge keys="c" group="transform" zone="filter" />
+          </Button>
           <Button
             type="button"
             className={`filter-btn-apply ${
@@ -1168,23 +1277,25 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
                 "play"
               )
             }
-            text={
-              applyState === "applied"
-                ? "Applied! ✓"
-                : applyState === "applying"
-                ? "Applying..."
-                : "Apply"
-            }
             disabled={liveUpdate || applyState === "applying"}
             title={
               liveUpdate
                 ? "Live update is enabled (table updates automatically)"
                 : applyState === "applying"
                 ? "Executing DuckDB query..."
-                : "Apply filter to main table (or press Enter)"
+                : "Apply filter to main table (Ctrl+Enter)"
             }
             onClick={handleApply}
-          />
+          >
+            <span>
+              {applyState === "applied"
+                ? "Applied! ✓"
+                : applyState === "applying"
+                ? "Applying..."
+                : "Apply"}
+            </span>{" "}
+            <KeyBadge keys="Ctrl+↵" group="transform" zone="filter" />
+          </Button>
           <Button
             type="button"
             className="bp4-minimal filter-btn-close"
@@ -1213,6 +1324,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
       {viewMode === "raw" ? (
         <div className="filter-raw-sql-pane">
           <textarea
+            ref={rawSqlTextareaRef}
             className="filter-raw-sql-textarea"
             value={rawSqlText}
             placeholder="Enter raw SQL WHERE predicate (e.g. Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID IN (1, 3, 11))..."

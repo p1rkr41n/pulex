@@ -86,7 +86,17 @@ export async function setActivity(
 ) {
   await awaitableUpdate_(
     stateRef,
-    (st: AppState) => st.set("activity", activity) as AppState
+    (st: AppState): AppState => {
+      let next = st.set("activity", activity) as AppState;
+      if (activity === "Parse") {
+        next = next.set("regexDialogOpen", true) as AppState;
+      } else {
+        next = next
+          .set("regexDialogOpen", false)
+          .set("parseTargetCol", null) as AppState;
+      }
+      return next;
+    }
   );
 }
 
@@ -1250,10 +1260,16 @@ export const setRegexDialogOpen = (
     stateRef,
     (st: AppState): AppState => {
       let next = st.set("regexDialogOpen", open) as AppState;
-      if (open && targetCol !== undefined) {
-        next = next.set("parseTargetCol", targetCol) as AppState;
-      } else if (!open) {
+      if (open) {
+        next = next.set("activity", "Parse") as AppState;
+        if (targetCol !== undefined) {
+          next = next.set("parseTargetCol", targetCol) as AppState;
+        }
+      } else {
         next = next.set("parseTargetCol", null) as AppState;
+        if (st.activity === "Parse") {
+          next = next.set("activity", "None") as AppState;
+        }
       }
       return next;
     }
@@ -1477,11 +1493,32 @@ export const applyColumnExtraction = async (
 
   await awaitableUpdate_(
     stateRef,
-    (st: AppState): AppState =>
-      st
-        .set("viewState", nextViewState)
-        .set("regexDialogOpen", false) as AppState
+    (st: AppState): AppState => {
+      let next = st.set("viewState", nextViewState) as AppState;
+      if (st.activity !== "Parse") {
+        next = next.set("regexDialogOpen", false) as AppState;
+      }
+      return next;
+    }
   );
+
+  try {
+    const colCount = finalNewColNames.length;
+    const message =
+      colCount === 1
+        ? `Extracted column "${finalNewColNames[0]}"`
+        : colCount > 1
+          ? `Extracted ${colCount} columns (${finalNewColNames.slice(0, 3).join(", ")}${colCount > 3 ? ", ..." : ""})`
+          : `Applied extraction on "${params.targetCol}"`;
+    getAppToaster()?.show({
+      message,
+      intent: Intent.SUCCESS,
+      icon: "tick",
+      timeout: 3500,
+    });
+  } catch {
+    // Ignore toaster errors in headless environments
+  }
 };
 
 /**

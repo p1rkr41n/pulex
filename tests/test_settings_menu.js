@@ -4,9 +4,10 @@
  * Comprehensive Black-Box QA Verification Suite for:
  * - Host Bridge Command Aliases (toad:set_zoom, toad:quit_app)
  * - Shared Action Controller & Global Keyboard Router (src/appCommands.ts)
- * - Inline Settings Sidebar, ActivityBar Toggle & 4 Bottom-Up Vertical Tabs (General, File, View, Help)
- * - Runtime React/DOM Rendering, Tab Switching, Disabled States & ArrowUp/ArrowDown Keyboard Navigation
- * - Zero Blue Focus Outlines Across CSS, LESS, SCSS, Tokens, BlueprintJS & React-Select
+ * - Inline Settings Sidebar, ActivityBar Toggle & 3 Horizontal Bottom Tabs (File, View, Help) + 2 Icon-Only Quick Actions (Theme, Quit)
+ * - Runtime React/DOM Rendering, Tab Switching, Disabled States & ArrowLeft/ArrowRight/Home/End Keyboard Navigation
+ * - Inline Parse Sidebar (ParseSidebar), Activity "Parse" Sync, Sidebar minWidth/resize, Empty State & Reset/Apply
+ * - Zero Blue Focus Outlines Across CSS, LESS, SCSS, Tokens, BlueprintJS, React-Select & SimpleParsePanel
  * - English-Only Public Language Policy
  */
 
@@ -67,6 +68,7 @@ const { TauriHostAdapter } = require(path.resolve(
 ));
 const { AppState } = require(path.resolve(WORKSPACE_ROOT, "src/AppState.ts"));
 const { ViewState } = require(path.resolve(WORKSPACE_ROOT, "src/ViewState.ts"));
+const reltab = require("reltab");
 const { ViewParams } = require(path.resolve(WORKSPACE_ROOT, "src/ViewParams.ts"));
 
 const BOLD = "\x1b[1m";
@@ -217,9 +219,46 @@ function createDomShim() {
       if (k === "class") this.className = String(v);
       if (k === "id") this.id = String(v);
       if (k === "disabled") this.disabled = v !== "false";
+      if (k === "value") this._value = String(v);
+      if (k === "checked") this.checked = v !== "false";
       if (k.startsWith("data-")) {
         const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
         this.dataset[camel] = String(v);
+      }
+    }
+
+    get value() {
+      if (this.tagName === "SELECT") {
+        const selOpt = this.options.find((o) => o.selected);
+        return selOpt ? selOpt.value : this.options[0]?.value ?? "";
+      }
+      return this._value !== undefined ? this._value : this.attributes.value ?? "";
+    }
+
+    set value(v) {
+      this._value = v === undefined || v === null ? "" : String(v);
+    }
+
+    get options() {
+      return this.querySelectorAll("option");
+    }
+
+    get selected() {
+      return Boolean(this._selected);
+    }
+
+    set selected(v) {
+      this._selected = Boolean(v);
+      if (
+        this._selected &&
+        this.tagName === "OPTION" &&
+        this.parentNode &&
+        this.parentNode.tagName === "SELECT" &&
+        !this.parentNode.multiple
+      ) {
+        for (const sib of this.parentNode.options) {
+          if (sib !== this) sib._selected = false;
+        }
       }
     }
 
@@ -302,10 +341,14 @@ function createDomShim() {
     }
 
     querySelectorAll(sel) {
+      const selectors = sel
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const out = [];
-      const parts = sel.trim().split(/\s+/);
+      const seen = new Set();
       const matchesSingle = (el, compound) => {
-        // Parse compound selector made of tag, .class, and [attr] / [attr="val"]
+        // Parse compound selector made of tag, .class, #id, and [attr] / [attr="val"]
         let rest = compound;
         const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
         if (tagMatch) {
@@ -317,6 +360,11 @@ function createDomShim() {
             const m = rest.slice(1).match(/^[^.\[#\s]+/);
             if (!m) return false;
             if (!(el.className || "").split(/\s+/).includes(m[0])) return false;
+            rest = rest.slice(1 + m[0].length);
+          } else if (rest[0] === "#") {
+            const m = rest.slice(1).match(/^[^.\[#\s]+/);
+            if (!m) return false;
+            if (el.id !== m[0] && el.getAttribute("id") !== m[0]) return false;
             rest = rest.slice(1 + m[0].length);
           } else if (rest[0] === "[") {
             const closeIdx = rest.indexOf("]");
@@ -337,7 +385,7 @@ function createDomShim() {
         }
         return true;
       };
-      const matchesChain = (el) => {
+      const matchesChain = (el, parts) => {
         if (parts.length === 1) return matchesSingle(el, parts[0]);
         if (!matchesSingle(el, parts[parts.length - 1])) return false;
         let idx = parts.length - 2;
@@ -350,10 +398,14 @@ function createDomShim() {
         }
         return idx < 0;
       };
+      const parsedChains = selectors.map((s) => s.split(/\s+/));
       const walk = (n) => {
         for (const c of n.children || []) {
           if (c.nodeType === 1) {
-            if (matchesChain(c)) out.push(c);
+            if (parsedChains.some((parts) => matchesChain(c, parts)) && !seen.has(c)) {
+              seen.add(c);
+              out.push(c);
+            }
             walk(c);
           }
         }
@@ -436,6 +488,7 @@ async function withDomShim(fn) {
   const keys = [
     "document",
     "window",
+    "innerWidth",
     "navigator",
     "localStorage",
     "HTMLElement",
@@ -449,6 +502,7 @@ async function withDomShim(fn) {
     "Node",
     "CustomEvent",
     "Event",
+    "MouseEvent",
     "addEventListener",
     "removeEventListener",
     "dispatchEvent",
@@ -478,6 +532,7 @@ async function withDomShim(fn) {
   doc.defaultView = globalThis;
   globalThis.document = doc;
   globalThis.window = globalThis;
+  globalThis.innerWidth = 1440;
   globalThis.navigator = { userAgent: "node" };
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -500,8 +555,14 @@ async function withDomShim(fn) {
     }
   };
   globalThis.Event = class Event {
-    constructor(type) {
+    constructor(type, opts = {}) {
       this.type = type;
+      Object.assign(this, opts);
+    }
+  };
+  globalThis.MouseEvent = class MouseEvent extends globalThis.Event {
+    constructor(type, opts = {}) {
+      super(type, opts);
     }
   };
   globalThis.addEventListener = (t, fn) => {
@@ -563,6 +624,30 @@ async function withDomShim(fn) {
         });
       });
       return prevented;
+    },
+    mouseDown(el, extra = {}) {
+      assert.ok(el, "Expected DOM element for mouseDown");
+      React.act(() => {
+        el.dispatchEvent({
+          type: "mousedown",
+          bubbles: true,
+          cancelable: true,
+          clientX: 0,
+          clientY: 0,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            this._stopped = true;
+          },
+          ...extra,
+        });
+      });
+    },
+    dispatchWindowEvent(type, extra = {}) {
+      React.act(() => {
+        globalThis.dispatchEvent(new globalThis.MouseEvent(type, extra));
+      });
     },
   };
 
@@ -1087,9 +1172,9 @@ async function runSettingsMenuTests() {
   });
 
   // -------------------------------------------------------------------------
-  // SECTION 4: Inline Settings Sidebar, ActivityBar & 4 Bottom-Up Tabs
+  // SECTION 4: Inline Settings Sidebar, ActivityBar & 3 Horizontal Bottom Tabs
   // -------------------------------------------------------------------------
-  console.log(`\n${BOLD}${YELLOW}--- SECTION 4: Inline Settings Sidebar, ActivityBar & 4 Bottom-Up Tabs ---${RESET}`);
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 4: Inline Settings Sidebar, ActivityBar & 3 Horizontal Bottom Tabs ---${RESET}`);
 
   test("4.1 Native menubar removal, Cargo version, and main.tsx appCommands delegation remain intact", () => {
     const libRs = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src-tauri/src/lib.rs"), "utf8");
@@ -1171,6 +1256,22 @@ async function runSettingsMenuTests() {
       settingsSrc.includes("pulex-settings-sidebar-shell"),
       "SettingsMenu.tsx must apply pulex-settings-sidebar-shell to Sidebar"
     );
+    assert.strictEqual(
+      /["']general["']/.test(settingsSrc),
+      false,
+      "SettingsMenu.tsx must remove the general tab completely"
+    );
+    assert.ok(
+      settingsSrc.includes('aria-orientation="horizontal"'),
+      "SettingsMenu.tsx tablist must set aria-orientation=\"horizontal\""
+    );
+    assert.ok(
+      settingsSrc.includes("pulex-settings-bottom") &&
+        settingsSrc.includes("pulex-settings-actions") &&
+        settingsSrc.includes("pulex-settings-theme-btn") &&
+        settingsSrc.includes("pulex-settings-quit-btn"),
+      "SettingsMenu.tsx must render bottom strip with Theme & Quit quick-action buttons"
+    );
 
     const appPaneSrc = fs.readFileSync(
       path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"),
@@ -1192,7 +1293,7 @@ async function runSettingsMenuTests() {
     const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
 
     await withDomShim(async ({ container, render, click }) => {
-      const stateRef = makeMockStateRef({ activity: "None" });
+      const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
 
       render(
         React.createElement(ActivityBar, {
@@ -1244,7 +1345,7 @@ async function runSettingsMenuTests() {
     });
   });
 
-  await asyncTest("4.4 Runtime React/DOM <SettingsMenu>: inline Sidebar expansion, 4 bottom-up DOM tabs, ARIA roles & General default tab", async () => {
+  await asyncTest("4.4 Runtime React/DOM <SettingsMenu>: inline Sidebar expansion, 3 horizontal tabs (file/view/help), File default tab & 2 icon-only quick actions", async () => {
     const { SettingsMenu, SETTINGS_TABS } = require(path.resolve(
       WORKSPACE_ROOT,
       "src/components/SettingsMenu.tsx"
@@ -1253,11 +1354,15 @@ async function runSettingsMenuTests() {
     assert.deepStrictEqual(
       SETTINGS_TABS.map((t) => ({ id: t.id, label: t.label })),
       [
-        { id: "general", label: "General" },
         { id: "file", label: "File" },
         { id: "view", label: "View" },
         { id: "help", label: "Help" },
       ]
+    );
+    assert.strictEqual(
+      SETTINGS_TABS.some((t) => t.id === "general"),
+      false,
+      "SETTINGS_TABS must not include general"
     );
 
     await withDomShim(async ({ container, render }) => {
@@ -1297,28 +1402,31 @@ async function runSettingsMenuTests() {
         "Settings header must render .pulex-settings-header-title matching less/activityBar.less"
       );
       assert.ok(
-        headerTab && headerTab.textContent.trim() === "General",
-        "Settings header must render .pulex-settings-header-tab matching less/activityBar.less"
+        headerTab && headerTab.textContent.trim() === "File",
+        "Settings header must render .pulex-settings-header-tab defaulting to File"
       );
 
+      const bottomStrip = container.querySelector(".pulex-settings-bottom");
+      assert.ok(bottomStrip, "SettingsMenu must render .pulex-settings-bottom");
+
       const tablist = container.querySelector('[role="tablist"]');
-      assert.ok(tablist, "Must render vertical tablist");
-      assert.strictEqual(tablist.getAttribute("aria-orientation"), "vertical");
+      assert.ok(tablist, "Must render horizontal tablist");
+      assert.strictEqual(tablist.getAttribute("aria-orientation"), "horizontal");
       assert.strictEqual(tablist.classList.contains("pulex-settings-tabs"), true);
 
       const tabs = container.querySelectorAll('[role="tab"]');
-      assert.strictEqual(tabs.length, 4);
+      assert.strictEqual(tabs.length, 3);
       assert.deepStrictEqual(
         tabs.map((t) => t.getAttribute("data-settings-tab")),
-        ["general", "file", "view", "help"],
-        "DOM order must be general -> file -> view -> help (paired with CSS column-reverse for bottom-up stack)"
+        ["file", "view", "help"],
+        "Horizontal tab order must be file -> view -> help"
       );
       assert.deepStrictEqual(
         tabs.map((t) => t.textContent.trim()),
-        ["General", "File", "View", "Help"]
+        ["File", "View", "Help"]
       );
 
-      // Default tab is general
+      // Default tab is file
       assert.strictEqual(tabs[0].getAttribute("aria-selected"), "true");
       assert.strictEqual(tabs[0].getAttribute("tabindex"), "0");
       for (let i = 1; i < tabs.length; i++) {
@@ -1328,24 +1436,45 @@ async function runSettingsMenuTests() {
 
       const tabpanel = container.querySelector('[role="tabpanel"]');
       assert.ok(tabpanel);
-      assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-general");
-      assert.strictEqual(tabpanel.getAttribute("aria-labelledby"), "pulex-settings-tab-general");
-      assert.ok(tabpanel.textContent.includes("Switch to Dark Mode") || tabpanel.textContent.includes("Switch to Light Mode"));
-      assert.ok(tabpanel.textContent.includes("Quit"));
-      assert.ok(tabpanel.textContent.includes("Alt+F4"));
+      assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
+      assert.strictEqual(tabpanel.getAttribute("aria-labelledby"), "pulex-settings-tab-file");
+      assert.ok(tabpanel.textContent.includes("New Pulex Window"));
+
+      // Bottom row: 2 icon-only quick-action buttons (Theme left, Quit right)
+      const actionsRow = container.querySelector(".pulex-settings-actions");
+      assert.ok(actionsRow, "Must render .pulex-settings-actions bottom row");
+      const actionBtns = actionsRow.querySelectorAll(".pulex-settings-action-btn");
+      assert.strictEqual(actionBtns.length, 2, "Must render exactly 2 quick-action buttons");
+      assert.strictEqual(actionBtns[0].classList.contains("pulex-settings-theme-btn"), true, "Left quick-action must be Theme");
+      assert.strictEqual(actionBtns[1].classList.contains("pulex-settings-quit-btn"), true, "Right quick-action must be Quit");
+      assert.strictEqual(actionBtns[0].textContent.trim(), "", "Theme quick-action button must be icon-only");
+      assert.strictEqual(actionBtns[1].textContent.trim(), "", "Quit quick-action button must be icon-only");
+      assert.ok(
+        actionBtns[0].getAttribute("aria-label") === "Switch to Dark Mode" ||
+          actionBtns[0].getAttribute("aria-label") === "Switch to Light Mode"
+      );
+      assert.strictEqual(actionBtns[0].getAttribute("title"), actionBtns[0].getAttribute("aria-label"));
+      assert.strictEqual(actionBtns[1].getAttribute("aria-label"), "Quit");
+      assert.strictEqual(actionBtns[1].getAttribute("title"), "Quit (Alt+F4)");
     });
   });
 
-  await asyncTest("4.5 Runtime React/DOM tab switching, exact items, shortcuts, theme toggle & disabled states (with appState fallback)", async () => {
+  await asyncTest("4.5 Runtime React/DOM tab switching, File/View/Help commands, Theme/Quit quick actions & disabled states", async () => {
     const appCommands = requireAppCommands();
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
+    const quitCalls = [];
 
     await withMockTauri(
-      async (cmd, args) => ({
-        zoom: args?.factor ?? 1.0,
-        percent: Math.round((args?.factor ?? 1.0) * 100),
-        success: true,
-      }),
+      async (cmd, args) => {
+        if (cmd === "toad:quit_app") {
+          quitCalls.push(cmd);
+        }
+        return {
+          zoom: args?.factor ?? 1.0,
+          percent: Math.round((args?.factor ?? 1.0) * 100),
+          success: true,
+        };
+      },
       async () => {
         await appCommands.zoomReset();
         await withDomShim(async ({ doc, container, render, click }) => {
@@ -1364,21 +1493,11 @@ async function runSettingsMenuTests() {
               .querySelectorAll(".bp4-menu-item")
               .find((el) => el.textContent.includes(labelText));
 
-          // General tab: toggle theme Light -> Dark -> Light
-          const themeItem = findMenuItem("Switch to Dark Mode");
-          assert.ok(themeItem, "General tab must render theme toggle");
-          click(themeItem);
-          assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), true);
-          assert.ok(findMenuItem("Switch to Light Mode"));
-          click(findMenuItem("Switch to Light Mode"));
-          assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), false);
-
-          // Switch to File tab (empty state: Reload & Export disabled)
-          click(container.querySelector('[data-settings-tab="file"]'));
+          // Default File tab (empty state: Reload & Export disabled)
           assert.strictEqual(
             container.querySelector(".pulex-settings-header-tab")?.textContent.trim(),
             "File",
-            "Header active tab badge (.pulex-settings-header-tab) must update to File"
+            "Header active tab badge (.pulex-settings-header-tab) must default to File"
           );
           let tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
@@ -1390,6 +1509,25 @@ async function runSettingsMenuTests() {
           assert.ok(findMenuItem("Export..."));
           assert.strictEqual(findMenuItem("Reload Current File").classList.contains("bp4-disabled"), true);
           assert.strictEqual(findMenuItem("Export...").classList.contains("bp4-disabled"), true);
+
+          // Bottom-left Theme quick-action button toggles Light -> Dark -> Light
+          const getThemeBtn = () => container.querySelector(".pulex-settings-theme-btn");
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Dark Mode");
+          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to Dark Mode");
+          click(getThemeBtn());
+          assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), true);
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Light Mode");
+          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to Light Mode");
+          click(getThemeBtn());
+          assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), false);
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Dark Mode");
+
+          // Bottom-right Quit quick-action button invokes toad:quit_app
+          const quitBtn = container.querySelector(".pulex-settings-quit-btn");
+          assert.ok(quitBtn, "Must render .pulex-settings-quit-btn");
+          click(quitBtn);
+          await new Promise((r) => setTimeout(r, 10));
+          assert.strictEqual(quitCalls.length, 1, "Quit quick-action button must invoke toad:quit_app");
 
           // Switch to View tab (zoom 100% -> Zoom Reset disabled, no viewState -> Show Hidden Columns disabled)
           click(container.querySelector('[data-settings-tab="view"]'));
@@ -1463,7 +1601,7 @@ async function runSettingsMenuTests() {
     );
   });
 
-  await asyncTest("4.6 Runtime React/DOM vertical tablist keyboard navigation (ArrowUp, ArrowDown, Home, End)", async () => {
+  await asyncTest("4.6 Runtime React/DOM horizontal tablist keyboard navigation (ArrowRight, ArrowLeft, Home, End with wraparound)", async () => {
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
 
     await withDomShim(async ({ doc, container, render, keyDown }) => {
@@ -1480,42 +1618,42 @@ async function runSettingsMenuTests() {
         container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-settings-tab");
       const tabEl = (id) => container.querySelector(`[data-settings-tab="${id}"]`);
 
-      assert.strictEqual(activeTabId(), "general");
-
-      // ArrowUp moves upward in bottom-up order: general -> file -> view -> help
-      assert.strictEqual(keyDown(tabEl("general"), "ArrowUp"), true);
       assert.strictEqual(activeTabId(), "file");
-      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-file");
 
-      assert.strictEqual(keyDown(tabEl("file"), "ArrowUp"), true);
+      // ArrowRight moves file -> view -> help -> file (wraparound)
+      assert.strictEqual(keyDown(tabEl("file"), "ArrowRight"), true);
       assert.strictEqual(activeTabId(), "view");
       assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-view");
 
-      assert.strictEqual(keyDown(tabEl("view"), "ArrowUp"), true);
+      assert.strictEqual(keyDown(tabEl("view"), "ArrowRight"), true);
       assert.strictEqual(activeTabId(), "help");
       assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-help");
 
-      // ArrowDown moves downward in bottom-up order: help -> view -> file -> general
-      assert.strictEqual(keyDown(tabEl("help"), "ArrowDown"), true);
-      assert.strictEqual(activeTabId(), "view");
-      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-view");
-
-      assert.strictEqual(keyDown(tabEl("view"), "ArrowDown"), true);
+      assert.strictEqual(keyDown(tabEl("help"), "ArrowRight"), true);
       assert.strictEqual(activeTabId(), "file");
       assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-file");
 
-      assert.strictEqual(keyDown(tabEl("file"), "ArrowDown"), true);
-      assert.strictEqual(activeTabId(), "general");
-      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-general");
-
-      // Home -> top visual tab (help), End -> bottom visual tab (general)
-      assert.strictEqual(keyDown(tabEl("general"), "Home"), true);
+      // ArrowLeft wraps file -> help -> view -> file
+      assert.strictEqual(keyDown(tabEl("file"), "ArrowLeft"), true);
       assert.strictEqual(activeTabId(), "help");
       assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-help");
 
-      assert.strictEqual(keyDown(tabEl("help"), "End"), true);
-      assert.strictEqual(activeTabId(), "general");
-      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-general");
+      assert.strictEqual(keyDown(tabEl("help"), "ArrowLeft"), true);
+      assert.strictEqual(activeTabId(), "view");
+      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-view");
+
+      assert.strictEqual(keyDown(tabEl("view"), "ArrowLeft"), true);
+      assert.strictEqual(activeTabId(), "file");
+      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-file");
+
+      // End -> help, Home -> file
+      assert.strictEqual(keyDown(tabEl("file"), "End"), true);
+      assert.strictEqual(activeTabId(), "help");
+      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-help");
+
+      assert.strictEqual(keyDown(tabEl("help"), "Home"), true);
+      assert.strictEqual(activeTabId(), "file");
+      assert.strictEqual(doc.activeElement.id, "pulex-settings-tab-file");
     });
   });
 
@@ -1541,7 +1679,7 @@ async function runSettingsMenuTests() {
   // -------------------------------------------------------------------------
   console.log(`\n${BOLD}${YELLOW}--- SECTION 5: Zero Blue Focus Outlines & Inline Settings CSS Contracts ---${RESET}`);
 
-  await asyncTest("5.1 less/activityBar.less compiles cleanly for inline bottom-up tabs without .pulex-settings-portal", async () => {
+  await asyncTest("5.1 less/activityBar.less compiles cleanly for bottom-aligned menu, 3 horizontal tabs & 2 quick-action buttons", async () => {
     const lessSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/activityBar.less"), "utf8");
     const compiled = await less.render(lessSrc);
     const css = compiled.css;
@@ -1566,10 +1704,29 @@ async function runSettingsMenuTests() {
       "Compiled CSS must style .pulex-settings-header-tab in dark mode"
     );
     assert.ok(css.includes(".pulex-settings-content"), "Compiled CSS must style .pulex-settings-content");
+    assert.ok(
+      /\.pulex-settings-content\s*\{[^}]*justify-content:\s*safe\s+flex-end/s.test(css),
+      ".pulex-settings-content must set justify-content: safe flex-end to prevent upward scroll clipping"
+    );
+    assert.ok(
+      /\.pulex-settings-menu\s*\{[^}]*margin-top:\s*auto/s.test(css),
+      ".pulex-settings-menu must set margin-top: auto"
+    );
+    assert.ok(css.includes(".pulex-settings-bottom"), "Compiled CSS must style .pulex-settings-bottom");
     assert.ok(css.includes(".pulex-settings-tabs"), "Compiled CSS must style .pulex-settings-tabs");
     assert.ok(css.includes(".pulex-settings-tab"), "Compiled CSS must style .pulex-settings-tab");
-    assert.ok(/flex-direction:\s*column-reverse/.test(css), ".pulex-settings-tabs must use flex-direction: column-reverse");
-    assert.ok(/margin-top:\s*auto/.test(css), ".pulex-settings-tabs must anchor via margin-top: auto");
+    assert.ok(
+      /\.pulex-settings-tabs\s*\{[^}]*flex-direction:\s*row/s.test(css),
+      ".pulex-settings-tabs must use flex-direction: row"
+    );
+    assert.strictEqual(
+      /flex-direction:\s*column-reverse/.test(css),
+      false,
+      ".pulex-settings-tabs must NOT use flex-direction: column-reverse"
+    );
+    assert.ok(css.includes(".pulex-settings-actions"), "Compiled CSS must style .pulex-settings-actions");
+    assert.ok(css.includes(".pulex-settings-action-btn"), "Compiled CSS must style .pulex-settings-action-btn");
+    assert.ok(/margin-top:\s*auto/.test(css), "Settings bottom strip & menu must anchor via margin-top: auto");
     assert.ok(/min-height:\s*0/.test(css), "Settings sidebar flex containers must set min-height: 0");
     assert.ok(/min-width:\s*0/.test(css), ".pulex-settings-menu must set min-width: 0 to fit narrow sidebars");
     assert.ok(lessSrc.includes("--md-sys-color-"), "activityBar.less must use Material Design 3 CSS tokens");
@@ -1577,10 +1734,37 @@ async function runSettingsMenuTests() {
 
     assert.ok(
       css.includes(".pulex-settings-tab:focus") &&
+        css.includes(".pulex-settings-action-btn:focus") &&
         css.includes(".pulex-settings-menu .bp4-menu-item:focus") &&
         /outline:\s*none\s*!important/.test(css) &&
         /box-shadow:\s*none\s*!important/.test(css),
-      "activityBar.less must neutralize focus outline & box-shadow on ActivityBar, Settings tabs, and menu items"
+      "activityBar.less must neutralize focus outline & box-shadow on ActivityBar, Settings tabs, quick actions, and menu items"
+    );
+  });
+
+  await asyncTest("5.1b less/sidebar.less & less/nested-dialog.less compile cleanly for inline Parse sidebar and focus neutralization", async () => {
+    const sidebarLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/sidebar.less"), "utf8");
+    const nestedLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/nested-dialog.less"), "utf8");
+    const sidebarCss = (await less.render(sidebarLess)).css;
+    const nestedCss = (await less.render(nestedLess)).css;
+
+    assert.ok(sidebarCss.includes(".pulex-parse-sidebar-shell"), "sidebar.less must style .pulex-parse-sidebar-shell");
+    assert.ok(sidebarCss.includes(".pulex-parse-panel"), "sidebar.less must style .pulex-parse-panel");
+    assert.ok(sidebarCss.includes(".pulex-parse-header"), "sidebar.less must style .pulex-parse-header");
+    assert.ok(sidebarCss.includes(".pulex-parse-body"), "sidebar.less must style .pulex-parse-body");
+    assert.ok(sidebarCss.includes(".pulex-parse-empty-state"), "sidebar.less must style .pulex-parse-empty-state");
+    assert.ok(sidebarCss.includes(".pulex-parse-footer"), "sidebar.less must style .pulex-parse-footer");
+    assert.ok(sidebarCss.includes(".pulex-parse-close-btn"), "sidebar.less must style .pulex-parse-close-btn");
+    assert.ok(
+      sidebarCss.includes(".pulex-parse-sidebar-shell button:focus") &&
+        sidebarCss.includes(".pulex-parse-sidebar-shell input:focus") &&
+        /outline:\s*none\s*!important/.test(sidebarCss) &&
+        /box-shadow:\s*none\s*!important/.test(sidebarCss),
+      "sidebar.less must neutralize focus outline & box-shadow on Parse sidebar controls"
+    );
+    assert.ok(
+      /\.nested-table-scroll-wrap\s*\{[^}]*overflow-x:\s*auto/s.test(nestedCss),
+      "nested-dialog.less .nested-table-scroll-wrap must enable overflow-x: auto for 300px-460px sidebar widths"
     );
   });
 
@@ -1754,14 +1938,508 @@ async function runSettingsMenuTests() {
       /boxShadow:\s*"none"/.test(colStylesSlice),
       'FilterEditorRow.tsx colSelectStyles.control must set boxShadow: "none"'
     );
+
+    // SimpleParsePanel.tsx inline rename <input> must use --md-sys-color-outline-variant instead of blue #0284c7 / --md-sys-color-primary
+    const simpleParseSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/parse/SimpleParsePanel.tsx"),
+      "utf8"
+    );
+    const renameIdx = simpleParseSrc.indexOf("value={inlineEditVal}");
+    assert.ok(renameIdx !== -1, "SimpleParsePanel.tsx must render inlineEditVal rename input");
+    const renameSlice = simpleParseSrc.slice(renameIdx, renameIdx + 800);
+    assert.ok(
+      /border:\s*"1px solid var\(--md-sys-color-outline-variant/.test(renameSlice),
+      "SimpleParsePanel.tsx inline rename input must use --md-sys-color-outline-variant border"
+    );
+    assert.strictEqual(
+      /#0284c7|--md-sys-color-primary/.test(renameSlice),
+      false,
+      "SimpleParsePanel.tsx inline rename input must NOT use blue #0284c7 or --md-sys-color-primary"
+    );
   });
 
   // -------------------------------------------------------------------------
-  // SECTION 6: English-Only Public Language Policy
+  // SECTION 6: Inline Parse Sidebar & State Synchronization
   // -------------------------------------------------------------------------
-  console.log(`\n${BOLD}${YELLOW}--- SECTION 6: English-Only Public Language Policy ---${RESET}`);
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 6: Inline Parse Sidebar & State Synchronization ---${RESET}`);
 
-  test("6.1 Zero Vietnamese diacritical characters across src/, packages/, src-tauri/, less/, tests/, and tokens.css", () => {
+  test("6.1 Parse Sidebar structural & export contracts (defs.tsx, RegexDialog.tsx, AppPane.tsx)", () => {
+    const defsSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/defs.tsx"), "utf8");
+    assert.ok(/"Parse"/.test(defsSrc), 'defs.tsx Activity union must include "Parse"');
+
+    const regexDialogSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx"),
+      "utf8"
+    );
+    assert.strictEqual(
+      /<Dialog\b/.test(regexDialogSrc),
+      false,
+      "RegexDialog.tsx must NOT render Blueprint <Dialog>"
+    );
+    assert.ok(regexDialogSrc.includes("<Sidebar"), "RegexDialog.tsx must render inline <Sidebar>");
+    assert.ok(
+      /initialWidth=\{460\}/.test(regexDialogSrc) && /minWidth=\{300\}/.test(regexDialogSrc),
+      "RegexDialog.tsx <Sidebar> must set initialWidth={460} and minWidth={300}"
+    );
+    assert.ok(
+      regexDialogSrc.includes("export const ParseSidebar") &&
+        regexDialogSrc.includes("export const RegexDialog = ParseSidebar") &&
+        regexDialogSrc.includes("export const ParseDialog = ParseSidebar"),
+      "RegexDialog.tsx must export ParseSidebar, RegexDialog, and ParseDialog"
+    );
+
+    const appPaneSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"), "utf8");
+    assert.ok(appPaneSrc.includes("<ParseSidebar"), "AppPane.tsx must mount <ParseSidebar>");
+    assert.strictEqual(
+      appPaneSrc.includes("<RegexDialog"),
+      false,
+      "AppPane.tsx must remove modal <RegexDialog>"
+    );
+
+    const regexMod = require(path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx"));
+    assert.strictEqual(typeof regexMod.ParseSidebar, "function");
+    assert.strictEqual(regexMod.RegexDialog, regexMod.ParseSidebar);
+    assert.strictEqual(regexMod.ParseDialog, regexMod.ParseSidebar);
+
+    const simpleParseSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/parse/SimpleParsePanel.tsx"),
+      "utf8"
+    );
+    const topBarIdx = simpleParseSrc.indexOf('id="minimalTopBar"');
+    const sourceSelectIdx = simpleParseSrc.indexOf('id="minSourceSelect"');
+    assert.ok(topBarIdx !== -1 && sourceSelectIdx > topBarIdx, "FormatConfigStrip must render #minimalTopBar and #minSourceSelect");
+    const wrapperSlice = simpleParseSrc.slice(topBarIdx, sourceSelectIdx);
+    assert.ok(
+      /minWidth:\s*0\b/.test(wrapperSlice) && /maxWidth:\s*["']100%["']/.test(wrapperSlice),
+      'FormatConfigStrip inner flex wrapper around #minSourceSelect and #minFormatSelect must set minWidth: 0 and maxWidth: "100%"'
+    );
+  });
+
+  await asyncTest("6.2 actions.ts state sync: setRegexDialogOpen, setParseDialogOpen, setActivity & applyColumnExtraction", async () => {
+    const actions = require(path.resolve(WORKSPACE_ROOT, "src/actions.ts"));
+    assert.strictEqual(actions.setParseDialogOpen, actions.setRegexDialogOpen);
+
+    const schema = new reltab.Schema(reltab.DuckDBDialect, ["Rec", "msg", "host"], {
+      Rec: { displayName: "Rec", columnType: reltab.DuckDBDialect.coreColumnTypes.integer.sqlTypeName },
+      msg: { displayName: "msg", columnType: reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName },
+      host: { displayName: "host", columnType: reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName },
+    });
+    const nextSchema = new reltab.Schema(reltab.DuckDBDialect, ["Rec", "msg", "host", "src"], {
+      ...schema.columnMetadata,
+      src: { displayName: "src", columnType: reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName },
+    });
+    const vp = new ViewParams({ displayColumns: ["Rec", "msg", "host"] });
+    const vs = new ViewState({
+      dbc: { getTableName: async () => "tbl_0001" },
+      dsPath: { sourceId: { providerName: "localfs", resourceId: "qa.log" }, path: ["."] },
+      baseQuery: reltab.tableQuery("tbl_0001"),
+      baseSchema: schema,
+      viewParams: vp,
+      initialViewParams: vp,
+    });
+    const stateRef = oneref.mkRef(new AppState({ activity: "None", viewState: vs }));
+
+    // setRegexDialogOpen(true, stateRef, colId) -> activity === "Parse", regexDialogOpen === true, parseTargetCol === colId
+    actions.setRegexDialogOpen(true, stateRef, "msg");
+    let st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "Parse");
+    assert.strictEqual(st.regexDialogOpen, true);
+    assert.strictEqual(st.parseTargetCol, "msg");
+
+    // setActivity("None", stateRef) -> clears regexDialogOpen & parseTargetCol
+    await actions.setActivity("None", stateRef);
+    st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "None");
+    assert.strictEqual(st.regexDialogOpen, false);
+    assert.strictEqual(st.parseTargetCol, null);
+
+    // setActivity("Parse", stateRef) -> sets regexDialogOpen === true
+    await actions.setActivity("Parse", stateRef);
+    st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "Parse");
+    assert.strictEqual(st.regexDialogOpen, true);
+
+    // setRegexDialogOpen(false, stateRef) -> clears activity, regexDialogOpen, parseTargetCol
+    actions.setRegexDialogOpen(true, stateRef, "host");
+    actions.setRegexDialogOpen(false, stateRef);
+    st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "None");
+    assert.strictEqual(st.regexDialogOpen, false);
+    assert.strictEqual(st.parseTargetCol, null);
+
+    // applyColumnExtraction keeps activity === "Parse" and regexDialogOpen === true when invoked from "Parse"
+    actions.setRegexDialogOpen(true, stateRef, "msg");
+    await withMockTauri(
+      async (cmd) => {
+        assert.strictEqual(cmd, "pulex:create_derived_view");
+        return {
+          viewName: "tbl_0001_rx1",
+          baseTable: "tbl_0001",
+          sqlDdl: "SELECT * FROM tbl_0001",
+          newColumns: ["src"],
+          hasUnmatchedCol: false,
+          schema: nextSchema.toJSON(),
+        };
+      },
+      async () => {
+        await actions.applyColumnExtraction(
+          {
+            mode: "simple",
+            targetCol: "msg",
+            formatType: "kv",
+            delimiter: " ",
+            kvAssign: "=",
+            fieldMappings: [
+              { sourceKeyOrIdx: "src", outputColName: "src", colType: "VARCHAR", enabled: true },
+            ],
+          },
+          stateRef
+        );
+      }
+    );
+    st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "Parse", "applyColumnExtraction must keep activity === Parse");
+    assert.strictEqual(st.regexDialogOpen, true, "applyColumnExtraction must keep regexDialogOpen === true");
+    assert.ok(st.viewState.baseSchema.columns.includes("src"));
+    assert.ok(st.viewState.viewParams.displayColumns.includes("src"));
+
+    // applyColumnExtraction when activity !== "Parse" ensures regexDialogOpen === false
+    await actions.setActivity("None", stateRef);
+    await withMockTauri(
+      async () => ({
+        viewName: "tbl_0001_rx2",
+        baseTable: "tbl_0001",
+        sqlDdl: "SELECT * FROM tbl_0001",
+        newColumns: ["src"],
+        hasUnmatchedCol: false,
+        schema: nextSchema.toJSON(),
+      }),
+      async () => {
+        await actions.applyColumnExtraction(
+          {
+            mode: "simple",
+            targetCol: "msg",
+            formatType: "kv",
+            delimiter: " ",
+            kvAssign: "=",
+            fieldMappings: [
+              { sourceKeyOrIdx: "src", outputColName: "src", colType: "VARCHAR", enabled: true },
+            ],
+          },
+          stateRef
+        );
+      }
+    );
+    st = oneref.mutableGet(stateRef);
+    assert.strictEqual(st.activity, "None");
+    assert.strictEqual(st.regexDialogOpen, false);
+  });
+
+  await asyncTest("6.3 Runtime React/DOM <ActivityBar> & <Footer> Parse active/toggle synchronization", async () => {
+    const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
+    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+
+    await withDomShim(async ({ container, render, click }) => {
+      const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
+
+      // ActivityBar: None -> Parse -> None
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+      let parseActivityBtn = container.querySelector(".parse-activity-btn");
+      assert.ok(parseActivityBtn, "ActivityBar must render .parse-activity-btn");
+      assert.strictEqual(parseActivityBtn.classList.contains("bp4-active"), false);
+      click(parseActivityBtn);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "Parse");
+      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, true);
+
+      render(
+        React.createElement(ActivityBar, {
+          activity: "Parse",
+          showDataSources: true,
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+      parseActivityBtn = container.querySelector(".parse-activity-btn");
+      assert.strictEqual(parseActivityBtn.classList.contains("bp4-active"), true);
+      click(parseActivityBtn);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "None");
+      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, false);
+
+      // Footer: Parse toggle syncs active state & toggles Parse <-> None
+      render(
+        React.createElement(Footer, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+      let footerParseBtn = container.querySelector(".parse-toggle-btn.regex-toggle-btn");
+      assert.ok(footerParseBtn, "Footer must render .parse-toggle-btn.regex-toggle-btn");
+      assert.strictEqual(footerParseBtn.classList.contains("bp4-active"), false);
+      click(footerParseBtn);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "Parse");
+      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, true);
+
+      render(
+        React.createElement(Footer, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+      footerParseBtn = container.querySelector(".parse-toggle-btn.regex-toggle-btn");
+      assert.strictEqual(footerParseBtn.classList.contains("bp4-active"), true);
+      click(footerParseBtn);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "None");
+      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, false);
+    });
+  });
+
+  await asyncTest("6.4 Runtime React/DOM <Sidebar>: minWidth drag clamp & window resize dispatch on expanded change", async () => {
+    const { Sidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/Sidebar.tsx"));
+
+    await withDomShim(async ({ container, render, mouseDown, dispatchWindowEvent }) => {
+      let resizeCount = 0;
+      const onResize = () => {
+        resizeCount++;
+      };
+      globalThis.addEventListener("resize", onResize);
+
+      try {
+        render(
+          React.createElement(
+            Sidebar,
+            {
+              expanded: false,
+              initialWidth: 460,
+              minWidth: 300,
+              className: "pulex-parse-sidebar-shell",
+            },
+            React.createElement("div", null, "Parse Body")
+          )
+        );
+        const beforeExpandResize = resizeCount;
+
+        // Expand -> triggers resize dispatch & sets width=460px
+        render(
+          React.createElement(
+            Sidebar,
+            {
+              expanded: true,
+              initialWidth: 460,
+              minWidth: 300,
+              className: "pulex-parse-sidebar-shell",
+            },
+            React.createElement("div", null, "Parse Body")
+          )
+        );
+        assert.ok(
+          resizeCount > beforeExpandResize,
+          "Sidebar must dispatch window resize event when expanded changes false -> true"
+        );
+
+        const shell = container.querySelector(".pulex-parse-sidebar-shell");
+        assert.strictEqual(shell.style.width, "460px");
+        assert.strictEqual(shell.style.minWidth, "460px");
+
+        // Drag resizer far left -> clamps to minWidth={300}
+        const resizer = container.querySelector(".sidebar-resizer");
+        assert.ok(resizer, "Expanded Sidebar must render .sidebar-resizer");
+        mouseDown(resizer, { clientX: 460 });
+        dispatchWindowEvent("mousemove", { clientX: 100 });
+        assert.strictEqual(shell.style.width, "300px", "Sidebar drag width must clamp at minWidth={300}");
+        assert.strictEqual(shell.style.minWidth, "300px");
+
+        // Drag right -> widens to 740px
+        dispatchWindowEvent("mousemove", { clientX: 740 });
+        assert.strictEqual(shell.style.width, "740px");
+        dispatchWindowEvent("mouseup", { clientX: 740 });
+
+        // Collapse -> triggers resize dispatch again
+        const beforeCollapseResize = resizeCount;
+        render(
+          React.createElement(
+            Sidebar,
+            {
+              expanded: false,
+              initialWidth: 460,
+              minWidth: 300,
+              className: "pulex-parse-sidebar-shell",
+            },
+            React.createElement("div", null, "Parse Body")
+          )
+        );
+        assert.ok(
+          resizeCount > beforeCollapseResize,
+          "Sidebar must dispatch window resize event when expanded changes true -> false"
+        );
+      } finally {
+        globalThis.removeEventListener("resize", onResize);
+      }
+    });
+  });
+
+  await asyncTest("6.5 Runtime React/DOM <ParseSidebar> empty state when columns.length === 0", async () => {
+    const { ParseSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx"));
+
+    await withDomShim(async ({ container, render, click }) => {
+      const stateRef = makeMockStateRef({ activity: "Parse", withViewState: false });
+      render(
+        React.createElement(ParseSidebar, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+          expanded: true,
+        })
+      );
+
+      assert.strictEqual(container.querySelector(".bp4-dialog"), null, "Must never render Blueprint Dialog");
+      const shell = container.querySelector(".pulex-parse-sidebar-shell");
+      assert.ok(shell && shell.classList.contains("sidebar-expanded"));
+      assert.strictEqual(shell.style.width, "460px");
+
+      const emptyState = container.querySelector(".pulex-parse-empty-state");
+      assert.ok(emptyState, "Empty state must render .pulex-parse-empty-state when columns.length === 0");
+      assert.ok(emptyState.textContent.includes("Open a dataset to parse columns"));
+      assert.strictEqual(container.querySelector(".pulex-parse-footer"), null, "Must not render extraction footer when empty");
+      assert.strictEqual(container.querySelector(".pulex-parse-mode-switcher"), null, "Must not render mode switcher when empty");
+
+      const openProjectsBtn = emptyState
+        .querySelectorAll("button")
+        .find((b) => b.textContent.includes("Open Projects"));
+      assert.ok(openProjectsBtn, 'Empty state must render "Open Projects" button');
+      click(openProjectsBtn);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "DataSource");
+      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, false);
+    });
+  });
+
+  await asyncTest("6.6 Runtime React/DOM <ParseSidebar> with columns: header × close, footer Reset & Apply, Reset restores defaults", async () => {
+    const { ParseSidebar } = require(path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx"));
+
+    const schema = new reltab.Schema(reltab.DuckDBDialect, ["Rec", "msg", "host"], {
+      Rec: { displayName: "Rec", columnType: reltab.DuckDBDialect.coreColumnTypes.integer.sqlTypeName },
+      msg: { displayName: "msg", columnType: reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName },
+      host: { displayName: "host", columnType: reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName },
+    });
+    const sampleRows = [
+      { Rec: 1, msg: "src=10.0.0.1 dst=10.0.0.2 action=ALLOW", host: "web-01" },
+      { Rec: 2, msg: "src=10.0.0.3 dst=10.0.0.4 action=DENY", host: "web-02" },
+    ];
+    const vp = new ViewParams({ displayColumns: ["Rec", "msg", "host"] });
+    const vs = new ViewState({
+      dsPath: { sourceId: { providerName: "localfs", resourceId: "qa.log" }, path: ["."] },
+      baseQuery: reltab.tableQuery("tbl_0001"),
+      baseSchema: schema,
+      viewParams: vp,
+      initialViewParams: vp,
+      dataView: {
+        getLength: () => sampleRows.length,
+        getItem: (i) => sampleRows[i] || null,
+      },
+    });
+
+    await withDomShim(async ({ container, render, click }) => {
+      const stateRef = oneref.mkRef(
+        new AppState({
+          activity: "Parse",
+          regexDialogOpen: true,
+          parseTargetCol: "msg",
+          viewState: vs,
+        })
+      );
+
+      render(
+        React.createElement(ParseSidebar, {
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+        })
+      );
+
+      assert.strictEqual(container.querySelector(".bp4-dialog"), null, "Must never render Blueprint Dialog");
+      const shell = container.querySelector(".pulex-parse-sidebar-shell");
+      assert.ok(shell && shell.classList.contains("sidebar-expanded"));
+      assert.strictEqual(shell.style.width, "460px");
+
+      const closeBtn = container.querySelector(".pulex-parse-close-btn");
+      assert.ok(closeBtn, "Parse header must render .pulex-parse-close-btn");
+      assert.strictEqual(closeBtn.getAttribute("aria-label"), "Close Parse Sidebar");
+      assert.ok(closeBtn.textContent.includes("×"));
+
+      const footer = container.querySelector(".pulex-parse-footer");
+      assert.ok(footer, "ParseSidebar must render .pulex-parse-footer when columns exist");
+      const resetBtn = footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Reset");
+      const applyBtn = footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Apply");
+      assert.ok(resetBtn, "Footer must render Reset button");
+      assert.ok(applyBtn, "Footer must render Apply button");
+      assert.strictEqual(
+        container.querySelector("#minSourceSelect")?.value,
+        "msg",
+        "ParseSidebar must pre-select appState.parseTargetCol"
+      );
+      const minimalTopBar = container.querySelector("#minimalTopBar");
+      const topBarInnerFlex = minimalTopBar?.children?.[0];
+      assert.ok(
+        topBarInnerFlex &&
+          (topBarInnerFlex.style.minWidth === 0 ||
+            topBarInnerFlex.style.minWidth === "0" ||
+            topBarInnerFlex.style.minWidth === "0px") &&
+          topBarInnerFlex.style.maxWidth === "100%",
+        'FormatConfigStrip inner flex wrapper must apply minWidth: 0 and maxWidth: "100%"'
+      );
+      assert.strictEqual(
+        applyBtn.classList.contains("bp4-disabled"),
+        false,
+        "Apply button must be enabled when sample KV columns are discovered"
+      );
+
+      // Switch to Regex mode (#ntab-adv) and then click Reset -> restores Visual mode (#ntab-simple) & defaults
+      const visualTab = container.querySelector("#ntab-simple");
+      const regexTab = container.querySelector("#ntab-adv");
+      assert.ok(visualTab && regexTab);
+      assert.strictEqual(visualTab.classList.contains("is-active"), true);
+      assert.strictEqual(regexTab.classList.contains("is-active"), false);
+
+      click(regexTab);
+      assert.strictEqual(container.querySelector("#ntab-adv").classList.contains("is-active"), true);
+      assert.strictEqual(container.querySelector("#ntab-simple").classList.contains("is-active"), false);
+
+      click(footer.querySelectorAll("button").find((b) => b.textContent.trim() === "Reset"));
+      assert.strictEqual(
+        container.querySelector("#ntab-simple").classList.contains("is-active"),
+        true,
+        "Reset must restore Visual mode (#ntab-simple)"
+      );
+      assert.strictEqual(
+        container.querySelector("#ntab-adv").classList.contains("is-active"),
+        false
+      );
+      assert.strictEqual(container.querySelector("#minFormatSelect")?.value, "kv");
+
+      // Header × close button closes Parse sidebar and clears parseTargetCol
+      click(closeBtn);
+      const closedState = oneref.mutableGet(stateRef);
+      assert.strictEqual(closedState.activity, "None");
+      assert.strictEqual(closedState.regexDialogOpen, false);
+      assert.strictEqual(closedState.parseTargetCol, null);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SECTION 7: English-Only Public Language Policy
+  // -------------------------------------------------------------------------
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 7: English-Only Public Language Policy ---${RESET}`);
+
+  test("7.1 Zero Vietnamese diacritical characters across src/, packages/, src-tauri/, less/, tests/, and tokens.css", () => {
     const vnRegex = new RegExp(
       "[\\u00C0-\\u00C3\\u00C8-\\u00CA\\u00CC-\\u00CD\\u00D2-\\u00D5\\u00D9-\\u00DA\\u00DD" +
         "\\u00E0-\\u00E3\\u00E8-\\u00EA\\u00EC-\\u00ED\\u00F2-\\u00F5\\u00F9-\\u00FA\\u00FD" +

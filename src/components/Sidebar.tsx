@@ -6,6 +6,7 @@ export interface SidebarProps {
   expanded: boolean;
   children: React.ReactNode;
   initialWidth?: number;
+  minWidth?: number;
   className?: string;
 }
 
@@ -13,6 +14,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   expanded,
   children,
   initialWidth = 340,
+  minWidth = 220,
   className,
 }) => {
   const [width, setWidth] = useState<number>(initialWidth);
@@ -45,6 +47,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new Event("resize"));
+    }
+  }, [expanded]);
+
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
@@ -60,7 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (!isDraggingRef.current) return;
         const delta = moveEvent.clientX - startXRef.current;
         const maxWidth = Math.min(window.innerWidth * 0.75, 850);
-        const newWidth = Math.max(220, Math.min(maxWidth, startWidthRef.current + delta));
+        const newWidth = Math.max(minWidth, Math.min(maxWidth, startWidthRef.current + delta));
         setWidth(newWidth);
         window.dispatchEvent(new Event("resize"));
       };
@@ -81,7 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       window.addEventListener("blur", handleMouseUp);
       document.addEventListener("mouseleave", handleMouseUp);
     },
-    [width, stopResizing]
+    [width, minWidth, stopResizing]
   );
 
   const handleDoubleClick = useCallback(() => {

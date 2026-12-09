@@ -133,7 +133,7 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
   return (
     <>
       <div style={{ display: "flex", gap: "8px", alignItems: "flex-end", marginBottom: "8px" }}>
-        <div style={{ flex: 1 }}>
+        <div style={{ flex: 1, minWidth: 0, maxWidth: "100%" }}>
           <label
             style={{
               display: "flex",
@@ -228,6 +228,7 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
           style={{
             maxHeight: "200px",
             overflowY: "auto",
+            overflowX: "auto",
             border: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)",
             borderRadius: "6px",
             background: "var(--md-sys-color-surface-container-low, #ffffff)",

@@ -49,6 +49,8 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
     ? activityButton("DataSource", "database")
     : null;
 
+  const isParseOpen = activity === "Parse" || Boolean(appState?.regexDialogOpen);
+
   return (
     <div className={"activityBar"}>
       {dataSourceButton}
@@ -57,8 +59,11 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
       <Button
         icon={<ParseSplitIcon size={16} />}
         minimal={true}
+        active={isParseOpen}
+        className="parse-activity-btn"
+        aria-label="Parse Columns"
         title="Pulex Parse - Universal Column Extractor & Parser"
-        onClick={() => actions.setParseDialogOpen(true, stateRef)}
+        onClick={() => actions.setActivity(isParseOpen ? "None" : "Parse", stateRef)}
       />
       <div
         style={{

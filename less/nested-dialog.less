@@ -183,9 +183,12 @@
     outline: none;
     transition: border-color 120ms ease;
 
-    &:focus {
+    &:focus,
+    &:focus-visible {
       border-color: var(--md-sys-color-outline, #64748b);
-      outline: none;
+      outline: none !important;
+      outline-offset: 0 !important;
+      box-shadow: none !important;
     }
   }
 
@@ -240,6 +243,7 @@
   .nested-table-scroll-wrap {
     max-height: 320px;
     overflow-y: auto;
+    overflow-x: auto;
     border: 1px solid var(--md-sys-color-outline-variant, #cbd5e1);
     border-radius: 4px;
     background: var(--md-sys-color-surface, #ffffff);
@@ -443,6 +447,19 @@
       font-style: italic;
     }
   }
+}
+
+.sample-scan-controller button:focus,
+.sample-scan-controller button:focus-visible,
+.nested-fields-table-container button:focus,
+.nested-fields-table-container button:focus-visible,
+.nested-fields-table-container input:focus,
+.nested-fields-table-container input:focus-visible,
+.nested-fields-table-container select:focus,
+.nested-fields-table-container select:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
 }
 
 @keyframes fadeIn {

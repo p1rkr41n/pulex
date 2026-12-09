@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   DialogFormatType,
   DiscoveredJsonLeaf,
@@ -78,7 +78,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
         fontSize: "12px",
       }}
     >
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
         <span>Extract from</span>
         <select
           id="minSourceSelect"
@@ -93,6 +93,8 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             color: "var(--md-sys-color-on-surface, #0f172a)",
             cursor: "pointer",
             outline: "none",
+            minWidth: 0,
+            maxWidth: "100%",
           }}
         >
           {columns.map((c) => (
@@ -113,6 +115,8 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             color: "var(--md-sys-color-on-surface, #0f172a)",
             cursor: "pointer",
             outline: "none",
+            minWidth: 0,
+            maxWidth: "100%",
           }}
         >
           <option value="kv">Key=Value</option>
@@ -199,7 +203,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
       </div>
 
       {/* Rules Popover for advanced quote / header rules */}
-      <div style={{ position: "relative" }}>
+      <div style={{ position: "relative", marginLeft: "auto" }}>
         <button
           type="button"
           onClick={() => setIsRulesOpen(!isRulesOpen)}
@@ -234,7 +238,8 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
               position: "absolute",
               right: 0,
               top: "calc(100% + 6px)",
-              width: "280px",
+              width: "260px",
+              maxWidth: "calc(100vw - 48px)",
               backgroundColor: "var(--md-sys-color-surface-container-high, #ffffff)",
               borderRadius: "8px",
               boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--md-sys-color-outline-variant, rgba(255, 255, 255, 0.1))",
@@ -362,14 +367,14 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
 
   return (
     <div style={{ marginBottom: "8px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
         <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)", margin: 0 }}>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--md-sys-color-on-surface-variant, #64748b)">
             <path d="M0 2h16v2H0V2zm0 4h16v2H0V6zm0 4h10v2H0v-2zm0 4h8v2H0v-2z" />
           </svg>
           <span>Sample Event:</span>
         </label>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
+        <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
           <span>
             Row <strong style={{ color: "var(--md-sys-color-primary, #0284c7)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
           </span>
@@ -449,6 +454,7 @@ export interface SimpleParsePanelProps {
   realUnmatchedLines: UnmatchedSampleLine[];
   unmatchedOpen: boolean;
   onCloseUnmatched: () => void;
+  resetSignal?: number;
 }
 
 export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
@@ -472,6 +478,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   realUnmatchedLines,
   unmatchedOpen,
   onCloseUnmatched,
+  resetSignal = 0,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortKey, setSortKey] = useState<SortKeyType>("fill");
@@ -481,9 +488,18 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   const [sqlExpanded, setSqlExpanded] = useState<boolean>(false);
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
   const [copiedUnmatched, setCopiedUnmatched] = useState<boolean>(false);
+  const lastResetSignalRef = useRef<number>(resetSignal);
 
   // Universal Multi-Row Candidate Discovery Engine with strX Fallback
   useEffect(() => {
+    const isResetTriggered = resetSignal !== lastResetSignalRef.current;
+    if (isResetTriggered) {
+      lastResetSignalRef.current = resetSignal;
+      setSearchQuery("");
+      setEditingRowId(null);
+      setSortKey("fill");
+      setSortAsc(false);
+    }
     const samplesToScan = sampleList.length > 0 ? sampleList : [sampleText];
     const candidates: ExtractionRow[] = [];
     const baseStrOffset = getMaxStrIndex(columns);
@@ -740,6 +756,9 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
 
     // Preserve edited custom names & types, and user-added custom rows
     onSimpleRowsChange((prevRows) => {
+      if (isResetTriggered) {
+        return candidates;
+      }
       const prevMap = new Map(prevRows.map((r) => [String(r.sourceKeyOrIdx), r]));
       const updatedCandidates = candidates.map((c) => {
         const existing = prevMap.get(String(c.sourceKeyOrIdx));
@@ -777,6 +796,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
     columns,
     firstRowIsHeader,
     onSimpleRowsChange,
+    resetSignal,
   ]);
 
   // Live DuckDB SQL Preview Statement Generation
@@ -1061,8 +1081,8 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   return (
     <div>
       {/* Column Search & Action Toolbar */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignContent: "center", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignContent: "center", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", flex: 1, minWidth: 0 }}>
           <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--md-sys-color-on-surface, #475569)" }}>
             Discovered Fields ({simpleRows.length})
           </span>
@@ -1147,7 +1167,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
       </div>
 
       {/* Enhanced Mapping Grid with Click-to-Sort Columns */}
-      <div style={{ maxHeight: "280px", overflowY: "auto", border: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)", borderRadius: "6px", background: "var(--md-sys-color-surface-container-low, #ffffff)" }}>
+      <div style={{ maxHeight: "280px", overflowY: "auto", overflowX: "auto", border: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)", borderRadius: "6px", background: "var(--md-sys-color-surface-container-low, #ffffff)" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
           <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "var(--md-sys-color-surface-container, #ffffff)" }}>
             <tr style={{ background: "var(--md-sys-color-surface-container, #ffffff)", borderBottom: "1px solid var(--md-sys-color-outline-variant, #e2e8f0)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -1256,7 +1276,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                             fontSize: "11px",
                             fontWeight: 600,
                             padding: "2px 6px",
-                            border: "1px solid var(--md-sys-color-primary, #0284c7)",
+                            border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
                             borderRadius: "3px",
                             outline: "none",
                             width: "160px",

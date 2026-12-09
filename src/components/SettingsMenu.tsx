@@ -34,7 +34,7 @@ import {
   zoomReset,
 } from "../appCommands";
 
-export type SettingsTabId = "general" | "file" | "view" | "help";
+export type SettingsTabId = "file" | "view" | "help";
 
 export interface SettingsMenuProps {
   expanded?: boolean;
@@ -49,7 +49,6 @@ export const SETTINGS_TABS: ReadonlyArray<{
   label: string;
   icon: IconName;
 }> = [
-  { id: "general", label: "General", icon: "cog" },
   { id: "file", label: "File", icon: "document" },
   { id: "view", label: "View", icon: "eye-open" },
   { id: "help", label: "Help", icon: "help" },
@@ -65,7 +64,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   const [theme, toggleTheme] = useToadTheme();
   const [zoomPercent, setZoomPercent] = useState<number>(() => getZoomPercent());
   const [activeTab, setActiveTab] = useState<SettingsTabId>(
-    defaultTab ?? "general"
+    defaultTab ?? "file"
   );
   const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>(
     {}
@@ -103,47 +102,23 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     const currentIndex = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
     const idx = currentIndex >= 0 ? currentIndex : 0;
 
-    if (e.key === "ArrowUp") {
+    if (e.key === "ArrowRight") {
       e.preventDefault();
       activateTabAtIndex(idx + 1);
-    } else if (e.key === "ArrowDown") {
+    } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       activateTabAtIndex(idx - 1);
     } else if (e.key === "Home") {
       e.preventDefault();
-      activateTabAtIndex(SETTINGS_TABS.length - 1);
+      activateTabAtIndex(0);
     } else if (e.key === "End") {
       e.preventDefault();
-      activateTabAtIndex(0);
+      activateTabAtIndex(SETTINGS_TABS.length - 1);
     }
   };
 
   const renderMenuItems = () => {
     switch (activeTab) {
-      case "general":
-        return (
-          <>
-            <MenuItem
-              icon={theme === "dark" ? <SunIcon size={16} /> : "moon"}
-              text={
-                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
-              }
-              labelElement={
-                <span className="pulex-theme-badge">
-                  {theme === "dark" ? "Dark" : "Light"}
-                </span>
-              }
-              onClick={toggleTheme}
-            />
-            <MenuDivider />
-            <MenuItem
-              icon="power"
-              text="Quit"
-              label="Alt+F4"
-              onClick={() => void quitApp()}
-            />
-          </>
-        );
       case "file":
         return (
           <>
@@ -271,40 +246,70 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         >
           <Menu className="pulex-settings-menu">{renderMenuItems()}</Menu>
         </div>
-        <div
-          className="pulex-settings-tabs"
-          role="tablist"
-          aria-orientation="vertical"
-          aria-label="Settings sections"
-          onKeyDown={handleTabListKeyDown}
-        >
-          {SETTINGS_TABS.map((tab) => {
-            const isActive = tab.id === activeTab;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el;
-                }}
-                type="button"
-                role="tab"
-                id={`pulex-settings-tab-${tab.id}`}
-                aria-selected={isActive}
-                aria-controls={`pulex-settings-tabpanel-${tab.id}`}
-                tabIndex={isActive ? 0 : -1}
-                data-settings-tab={tab.id}
-                className={`pulex-settings-tab${isActive ? " is-active" : ""}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <Icon
-                  icon={tab.icon}
-                  size={14}
-                  className="pulex-settings-tab-icon"
-                />
-                <span className="pulex-settings-tab-label">{tab.label}</span>
-              </button>
-            );
-          })}
+        <div className="pulex-settings-bottom">
+          <div
+            className="pulex-settings-tabs"
+            role="tablist"
+            aria-orientation="horizontal"
+            aria-label="Settings sections"
+            onKeyDown={handleTabListKeyDown}
+          >
+            {SETTINGS_TABS.map((tab) => {
+              const isActive = tab.id === activeTab;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`pulex-settings-tab-${tab.id}`}
+                  aria-selected={isActive}
+                  aria-controls={`pulex-settings-tabpanel-${tab.id}`}
+                  tabIndex={isActive ? 0 : -1}
+                  data-settings-tab={tab.id}
+                  className={`pulex-settings-tab${isActive ? " is-active" : ""}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <Icon
+                    icon={tab.icon}
+                    size={14}
+                    className="pulex-settings-tab-icon"
+                  />
+                  <span className="pulex-settings-tab-label">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="pulex-settings-actions">
+            <button
+              type="button"
+              className="pulex-settings-action-btn pulex-settings-theme-btn"
+              aria-label={
+                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+              }
+              title={
+                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+              }
+              onClick={toggleTheme}
+            >
+              {theme === "dark" ? (
+                <SunIcon size={15} />
+              ) : (
+                <Icon icon="moon" size={15} />
+              )}
+            </button>
+            <button
+              type="button"
+              className="pulex-settings-action-btn pulex-settings-quit-btn"
+              aria-label="Quit"
+              title="Quit (Alt+F4)"
+              onClick={() => void quitApp()}
+            >
+              <Icon icon="power" size={15} />
+            </button>
+          </div>
         </div>
       </div>
     </Sidebar>

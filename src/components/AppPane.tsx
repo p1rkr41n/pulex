@@ -36,7 +36,7 @@ import { GridPane, OpenURLFn } from "./GridPane";
 import { EventDetailSidebar } from "./EventDetailSidebar";
 import { DataRow } from "../PagedDataView";
 import { Footer, FooterControl } from "./Footer";
-import { RegexDialog } from "./RegexDialog";
+import { ParseSidebar } from "./RegexDialog";
 import * as actions from "../actions";
 import {
   AppState,
@@ -442,6 +442,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const { activity, exportBeginDialogOpen } = appState;
   const dataSourceExpanded = activity === "DataSource";
   const pivotPropsExpanded = activity === "Pivot";
+  const parseExpanded = activity === "Parse" || appState.regexDialogOpen;
   const settingsExpanded = activity === "Settings";
   let mainContents: JSX.Element | null = null;
   const showDataSources =
@@ -902,6 +903,11 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         />
         {dataSourceSidebar}
         {pivotSidebar}
+        <ParseSidebar
+          appState={appState}
+          stateRef={stateRef}
+          expanded={parseExpanded}
+        />
         <SettingsMenu
           expanded={settingsExpanded}
           activity={activity}
@@ -922,7 +928,6 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         appState={appState}
         stateRef={stateRef}
       />
-      <RegexDialog appState={appState} stateRef={stateRef} />
       <AboutDialog isOpen={aboutDialogOpen} onClose={closeAboutDialog} />
     </div>
   );

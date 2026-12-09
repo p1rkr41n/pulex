@@ -247,6 +247,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   ) : null;
 
   const vs = appState.viewState;
+  const isParseOpen = appState.activity === "Parse" || appState.regexDialogOpen;
   const currentPage = vs?.currentPage || 1;
   const pageSize = vs?.pageSize || 1000;
   const [inputPage, setInputPage] = useState<string>(String(currentPage));
@@ -461,8 +462,9 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             className="bp4-minimal parse-toggle-btn regex-toggle-btn"
             icon={<ParseSplitIcon size={14} />}
             text="Parse"
+            active={isParseOpen}
             title="Parse & Extract structured columns from semi-structured text (Key-Value, JSON, CSV, Regex)"
-            onClick={() => actions.setParseDialogOpen(true, stateRef)}
+            onClick={() => actions.setParseDialogOpen(!isParseOpen, stateRef)}
           />
           {expanded && (
             <Button

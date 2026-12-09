@@ -208,9 +208,25 @@ async fn test_debounce_strict_timing_and_cancellation() {
     let ws = handle_get_workspace(&state, json!({})).await.unwrap();
     assert_eq!(ws.projects.len(), 1);
 
-    // Delete all projects
+    // Delete all projects: must synchronously seed 1 clean Untitled-1 project (zero empty-workspace window)
     let del_all = handle_delete_all_projects(&state, json!({})).await.unwrap();
     assert!(del_all.success);
+
+    let ws_after_del_all = handle_get_workspace(&state, json!({})).await.unwrap();
+    assert_eq!(
+        ws_after_del_all.projects.len(),
+        1,
+        "handle_delete_all_projects must synchronously leave 1 clean Untitled-1 project"
+    );
+    assert_eq!(ws_after_del_all.projects[0].project_name, "Untitled-1");
+    assert_eq!(ws_after_del_all.projects[0].file_count, 0);
+    let remaining_pid = ws_after_del_all.projects[0].project_id.clone();
+
+    // Delete the remaining project via handle_delete_project to reach 0 projects and trigger 500ms debounce recovery
+    let del_last = handle_delete_project(&state, json!({ "projectId": remaining_pid }))
+        .await
+        .unwrap();
+    assert!(del_last.success);
 
     // Sample at T = 50ms: must be 0
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -232,8 +248,11 @@ async fn test_debounce_strict_timing_and_cancellation() {
     );
     assert_eq!(ws_t650.projects[0].project_name, "Untitled-1");
 
-    // 2. Test Cancellation: Delete all again, but create project at T=150ms (< 500ms)
-    handle_delete_all_projects(&state, json!({})).await.unwrap();
+    // 2. Test Cancellation: Delete the last remaining project, then create project at T=150ms (< 500ms)
+    let remaining_pid_2 = ws_t650.projects[0].project_id.clone();
+    handle_delete_project(&state, json!({ "projectId": remaining_pid_2 }))
+        .await
+        .unwrap();
     assert_eq!(handle_get_workspace(&state, json!({})).await.unwrap().projects.len(), 0);
 
     tokio::time::sleep(Duration::from_millis(150)).await;

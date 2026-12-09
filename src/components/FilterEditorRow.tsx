@@ -3,10 +3,10 @@ import * as reltab from "reltab";
 import { AppState } from "../AppState";
 // import type {Scalar} from '../reltab' // eslint-disable-line
 import { Button, NumericInput } from "@blueprintjs/core";
-import Select, { createFilter } from "react-select";
+import Select, { createFilter, components, MenuListProps } from "react-select";
 import AsyncSelect from "react-select/async";
 import { StateRef } from "oneref";
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { ViewState } from "../ViewState";
 import { defaultEvalQueryOptions } from "reltab";
 import { getOrLoadDistinctValues } from "../distinctCache";
@@ -232,6 +232,8 @@ export interface MultiTagPillInputProps {
   placeholder?: string;
   disabled?: boolean;
   distinctSuggestions?: string[];
+  onFocus?: () => void;
+  onOpen?: () => void;
   onChange: (nextValue: Option[]) => void;
 }
 
@@ -240,6 +242,8 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
   placeholder = "+ Type or paste list...",
   disabled = false,
   distinctSuggestions = [],
+  onFocus,
+  onOpen,
   onChange,
 }) => {
   const [inputText, setInputText] = useState("");
@@ -369,7 +373,11 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
               setShowMenu(true);
             }
           }}
-          onFocus={() => setShowMenu(true)}
+          onFocus={() => {
+            setShowMenu(true);
+            onFocus?.();
+            onOpen?.();
+          }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           onBlur={handleBlur}
@@ -401,6 +409,8 @@ export interface SingleValueSuggestInputProps {
   placeholder?: string;
   disabled?: boolean;
   distinctSuggestions?: string[];
+  onFocus?: () => void;
+  onOpen?: () => void;
   onChange: (val: string) => void;
 }
 
@@ -409,6 +419,8 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
   placeholder = "Value",
   disabled = false,
   distinctSuggestions = [],
+  onFocus,
+  onOpen,
   onChange,
 }) => {
   const [showMenu, setShowMenu] = useState(false);
@@ -447,7 +459,11 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
           onChange(v);
           setShowMenu(true);
         }}
-        onFocus={() => setShowMenu(true)}
+        onFocus={() => {
+          setShowMenu(true);
+          onFocus?.();
+          onOpen?.();
+        }}
         onBlur={() => setTimeout(() => setShowMenu(false), 200)}
         dir="auto"
       />
@@ -473,7 +489,98 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
 };
 
 
-export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
+interface ColumnSelectOption {
+  value: string;
+  label: string;
+  colType: string;
+}
+
+const MENU_VIRTUALIZE_THRESHOLD = 80;
+const MENU_ITEM_HEIGHT_PX = 30;
+const MENU_OVERSCAN_ITEMS = 5;
+const MENU_MAX_HEIGHT_PX = 240;
+
+const VirtualizedMenuList: React.FC<MenuListProps<ColumnSelectOption, false>> = (
+  props
+) => {
+  const { children, maxHeight, innerRef, innerProps } = props;
+  const items = React.Children.toArray(children);
+  const [scrollTop, setScrollTop] = useState<number>(0);
+
+  useEffect(() => {
+    setScrollTop(0);
+  }, [items.length]);
+
+  if (items.length <= MENU_VIRTUALIZE_THRESHOLD) {
+    return <components.MenuList {...props} />;
+  }
+
+  const containerMaxHeight = Math.min(
+    maxHeight || MENU_MAX_HEIGHT_PX,
+    MENU_MAX_HEIGHT_PX
+  );
+  const totalHeight = items.length * MENU_ITEM_HEIGHT_PX;
+  const visibleCount = Math.ceil(containerMaxHeight / MENU_ITEM_HEIGHT_PX);
+  const maxStart = Math.max(0, items.length - 1);
+  const startIdx = Math.min(
+    maxStart,
+    Math.max(
+      0,
+      Math.floor(scrollTop / MENU_ITEM_HEIGHT_PX) - MENU_OVERSCAN_ITEMS
+    )
+  );
+  const endIdx = Math.min(
+    items.length,
+    Math.max(
+      startIdx,
+      Math.floor(scrollTop / MENU_ITEM_HEIGHT_PX) +
+        visibleCount +
+        MENU_OVERSCAN_ITEMS
+    )
+  );
+  const offsetTop = startIdx * MENU_ITEM_HEIGHT_PX;
+
+  return (
+    <div
+      ref={innerRef}
+      {...innerProps}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      style={{
+        maxHeight: `${containerMaxHeight}px`,
+        overflowY: "auto",
+        position: "relative",
+        paddingTop: 0,
+        paddingBottom: 0,
+      }}
+    >
+      <div style={{ height: `${totalHeight}px`, position: "relative" }}>
+        <div
+          style={{
+            position: "absolute",
+            top: `${offsetTop}px`,
+            left: 0,
+            right: 0,
+          }}
+        >
+          {items.slice(startIdx, endIdx).map((child, idx) => (
+            <div
+              key={startIdx + idx}
+              style={{
+                height: `${MENU_ITEM_HEIGHT_PX}px`,
+                overflow: "hidden",
+                boxSizing: "border-box",
+              }}
+            >
+              {child}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   appState,
   stateRef,
   schema,
@@ -527,37 +634,85 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
   const [distinctSuggestions, setDistinctSuggestions] = useState<string[]>([]);
   const dbc = appState.viewState?.dbc;
   const dsPath = appState.viewState?.dsPath;
+  const isMountedRef = useRef<boolean>(true);
+  const distinctReqSeqRef = useRef<number>(0);
+  const loadedTargetRef = useRef<{
+    columnId: string;
+    dbc: any;
+    dsPath: any;
+  } | null>(null);
+  const loadingTargetRef = useRef<{
+    columnId: string;
+    dbc: any;
+    dsPath: any;
+  } | null>(null);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      distinctReqSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    distinctReqSeqRef.current += 1;
+    loadedTargetRef.current = null;
+    loadingTargetRef.current = null;
+    setDistinctSuggestions([]);
+  }, [columnId, dbc, dsPath]);
+
+  const loadDistinctSuggestions = useCallback(async () => {
     if (!columnId || !dbc || !dsPath) {
-      setDistinctSuggestions([]);
+      return;
+    }
+    const loaded = loadedTargetRef.current;
+    if (
+      loaded &&
+      loaded.columnId === columnId &&
+      loaded.dbc === dbc &&
+      loaded.dsPath === dsPath
+    ) {
+      return;
+    }
+    const loading = loadingTargetRef.current;
+    if (
+      loading &&
+      loading.columnId === columnId &&
+      loading.dbc === dbc &&
+      loading.dsPath === dsPath
+    ) {
       return;
     }
 
-    let isMounted = true;
-    (async () => {
-      try {
-        const tblName = await dbc.getTableName(dsPath);
-        if (!isMounted) return;
-        const vals = await getOrLoadDistinctValues(
-          dbc,
-          tblName,
-          columnId,
-          (updatedVals) => {
-            if (isMounted) setDistinctSuggestions(updatedVals);
+    const reqId = ++distinctReqSeqRef.current;
+    loadingTargetRef.current = { columnId, dbc, dsPath };
+
+    try {
+      const tblName = await dbc.getTableName(dsPath);
+      if (!isMountedRef.current || distinctReqSeqRef.current !== reqId) return;
+      const vals = await getOrLoadDistinctValues(
+        dbc,
+        tblName,
+        columnId,
+        (updatedVals) => {
+          if (isMountedRef.current && distinctReqSeqRef.current === reqId) {
+            setDistinctSuggestions(updatedVals);
           }
-        );
-        if (isMounted && vals && vals.length > 0) {
+        }
+      );
+      if (isMountedRef.current && distinctReqSeqRef.current === reqId) {
+        loadedTargetRef.current = { columnId, dbc, dsPath };
+        loadingTargetRef.current = null;
+        if (vals && vals.length > 0) {
           setDistinctSuggestions(vals);
         }
-      } catch (err) {
-        // ignore
       }
-    })();
-
-    return () => {
-      isMounted = false;
-    };
+    } catch {
+      if (distinctReqSeqRef.current === reqId) {
+        loadingTargetRef.current = null;
+      }
+    }
   }, [columnId, dbc, dsPath]);
 
   /* validate row and notify if valid */
@@ -635,34 +790,34 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     }
   };
 
-  interface ColumnSelectOption {
-    value: string;
-    label: string;
-    colType: string;
-  }
+  const colOptions: ColumnSelectOption[] = useMemo(() => {
+    const columnChoices = schema && schema.columns ? schema.columns : [];
+    return columnChoices.map((cid) => {
+      let colTypeName = "";
+      try {
+        colTypeName =
+          schema && schema.columnType ? schema.columnType(cid).sqlTypeName : "";
+      } catch {
+        colTypeName = "";
+      }
+      return {
+        value: cid,
+        label: schema && schema.displayName ? schema.displayName(cid) : cid,
+        colType: colTypeName,
+      };
+    });
+  }, [schema]);
 
-  const columnChoices = schema && schema.columns ? schema.columns : [];
-  const colOptions: ColumnSelectOption[] = columnChoices.map((cid) => {
-    let colTypeName = "";
-    try {
-      colTypeName = schema && schema.columnType ? schema.columnType(cid).sqlTypeName : "";
-    } catch {
-      colTypeName = "";
-    }
-    return {
-      value: cid,
-      label: schema && schema.displayName ? schema.displayName(cid) : cid,
-      colType: colTypeName,
-    };
-  });
-
-  const selectedColOpt =
-    colOptions.find((opt) => opt.value === columnId) ||
-    colOptions.find(
-      (opt) =>
-        columnId && opt.value.toLowerCase() === columnId.toLowerCase()
-    ) ||
-    null;
+  const selectedColOpt = useMemo(
+    () =>
+      colOptions.find((opt) => opt.value === columnId) ||
+      colOptions.find(
+        (opt) =>
+          columnId && opt.value.toLowerCase() === columnId.toLowerCase()
+      ) ||
+      null,
+    [colOptions, columnId]
+  );
 
   const handleColSelectChange = (selected: ColumnSelectOption | null) => {
     const nextColId = selected ? selected.value : null;
@@ -677,16 +832,14 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
       ...provided,
       background: "var(--md-sys-color-surface-container-low, #fff)",
       borderColor: state.isFocused
-        ? "var(--md-sys-color-primary, #137cbd)"
+        ? "var(--md-sys-color-outline, #64748b)"
         : "var(--md-sys-color-outline-variant, #ced9e0)",
       minHeight: "28px",
       height: "28px",
       fontSize: "12px",
-      boxShadow: state.isFocused
-        ? "0 0 0 1px var(--md-sys-color-primary, #137cbd)"
-        : "none",
+      boxShadow: "none",
       "&:hover": {
-        borderColor: "var(--md-sys-color-primary, #137cbd)",
+        borderColor: "var(--md-sys-color-outline, #64748b)",
       },
     }),
     valueContainer: (provided: any) => ({
@@ -793,6 +946,7 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
           </div>
         )}
         styles={colSelectStyles}
+        components={{ MenuList: VirtualizedMenuList }}
       />
     </div>
   );
@@ -878,6 +1032,8 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
             value={compVal}
             disabled={valDisabled}
             distinctSuggestions={distinctSuggestions}
+            onFocus={loadDistinctSuggestions}
+            onOpen={loadDistinctSuggestions}
             onChange={(nextPills) => handleSelectChange(nextPills)}
           />
         );
@@ -887,6 +1043,8 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
             value={String(compVal)}
             disabled={valDisabled}
             distinctSuggestions={distinctSuggestions}
+            onFocus={loadDistinctSuggestions}
+            onOpen={loadDistinctSuggestions}
             onChange={(nextVal) => handleValueChange(nextVal)}
           />
         );
@@ -943,3 +1101,5 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     </div>
   );
 };
+
+export const FilterEditorRow = React.memo(FilterEditorRowInner);

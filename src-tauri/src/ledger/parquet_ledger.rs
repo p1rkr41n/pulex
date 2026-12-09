@@ -82,6 +82,123 @@ pub fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").to_lowercase()
 }
 
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{}", rest))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let stripped = strip_windows_verbatim_prefix(path);
+    let mut out = PathBuf::new();
+    for comp in stripped.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::Normal(_) => {
+                out.push(comp.as_os_str());
+            }
+        }
+    }
+    out
+}
+
+fn resolve_path_for_containment(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let abs_input = if path.is_relative() {
+        std::env::current_dir().ok()?.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    if let Ok(canon) = fs::canonicalize(&abs_input) {
+        return Some(strip_windows_verbatim_prefix(&canon));
+    }
+
+    enum TailSeg {
+        Normal(std::ffi::OsString),
+        Parent,
+    }
+
+    let mut tail_segments: Vec<TailSeg> = Vec::new();
+    let mut cursor = abs_input.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cursor) {
+            let mut resolved = strip_windows_verbatim_prefix(&canon);
+            for seg in tail_segments.iter().rev() {
+                match seg {
+                    TailSeg::Parent => {
+                        if !resolved.pop() {
+                            return None;
+                        }
+                    }
+                    TailSeg::Normal(name) => {
+                        resolved.push(name);
+                    }
+                }
+            }
+            return Some(resolved);
+        }
+
+        let last = cursor.components().next_back();
+        match last {
+            Some(std::path::Component::Normal(name)) => {
+                tail_segments.push(TailSeg::Normal(name.to_os_string()));
+                cursor = cursor.parent()?;
+            }
+            Some(std::path::Component::ParentDir) => {
+                tail_segments.push(TailSeg::Parent);
+                cursor = cursor.parent()?;
+            }
+            Some(std::path::Component::CurDir) => {
+                cursor = cursor.parent()?;
+            }
+            _ => {
+                return Some(normalize_lexical_path(&abs_input));
+            }
+        }
+    }
+}
+
+/// Returns `true` only if `target` resolves strictly inside `dir` (never equal to `dir`,
+/// rejecting `..` traversals and symlinks/junctions escaping `dir`).
+pub fn is_path_strictly_inside_dir(target: &Path, dir: &Path) -> bool {
+    let Some(resolved_target) = resolve_path_for_containment(target) else {
+        return false;
+    };
+    let Some(resolved_dir) = resolve_path_for_containment(dir) else {
+        return false;
+    };
+
+    #[cfg(windows)]
+    {
+        let t_comps: Vec<String> = resolved_target
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        let d_comps: Vec<String> = resolved_dir
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        t_comps.len() > d_comps.len() && t_comps[..d_comps.len()] == d_comps[..]
+    }
+    #[cfg(not(windows))]
+    {
+        resolved_target.starts_with(&resolved_dir) && resolved_target != resolved_dir
+    }
+}
+
 /// Canonical deterministic 32-bit FNV-1a + size/mtime_ms cache fingerprint shared across
 /// `ParquetLedger`, `IngestionScheduler`, and `commands::query`.
 #[inline]
@@ -194,7 +311,7 @@ pub struct ParquetLedger {
     pub temp_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub state: Arc<RwLock<LedgerState>>,
-    write_lock: Arc<Mutex<()>>,
+    pub write_lock: Arc<Mutex<()>>,
     debounce_cancel: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     app_handle: Arc<std::sync::RwLock<Option<tauri::AppHandle>>>,
 }
@@ -310,6 +427,30 @@ impl ParquetLedger {
             });
         }
 
+        // Synthesize virtual `orphan_prj` for live files whose project_id is absent from `state.projects`
+        let mut orphan_count = 0usize;
+        let mut orphan_total_bytes = 0u64;
+        for f in state.files.values() {
+            if f.status != "DELETED" && !state.projects.contains_key(&f.project_id) {
+                orphan_count += 1;
+                orphan_total_bytes += f.file_size.max(0) as u64;
+            }
+        }
+        if orphan_count > 0 {
+            projects.push(ProjectWorkspaceProjectDto {
+                project_id: "orphan_prj".to_string(),
+                project_name: "Orphaned Files".to_string(),
+                status: "ACTIVE".to_string(),
+                created_at: 0,
+                is_orphan: Some(true),
+                file_count: orphan_count,
+                total_bytes: orphan_total_bytes,
+                id: Some("orphan_prj".to_string()),
+                name: Some("Orphaned Files".to_string()),
+                files_count: Some(orphan_count),
+            });
+        }
+
         // Sort projects by createdAt ascending
         projects.sort_by_key(|p| p.created_at);
 
@@ -317,7 +458,9 @@ impl ParquetLedger {
             state.active_project_id.clone()
         } else {
             projects
-                .first()
+                .iter()
+                .find(|p| p.project_id != "orphan_prj")
+                .or_else(|| projects.first())
                 .map(|p| p.project_id.clone())
                 .unwrap_or_default()
         };
@@ -343,9 +486,18 @@ impl ParquetLedger {
     pub async fn get_project_files(&self, project_id: &str) -> Vec<ProjectWorkspaceFileDto> {
         let state = self.state.read().await;
         let mut files = Vec::new();
+        let want_orphans = project_id == "orphan_prj";
 
         for f in state.files.values() {
-            if f.project_id == project_id && f.status != "DELETED" {
+            if f.status == "DELETED" {
+                continue;
+            }
+            let matches = if want_orphans {
+                f.project_id == "orphan_prj" || !state.projects.contains_key(&f.project_id)
+            } else {
+                f.project_id == project_id
+            };
+            if matches {
                 files.push(ProjectWorkspaceFileDto {
                     file_path: f.file_path.clone(),
                     file_name: f.file_name.clone(),
@@ -910,13 +1062,22 @@ impl ParquetLedger {
             state.files.remove(&norm);
         }
 
-        // Delete cached parquet if exists
+        // Delete cached parquet only if strictly inside `self.temp_dir` (never delete external user files)
         if !parquet_path.is_empty() {
-            let path = PathBuf::from(parquet_path);
-            if path.exists() {
-                tokio::task::spawn_blocking(move || {
-                    let _ = fs::remove_file(path);
-                });
+            let path = PathBuf::from(&parquet_path);
+            if is_path_strictly_inside_dir(&path, &self.temp_dir) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if path.exists() {
+                        let _ = fs::remove_file(path);
+                    }
+                })
+                .await;
+            } else {
+                tracing::info!(
+                    target: "pulex::ledger",
+                    path = %path.display(),
+                    "Skipping deletion of external parquet outside temp_dir"
+                );
             }
         }
 
@@ -952,7 +1113,9 @@ impl ParquetLedger {
         {
             let state = self.state.read().await;
             for f in state.files.values() {
-                if f.project_id == "orphan_prj" {
+                if f.status != "DELETED"
+                    && (f.project_id == "orphan_prj" || !state.projects.contains_key(&f.project_id))
+                {
                     let ev = LedgerEvent {
                         event_id: generate_uuid_v4(),
                         event_type: "FILE_MODIFIED".to_string(),
@@ -1161,6 +1324,7 @@ impl ParquetLedger {
         }
 
         let state_arc = self.state.clone();
+        let write_lock_arc = self.write_lock.clone();
         let ledger_path = self.ledger_path.clone();
         let backup_path = self.backup_path.clone();
         let temp_dir = self.temp_dir.clone();
@@ -1169,10 +1333,15 @@ impl ParquetLedger {
         tokio::spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {
-                    let mut created_pid = None;
-                    {
-                        let mut state = state_arc.write().await;
-                        if state.projects.is_empty() {
+                    let created_pid = {
+                        let _write_guard = write_lock_arc.lock().await;
+                        let is_empty = {
+                            let state = state_arc.read().await;
+                            state.projects.is_empty()
+                        };
+                        if !is_empty {
+                            None
+                        } else {
                             let new_id = generate_project_id();
                             let now_ms = current_time_ms();
                             let ev = LedgerEvent {
@@ -1193,30 +1362,40 @@ impl ParquetLedger {
                                 duration_ms: None,
                                 metadata_json: Some("{}".to_string()),
                             };
-                            let prj_dir = temp_dir.join(&new_id);
-                            let _ = fs::create_dir_all(&prj_dir);
 
+                            let prj_dir = temp_dir.join(&new_id);
                             let lp = ledger_path.clone();
                             let bp = backup_path.clone();
                             let ev_clone = ev.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
+                            let write_res = tokio::task::spawn_blocking(move || {
+                                let _ = fs::create_dir_all(&prj_dir);
                                 write_events_to_parquet(&lp, &bp, &[ev_clone])
-                            }).await;
+                            })
+                            .await;
 
-                            state.projects.insert(
-                                new_id.clone(),
-                                ProjectInfo {
-                                    project_id: new_id.clone(),
-                                    project_name: "Untitled-1".to_string(),
-                                    status: "READY".to_string(),
-                                    created_at: now_ms,
-                                    is_orphan: false,
-                                },
-                            );
-                            state.active_project_id = new_id.clone();
-                            created_pid = Some(new_id);
+                            if matches!(write_res, Ok(Ok(()))) {
+                                let mut state = state_arc.write().await;
+                                if state.projects.is_empty() {
+                                    state.projects.insert(
+                                        new_id.clone(),
+                                        ProjectInfo {
+                                            project_id: new_id.clone(),
+                                            project_name: "Untitled-1".to_string(),
+                                            status: "READY".to_string(),
+                                            created_at: now_ms,
+                                            is_orphan: false,
+                                        },
+                                    );
+                                    state.active_project_id = new_id.clone();
+                                    Some(new_id)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
                         }
-                    }
+                    };
 
                     if let Some(pid) = created_pid {
                         if let Ok(guard) = app_handle_arc.read() {
@@ -1843,6 +2022,173 @@ mod tests {
         assert_eq!(projects[0].file_count, 0);
         assert_eq!(active_id, projects[0].project_id);
         assert_eq!(ledger.get_active_project_id().await, active_id);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_p01_remove_file_preserves_external_parquet_and_deletes_internal_cache() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "pulex_ledger_p01_{}_{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        let app_data_dir = base_dir.join("app_data");
+        let outside_dir = base_dir.join("outside_user_data");
+        let _ = fs::create_dir_all(&app_data_dir);
+        let _ = fs::create_dir_all(&outside_dir);
+
+        let ledger = ParquetLedger::new(app_data_dir.clone());
+        let pid = ledger.create_project("P01", None).await.expect("create P01");
+
+        // 1. External parquet outside temp_dir must NOT be deleted when removed from project
+        let external_pq = outside_dir.join("sensitive.parquet");
+        fs::write(&external_pq, b"PAR1_EXTERNAL").expect("write external parquet");
+        assert!(is_path_strictly_inside_dir(&external_pq, &ledger.temp_dir) == false);
+
+        // Traversal and equal-dir checks
+        let traversal = ledger.temp_dir.join("..").join("outside_user_data").join("sensitive.parquet");
+        assert!(!is_path_strictly_inside_dir(&traversal, &ledger.temp_dir));
+        assert!(!is_path_strictly_inside_dir(&ledger.temp_dir, &ledger.temp_dir));
+
+        let ext_str = external_pq.to_string_lossy().to_string();
+        ledger
+            .add_files_to_project(&pid, vec![ext_str.clone()])
+            .await
+            .expect("add external parquet");
+
+        ledger
+            .remove_file_from_project(&pid, &ext_str)
+            .await
+            .expect("remove external parquet from ledger");
+        assert!(
+            external_pq.exists(),
+            "External user .parquet file outside temp_dir must be preserved on disk"
+        );
+        assert!(ledger.get_project_files(&pid).await.is_empty());
+
+        // 2. Internal cached parquet strictly inside temp_dir MUST be deleted when removed
+        let internal_src = outside_dir.join("raw_events.csv");
+        fs::write(&internal_src, b"a,b\n1,2\n").expect("write csv");
+        let src_str = internal_src.to_string_lossy().to_string();
+        let added = ledger
+            .add_files_to_project(&pid, vec![src_str.clone()])
+            .await
+            .expect("add csv");
+        let internal_pq = PathBuf::from(&added[0].parquet_path);
+        assert!(is_path_strictly_inside_dir(&internal_pq, &ledger.temp_dir));
+        if let Some(parent) = internal_pq.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&internal_pq, b"PAR1_INTERNAL_CACHE").expect("write internal cache");
+        assert!(internal_pq.exists());
+
+        ledger
+            .remove_file_from_project(&pid, &src_str)
+            .await
+            .expect("remove cached csv from ledger");
+        assert!(
+            !internal_pq.exists(),
+            "Internal cached .parquet inside temp_dir must be deleted on removal"
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_orphan_prj_synthesis_and_listing() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_ledger_orphan_{}_{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let ledger = ParquetLedger::new(tmp_dir.clone());
+        let active_pid = ledger.create_project("Main", None).await.expect("create Main");
+
+        // Inject two orphan files: one with missing project_id, one with explicit "orphan_prj"
+        {
+            let mut st = ledger.state.write().await;
+            st.files.insert(
+                "c:/orphans/a.csv".to_string(),
+                FileInfo {
+                    file_id: "f_orph_1".to_string(),
+                    file_path: "C:/orphans/a.csv".to_string(),
+                    file_name: "a.csv".to_string(),
+                    project_id: "deleted_proj_id".to_string(),
+                    project_name: String::new(),
+                    file_size: 120,
+                    row_count: 5,
+                    status: "READY".to_string(),
+                    parquet_path: String::new(),
+                    source_mtime: 100,
+                    folder_root: None,
+                    folder_name: None,
+                    rel_path: None,
+                },
+            );
+            st.files.insert(
+                "c:/orphans/b.csv".to_string(),
+                FileInfo {
+                    file_id: "f_orph_2".to_string(),
+                    file_path: "C:/orphans/b.csv".to_string(),
+                    file_name: "b.csv".to_string(),
+                    project_id: "orphan_prj".to_string(),
+                    project_name: String::new(),
+                    file_size: 80,
+                    row_count: 3,
+                    status: "READY".to_string(),
+                    parquet_path: String::new(),
+                    source_mtime: 100,
+                    folder_root: None,
+                    folder_name: None,
+                    rel_path: None,
+                },
+            );
+            st.files.insert(
+                "c:/orphans/deleted.csv".to_string(),
+                FileInfo {
+                    file_id: "f_orph_del".to_string(),
+                    file_path: "C:/orphans/deleted.csv".to_string(),
+                    file_name: "deleted.csv".to_string(),
+                    project_id: "deleted_proj_id".to_string(),
+                    project_name: String::new(),
+                    file_size: 999,
+                    row_count: 1,
+                    status: "DELETED".to_string(),
+                    parquet_path: String::new(),
+                    source_mtime: 100,
+                    folder_root: None,
+                    folder_name: None,
+                    rel_path: None,
+                },
+            );
+        }
+
+        let (active_id, projects) = ledger.get_workspace().await;
+        assert_eq!(active_id, active_pid);
+        let orphan_dto = projects
+            .iter()
+            .find(|p| p.project_id == "orphan_prj")
+            .expect("Virtual orphan_prj must be synthesized in get_workspace");
+        assert_eq!(orphan_dto.project_name, "Orphaned Files");
+        assert_eq!(orphan_dto.id.as_deref(), Some("orphan_prj"));
+        assert_eq!(orphan_dto.name.as_deref(), Some("Orphaned Files"));
+        assert_eq!(orphan_dto.is_orphan, Some(true));
+        assert_eq!(orphan_dto.file_count, 2);
+        assert_eq!(orphan_dto.files_count, Some(2));
+        assert_eq!(orphan_dto.total_bytes, 200);
+
+        let orphan_files = ledger.get_project_files("orphan_prj").await;
+        assert_eq!(orphan_files.len(), 2);
+
+        let moved = ledger
+            .move_orphan_files(Some(active_pid.clone()))
+            .await
+            .expect("move orphan files");
+        assert_eq!(moved, 2);
+        assert!(ledger.get_project_files("orphan_prj").await.is_empty());
+        assert_eq!(ledger.get_project_files(&active_pid).await.len(), 2);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

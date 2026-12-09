@@ -152,7 +152,8 @@ body.col-resizing * {
   word-break: break-word !important;
   background: #ffffff !important;
   color: #0f172a !important;
-  border: 1px solid #0284c7 !important;
+  border: 1px solid var(--md-sys-color-outline, #64748b) !important;
+  outline: none !important;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15) !important;
   border-radius: 3px;
   padding: 3px 6px !important;
@@ -333,7 +334,7 @@ body.bp4-overlay-open {
 
   .slickgrid-container .slick-row .slick-cell.selected {
     background-color: rgba(138, 180, 248, 0.22) !important;
-    outline: 1px solid var(--md-sys-color-primary, #8ab4f8);
+    outline: none !important;
   }
 
   .slick-viewport {
@@ -373,7 +374,8 @@ body.bp4-overlay-open {
 
   .slick-cell.slick-cell-active-expanded {
     background: var(--md-sys-color-surface-container-high, #25262c) !important;
-    border: 1px solid var(--md-sys-color-primary, #38bdf8) !important;
+    border: 1px solid var(--md-sys-color-outline, #8e918f) !important;
+    outline: none !important;
     color: var(--md-sys-color-on-surface, #e3e3e8) !important;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5) !important;
 

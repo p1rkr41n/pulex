@@ -390,18 +390,96 @@ html, body, .toad-app-pane, .tad-app-pane {
 }
 
 /* ==========================================================================
-   Keyboard Accessibility & Reduced Motion Safeguards
+   Zero Blue Focus Outlines & Post-Blueprint Overrides (Light & Dark)
    ========================================================================== */
+*:focus,
+*:focus-visible,
+button:focus,
 button:focus-visible,
+a:focus,
 a:focus-visible,
+input:focus,
 input:focus-visible,
+select:focus,
 select:focus-visible,
+textarea:focus,
 textarea:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--md-sys-color-primary, #1a73e8);
-  outline-offset: 1px;
+[tabindex]:focus,
+[tabindex]:focus-visible,
+.bp4-button:focus,
+.bp4-button:focus-visible,
+.bp4-button-group .bp4-button:focus,
+.bp4-control-group .bp4-button:focus,
+.bp4-control-group .bp4-html-select select:focus,
+.bp4-control-group .bp4-select select:focus,
+.bp4-control-group .bp4-select:focus-within,
+.bp4-tab:focus,
+.bp4-tab:focus-visible,
+.bp4-menu-item:focus,
+.bp4-menu-item:focus-visible,
+.bp4-dialog:focus,
+.bp4-drawer:focus,
+.bp4-overlay-backdrop:focus,
+.bp4-transition-container:focus,
+.bp4-slider-handle:focus,
+.bp4-tag:focus,
+.bp4-tag.bp4-active,
+.bp4-control input:focus ~ .bp4-control-indicator,
+.bp4-control input:focus-visible ~ .bp4-control-indicator,
+.bp4-control.bp4-radio input:focus ~ .bp4-control-indicator,
+.bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator,
+.bp4-dark .bp4-control input:focus ~ .bp4-control-indicator,
+.bp4-dark .bp4-control input:focus-visible ~ .bp4-control-indicator,
+.bp4-dark .bp4-control.bp4-radio input:focus ~ .bp4-control-indicator,
+.bp4-dark .bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator,
+.bp4-focus-disabled :focus:not(.bp4-focus-style-manager-ignore *),
+.bp4-focus-disabled :focus:not(.bp4-focus-style-manager-ignore *) ~ .bp4-control-indicator {
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
+.bp4-button:focus,
+.bp4-button:focus-visible,
+.bp4-dark .bp4-button:focus,
+.bp4-dark .bp4-button:focus-visible,
+.bp4-tab:focus,
+.bp4-tab:focus-visible,
+.bp4-menu-item:focus,
+.bp4-menu-item:focus-visible,
+.bp4-file-upload-input:focus,
+.bp4-file-upload-input.bp4-active,
+.bp4-dark .bp4-file-upload-input:focus,
+.bp4-input-ghost:focus {
+  box-shadow: none !important;
+}
+
+.bp4-input:focus,
+.bp4-input.bp4-active,
+.bp4-input.bp4-intent-primary:focus,
+.bp4-input-group.bp4-intent-primary .bp4-input:focus,
+.bp4-editable-text.bp4-editable-text-editing::before,
+.bp4-editable-text.bp4-intent-primary.bp4-editable-text-editing::before,
+.bp4-tag-input.bp4-active,
+.bp4-tag-input.bp4-active.bp4-intent-primary {
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant, #c4c7c5) !important;
+}
+
+.bp4-dark .bp4-input:focus,
+.bp4-dark .bp4-input.bp4-active,
+.bp4-dark .bp4-input.bp4-intent-primary:focus,
+.bp4-dark .bp4-input-group.bp4-intent-primary .bp4-input:focus,
+.bp4-dark .bp4-editable-text.bp4-editable-text-editing::before,
+.bp4-dark .bp4-editable-text.bp4-intent-primary.bp4-editable-text-editing::before,
+.bp4-dark .bp4-tag-input.bp4-active,
+.bp4-tag-input.bp4-dark.bp4-active,
+.bp4-dark .bp4-tag-input.bp4-active.bp4-intent-primary,
+.bp4-tag-input.bp4-dark.bp4-active.bp4-intent-primary {
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant, #3c3e47) !important;
+}
+
+/* ==========================================================================
+   Reduced Motion Safeguards
+   ========================================================================== */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

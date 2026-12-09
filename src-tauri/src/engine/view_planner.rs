@@ -22,6 +22,7 @@ use tauri::ipc::Response;
 
 pub const DEFAULT_AUTO_SORT_MAX_ROWS: i64 = 500_000;
 pub const WIDE_TABLE_AUTOSORT_COL_LIMIT: usize = 200;
+pub const MAX_VISIBLE_DISPLAY_COLS: usize = 200;
 pub const AUTOSORT_MAX_CELL_BUDGET: i64 = 10_000_000;
 pub const ADAPTIVE_CELL_BUDGET: usize = 250_000;
 pub const DEFAULT_PAGE_SIZE: usize = 1000;
@@ -181,7 +182,16 @@ pub fn compute_projected_columns(
     let mut wanted: HashSet<&str> = HashSet::new();
 
     let display_slice: &[String] = if !display_columns.is_empty() {
-        display_columns
+        if display_columns.len() > MAX_VISIBLE_DISPLAY_COLS {
+            tracing::warn!(
+                "Display column count {} exceeds MAX_VISIBLE_DISPLAY_COLS ({}); truncating",
+                display_columns.len(),
+                MAX_VISIBLE_DISPLAY_COLS
+            );
+            &display_columns[..MAX_VISIBLE_DISPLAY_COLS]
+        } else {
+            display_columns
+        }
     } else {
         let end = base_schema.columns.len().min(100);
         &base_schema.columns[..end]
@@ -597,17 +607,29 @@ pub fn compile_view_plan(
         }
     }
 
+    let effective_display_columns: Vec<String> =
+        if req.display_columns.len() > MAX_VISIBLE_DISPLAY_COLS {
+            tracing::warn!(
+                "Display column count {} exceeds MAX_VISIBLE_DISPLAY_COLS ({}); truncating",
+                req.display_columns.len(),
+                MAX_VISIBLE_DISPLAY_COLS
+            );
+            req.display_columns[..MAX_VISIBLE_DISPLAY_COLS].to_vec()
+        } else {
+            req.display_columns.clone()
+        };
+
     let effective_sort_key = compute_effective_sort_key(
         &base_schema,
         &req.sort_key,
-        &req.display_columns,
+        &effective_display_columns,
         base_row_count,
         auto_sort_max_rows,
     );
 
     let projected_cols = compute_projected_columns(
         &base_schema,
-        &req.display_columns,
+        &effective_display_columns,
         &req.vpivots,
         req.pivot_leaf_column.as_deref(),
         &effective_sort_key,
@@ -1514,5 +1536,57 @@ mod tests {
                 safe_fn
             );
         }
+    }
+
+    #[test]
+    fn test_display_columns_hard_cap_clamps_250_to_200() {
+        let cols_300: Vec<String> = (0..300).map(|i| format!("col_{}", i)).collect();
+        let display_250: Vec<String> = cols_300[..250].to_vec();
+
+        let raw_schema = SchemaDto {
+            dialect: "duckdb".to_string(),
+            columns: cols_300,
+            column_metadata: HashMap::new(),
+            column_types: HashMap::new(),
+        };
+
+        // Direct compute_projected_columns clamp
+        let projected_direct = compute_projected_columns(&raw_schema, &display_250, &[], None, &[]);
+        assert_eq!(projected_direct.len(), MAX_VISIBLE_DISPLAY_COLS);
+        assert_eq!(projected_direct.first().map(String::as_str), Some("col_0"));
+        assert_eq!(projected_direct.last().map(String::as_str), Some("col_199"));
+
+        // Authoritative compile_view_plan clamp
+        let req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "wide_tbl" }),
+            display_columns: display_250,
+            filter_exp: None,
+            omni_search: None,
+            sort_key: vec![],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 1000,
+            auto_sort_max_rows: None,
+        };
+
+        let (_base_schema, plan) = compile_view_plan(
+            &req,
+            &QueryRep::Table {
+                table_name: "wide_tbl".to_string(),
+            },
+            &raw_schema,
+            100,
+            500_000,
+        )
+        .expect("compile_view_plan must succeed and clamp display_columns");
+
+        assert_eq!(plan.projected_cols.len(), MAX_VISIBLE_DISPLAY_COLS);
+        assert_eq!(plan.pruned_schema.columns.len(), MAX_VISIBLE_DISPLAY_COLS);
+        assert_eq!(plan.projected_cols.last().map(String::as_str), Some("col_199"));
     }
 }

@@ -556,19 +556,35 @@ pub async fn handle_reconcile(
     _payload: Value,
 ) -> Result<ReconcileResponse, ErrorResponse> {
     let ledger = state.parquet_ledger.read().await;
-    let mut st = ledger.state.write().await;
+    let _write_guard = ledger.write_lock.lock().await;
+    let mut snapshot = { ledger.state.read().await.clone() };
 
-    let reconciler = StartupReconciler::new(
-        &ledger.ledger_path,
-        &ledger.backup_path,
-        &ledger.temp_dir,
-        &ledger.logs_dir,
-        true,
-    );
+    let ledger_path = ledger.ledger_path.clone();
+    let backup_path = ledger.backup_path.clone();
+    let temp_dir = ledger.temp_dir.clone();
+    let logs_dir = ledger.logs_dir.clone();
 
-    let report = reconciler
-        .reconcile(&mut st)
-        .map_err(|e| ErrorResponse::internal_error(format!("Reconciliation error: {}", e)))?;
+    let (updated_snapshot, report) = tokio::task::spawn_blocking(move || {
+        let reconciler = StartupReconciler::new(
+            &ledger_path,
+            &backup_path,
+            &temp_dir,
+            &logs_dir,
+            true,
+        );
+        let report = reconciler.reconcile(&mut snapshot)?;
+        Ok::<(crate::ledger::LedgerState, crate::ledger::ReconciliationReport), String>((
+            snapshot, report,
+        ))
+    })
+    .await
+    .map_err(|e| ErrorResponse::internal_error(format!("Reconciliation join error: {}", e)))?
+    .map_err(|e| ErrorResponse::internal_error(format!("Reconciliation error: {}", e)))?;
+
+    {
+        let mut st = ledger.state.write().await;
+        *st = updated_snapshot;
+    }
 
     Ok(ReconcileResponse {
         success: true,

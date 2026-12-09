@@ -3,6 +3,7 @@ import { default as ReactDefault, useEffect, useRef, useCallback } from "react";
 import _ from "lodash";
 import { ActivityBar } from "./ActivityBar";
 import { PivotSidebar } from "./PivotSidebar";
+import { SettingsMenu } from "./SettingsMenu";
 import { getHostBridge } from "host-bridge";
 import { DataSourceSidebar } from "./DataSourceSidebar";
 import { DndProvider } from "react-dnd";
@@ -20,25 +21,17 @@ import {
   Collapse,
   Spinner,
   Icon,
-  Position,
-  Toaster,
   Intent,
 } from "@blueprintjs/core";
-
-// BlueprintJS v4 singleton Toaster instance
-let appToaster: any = null;
-export const getAppToaster = () => {
-  if (typeof window !== "undefined" && !appToaster) {
-    try {
-      appToaster = Toaster.create({
-        position: Position.BOTTOM_RIGHT,
-      });
-    } catch (e) {
-      // In headless or test environments where DOM is not fully available
-    }
-  }
-  return appToaster;
-};
+import { getAppToaster } from "../appToaster";
+export { getAppToaster } from "../appToaster";
+import { AboutDialog } from "./AboutDialog";
+import {
+  closeAboutDialog,
+  handleGlobalKeyDown,
+  isAboutDialogOpen,
+  subscribeAboutDialog,
+} from "../appCommands";
 import { GridPane, OpenURLFn } from "./GridPane";
 import { EventDetailSidebar } from "./EventDetailSidebar";
 import { DataRow } from "../PagedDataView";
@@ -449,6 +442,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const { activity, exportBeginDialogOpen } = appState;
   const dataSourceExpanded = activity === "DataSource";
   const pivotPropsExpanded = activity === "Pivot";
+  const settingsExpanded = activity === "Settings";
   let mainContents: JSX.Element | null = null;
   const showDataSources =
     rawShowDataSources === undefined ? true : rawShowDataSources;
@@ -574,23 +568,37 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     [stateRef, onFilter]
   );
 
+  const [aboutDialogOpen, setAboutDialogOpen] = useState<boolean>(() =>
+    isAboutDialogOpen()
+  );
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      FocusStyleManager.onlyShowFocusOnTabs();
+    }
+  }, []);
+
+  useEffect(() => {
+    setAboutDialogOpen(isAboutDialogOpen());
+    return subscribeAboutDialog(setAboutDialogOpen);
+  }, []);
+
   // Collapse event detail panel if data source path or page changes
   useEffect(() => {
     expandRequestIdRef.current++;
     setExpandedEvent(null);
   }, [dsPath, viewState?.currentPage]);
 
-  // Keyboard shortcuts (Ctrl+F to toggle Filter panel)
+  // Global keyboard shortcuts router
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        footerControlRef.current?.toggleExpanded();
-      }
+      handleGlobalKeyDown(e, stateRef, {
+        toggleFilterPanel: () => footerControlRef.current?.toggleExpanded(),
+      });
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [stateRef]);
 
   // Trigger grid resize when detail panel toggles
   const isDetailExpanded = expandedEvent !== null;
@@ -889,10 +897,17 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         <ActivityBar
           activity={activity}
           showDataSources={showDataSources}
+          appState={appState}
           stateRef={stateRef}
         />
         {dataSourceSidebar}
         {pivotSidebar}
+        <SettingsMenu
+          expanded={settingsExpanded}
+          activity={activity}
+          appState={appState}
+          stateRef={stateRef}
+        />
         {centerPane}
       </DndProvider>
       <ExportBeginDialog
@@ -908,6 +923,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         stateRef={stateRef}
       />
       <RegexDialog appState={appState} stateRef={stateRef} />
+      <AboutDialog isOpen={aboutDialogOpen} onClose={closeAboutDialog} />
     </div>
   );
   return mainContents;

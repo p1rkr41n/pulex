@@ -24,5 +24,6 @@ export type Activity =
   | "DataSource"
   | "Query"
   | "Pivot"
+  | "Settings"
   | "Preferences"
   | "None";

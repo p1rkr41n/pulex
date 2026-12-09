@@ -62,16 +62,17 @@ export function isJsDom(): boolean {
   }
 }
 
-function hasGlobal() {
-  return new Function("try {return this===global}catch(e){ return false}")();
+function hasGlobal(): boolean {
+  return (
+    typeof globalThis !== "undefined" &&
+    typeof (globalThis as any).process !== "undefined"
+  );
 }
 
-function hasWindow() {
-  return new Function("try {return this===window}catch(e){ return false}")();
+function hasWindow(): boolean {
+  return typeof window !== "undefined";
 }
 
-function hasDocument() {
-  return new Function(
-    "try {return this.document !== undefined}catch(e){ return false}"
-  )();
+function hasDocument(): boolean {
+  return typeof document !== "undefined";
 }

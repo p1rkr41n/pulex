@@ -17,7 +17,7 @@ use crate::ingest::csv_streamer::{
     effective_extension, ingest_csv_file_with_options, CsvIngestOptions,
 };
 use crate::ingest::dirty_log::ingest_dirty_log_duckdb;
-use crate::ingest::evtx_parser::ingest_evtx_file;
+use crate::ingest::evtx_parser::ingest_evtx_file_with_options;
 use crate::ingest::jsonl_streamer::ingest_jsonl_file_with_options;
 use crate::ingest::scheduler::CancellationToken;
 use crate::ledger::parquet_ledger::{build_cache_parquet_name, compute_cache_hash};
@@ -614,8 +614,17 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
         if format_cat == FileFormatCategory::Evtx || ext == "evtx" {
             let _permit = pool.acquire_worker_permit().await?;
             let disp_bg = dispatcher.clone();
+            let add_raw_event = cfg.duckdb.add_raw_event;
             let res = tokio::task::spawn_blocking(move || {
-                ingest_evtx_file(&fid, &src_buf, &dst_buf, evtx_threads, &ct, Some(&disp_bg))
+                ingest_evtx_file_with_options(
+                    &fid,
+                    &src_buf,
+                    &dst_buf,
+                    evtx_threads,
+                    &ct,
+                    Some(&disp_bg),
+                    add_raw_event,
+                )
             })
             .await
             .map_err(|e| e.to_string())?;

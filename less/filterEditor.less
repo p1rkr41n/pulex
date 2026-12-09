@@ -249,8 +249,9 @@
   box-sizing: border-box;
 
   &:focus {
-    border-color: #2b95d6;
-    box-shadow: 0 0 0 1px #2b95d6;
+    border-color: var(--md-sys-color-outline, #64748b);
+    box-shadow: none;
+    outline: none;
   }
 }
 
@@ -277,8 +278,8 @@
   flex: 1 1 200px;
 
   &:focus-within {
-    border-color: #2b95d6;
-    box-shadow: 0 0 0 1px #2b95d6;
+    border-color: var(--md-sys-color-outline, #64748b);
+    box-shadow: none;
   }
 }
 

@@ -1,17 +1,20 @@
 /**
  *  Common type definitions used throughout reltab
  */
+import { AggFn } from "./AggFn";
 import { ColumnType } from "./ColumnType";
 import { SQLDialect } from "./dialect";
-import { SQLiteDialect, SQLiteDialectClass } from "./dialects/SQLiteDialect";
+import { DuckDBDialect, DuckDBDialectClass } from "./dialects/DuckDBDialect";
+
+export const defaultAggFn = (ct: ColumnType): AggFn => ct.defaultAggFn;
 
 // Exported so that we can do things like pretty print a FilterExp for
 // UI or debugging even when no db connection / preferred dialect
 // available
-export const defaultDialect = SQLiteDialect;
+export const defaultDialect = DuckDBDialect;
 
 export const getDefaultDialect = (): SQLDialect => {
-  return SQLiteDialectClass.getInstance();
+  return DuckDBDialectClass.getInstance();
 };
 
 // Global BigInt JSON serialization polyfill

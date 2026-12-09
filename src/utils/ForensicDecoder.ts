@@ -4,6 +4,18 @@
  * Toad v1.3.1 - Forensic Deep-Dive
  */
 
+export const MAX_DECODE_INPUT_CHARS = 4096;
+export const MAX_DECODE_TOKENS = 20;
+
+const UTF16LE_DECODER =
+  typeof TextDecoder !== "undefined"
+    ? new TextDecoder("utf-16le", { fatal: false })
+    : null;
+const UTF8_DECODER =
+  typeof TextDecoder !== "undefined"
+    ? new TextDecoder("utf-8", { fatal: false })
+    : null;
+
 export interface DecodeResult {
   success: boolean;
   type: "b64_utf16le" | "b64_utf8" | "url" | "defang";
@@ -41,17 +53,32 @@ function isMostlyPrintable(str: string): boolean {
  * Minimum token length: 8 characters, valid Base64 alphabet with padding.
  */
 function findBase64Tokens(text: string): string[] {
+  const bounded =
+    text.length > MAX_DECODE_INPUT_CHARS
+      ? text.slice(0, MAX_DECODE_INPUT_CHARS)
+      : text;
   // Matches base64 sequence of at least 8 characters
   const b64Regex = /[A-Za-z0-9+/]{8,}={0,2}/g;
-  const matches = text.match(b64Regex);
-  return matches || [];
+  const tokens: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = b64Regex.exec(bounded)) !== null) {
+    tokens.push(match[0]);
+    if (tokens.length >= MAX_DECODE_TOKENS) {
+      break;
+    }
+  }
+  return tokens;
 }
 
 /**
  * Decode Base64 string as UTF-16LE (standard for PowerShell -enc / -EncodedCommand)
  */
 export function decodeBase64Utf16LE(rawB64: string): DecodeResult {
-  const cleanB64 = rawB64.trim().replace(/\s+/g, "");
+  const boundedRaw =
+    rawB64.length > MAX_DECODE_INPUT_CHARS
+      ? rawB64.slice(0, MAX_DECODE_INPUT_CHARS)
+      : rawB64;
+  const cleanB64 = boundedRaw.trim().replace(/\s+/g, "");
   try {
     let bytes: Uint8Array;
     if (typeof Buffer !== "undefined") {
@@ -75,9 +102,8 @@ export function decodeBase64Utf16LE(rawB64: string): DecodeResult {
     }
 
     let decoded = "";
-    if (typeof TextDecoder !== "undefined") {
-      const decoder = new TextDecoder("utf-16le");
-      decoded = decoder.decode(bytes);
+    if (UTF16LE_DECODER) {
+      decoded = UTF16LE_DECODER.decode(bytes);
     } else {
       // Fallback manual UTF-16LE decoding
       for (let i = 0; i < bytes.length - 1; i += 2) {
@@ -109,7 +135,11 @@ export function decodeBase64Utf16LE(rawB64: string): DecodeResult {
  * Decode Base64 string as standard UTF-8 / ASCII
  */
 export function decodeBase64Utf8(rawB64: string): DecodeResult {
-  const cleanB64 = rawB64.trim().replace(/\s+/g, "");
+  const boundedRaw =
+    rawB64.length > MAX_DECODE_INPUT_CHARS
+      ? rawB64.slice(0, MAX_DECODE_INPUT_CHARS)
+      : rawB64;
+  const cleanB64 = boundedRaw.trim().replace(/\s+/g, "");
   try {
     let bytes: Uint8Array;
     if (typeof Buffer !== "undefined") {
@@ -133,9 +163,8 @@ export function decodeBase64Utf8(rawB64: string): DecodeResult {
     }
 
     let decoded = "";
-    if (typeof TextDecoder !== "undefined") {
-      const decoder = new TextDecoder("utf-8");
-      decoded = decoder.decode(bytes);
+    if (UTF8_DECODER) {
+      decoded = UTF8_DECODER.decode(bytes);
     } else {
       decoded = String.fromCharCode.apply(null, Array.from(bytes));
     }
@@ -246,8 +275,8 @@ export function detectForensicCapabilities(text: any): ForensicCapabilities {
     };
   }
 
-  const str = text.trim();
-  if (str.length < 4) {
+  const trimmed = text.trim();
+  if (trimmed.length < 4) {
     return {
       canDecodeUtf16LE: false,
       canDecodeUtf8: false,
@@ -255,6 +284,10 @@ export function detectForensicCapabilities(text: any): ForensicCapabilities {
       canDefang: false,
     };
   }
+  const str =
+    trimmed.length > MAX_DECODE_INPUT_CHARS
+      ? trimmed.slice(0, MAX_DECODE_INPUT_CHARS)
+      : trimmed;
 
   // 1. Check for URL encoding (%20, %2e, etc.)
   const canDecodeUrl = /%[0-9a-fA-F]{2}/.test(str);

@@ -40,22 +40,446 @@
   }
 }
 
-.theme-toggle-activity-btn {
-  color: #b45309 !important;
+/* ==========================================================================
+   Settings Trigger Button & Inline Settings Sidebar (Light & Material Design 3 Dark)
+   ========================================================================== */
+
+.activityBar button:focus,
+.activityBar button:focus-visible,
+.settings-activity-btn:focus,
+.settings-activity-btn:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+}
+
+.settings-activity-btn {
+  color: var(--md-sys-color-on-surface-variant, #444746) !important;
   font-size: 16px;
-  transition: all 0.15s ease;
+  border-radius: 6px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &:hover,
+  &.bp4-active {
+    color: var(--md-sys-color-primary, #1a73e8) !important;
+    background-color: rgba(26, 115, 232, 0.1) !important;
+  }
 }
 
-.theme-toggle-activity-btn:hover {
-  background-color: rgba(180, 83, 9, 0.12) !important;
+.bp4-dark .settings-activity-btn,
+.toad-dark .settings-activity-btn {
+  color: var(--md-sys-color-on-surface-variant, #9da1b0) !important;
+
+  &:hover,
+  &.bp4-active {
+    color: var(--md-sys-color-tertiary, #fdd663) !important;
+    background-color: rgba(253, 214, 99, 0.16) !important;
+  }
 }
 
-.bp4-dark .theme-toggle-activity-btn,
-.toad-dark .theme-toggle-activity-btn {
-  color: var(--md-sys-color-tertiary, #fdd663) !important;
+.pulex-settings-sidebar-shell {
+  .sidebar-content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .sidebar-content-inner {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    padding: 8px 12px 8px 8px;
+    width: 100% !important;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+  }
 }
 
-.bp4-dark .theme-toggle-activity-btn:hover,
-.toad-dark .theme-toggle-activity-btn:hover {
-  background-color: rgba(253, 214, 99, 0.16) !important;
+.pulex-settings-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+}
+
+.pulex-settings-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+}
+
+.pulex-settings-header-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  user-select: none;
+}
+
+.pulex-settings-header-tab {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--md-sys-color-surface-container, #e2e8f0);
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+  white-space: nowrap;
+}
+
+.pulex-settings-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.pulex-settings-menu {
+  min-width: 0 !important;
+  width: 100%;
+  padding: 2px 0 !important;
+  background-color: transparent !important;
+  color: var(--md-sys-color-on-surface, #1f1f1f) !important;
+  box-shadow: none !important;
+
+  .bp4-menu {
+    min-width: 0 !important;
+    width: 100%;
+    padding: 2px 0 !important;
+    background-color: transparent !important;
+    color: var(--md-sys-color-on-surface, #1f1f1f) !important;
+  }
+
+  .bp4-menu-item {
+    border-radius: 6px;
+    align-items: center;
+    padding: 6px 8px;
+    min-width: 0;
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+    outline: none !important;
+    box-shadow: none !important;
+
+    &:focus,
+    &:focus-visible {
+      outline: none !important;
+      outline-offset: 0 !important;
+      box-shadow: none !important;
+    }
+
+    &:hover:not(.bp4-disabled) {
+      background-color: rgba(15, 23, 42, 0.06);
+      color: var(--md-sys-color-on-surface, #1f1f1f);
+    }
+
+    &.bp4-disabled {
+      color: var(--md-sys-color-outline, #747775);
+      opacity: 0.55;
+    }
+  }
+
+  .bp4-menu-item-label {
+    color: var(--md-sys-color-on-surface-variant, #444746);
+    font-size: 11px;
+    margin-left: 12px;
+  }
+
+  .bp4-menu-divider {
+    border-top-color: var(--md-sys-color-outline-variant, #c4c7c5);
+    margin: 5px 4px;
+  }
+}
+
+.pulex-settings-tabs {
+  margin-top: auto;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 3px;
+  padding-top: 8px;
+  border-top: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+}
+
+.pulex-settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+
+  &:focus,
+  &:focus-visible {
+    outline: none !important;
+    outline-offset: 0 !important;
+    box-shadow: none !important;
+  }
+
+  &:hover {
+    background-color: rgba(15, 23, 42, 0.06);
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+
+  &.is-active,
+  &[aria-selected="true"] {
+    background-color: var(--md-sys-color-primary-container, #d3e3fd);
+    color: var(--md-sys-color-primary, #1a73e8);
+    border-color: rgba(26, 115, 232, 0.25);
+    font-weight: 600;
+  }
+
+  .bp4-icon {
+    flex: 0 0 auto;
+    color: inherit;
+  }
+}
+
+.pulex-settings-tab-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulex-theme-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background-color: var(--md-sys-color-primary-container, #d3e3fd);
+  color: var(--md-sys-color-primary, #1a73e8);
+}
+
+.bp4-dark .pulex-settings-sidebar-shell,
+.toad-dark .pulex-settings-sidebar-shell {
+  .pulex-settings-panel {
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+  }
+
+  .pulex-settings-header {
+    border-bottom-color: var(--md-sys-color-outline-variant, #3c3e47);
+  }
+
+  .pulex-settings-header-title {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-settings-header-tab {
+    background-color: var(--md-sys-color-surface-container, #25262c);
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+  }
+
+  .pulex-settings-menu,
+  .pulex-settings-menu .bp4-menu {
+    background-color: transparent !important;
+    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+  }
+
+  .pulex-settings-menu .bp4-menu-item {
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+
+    .bp4-icon {
+      color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    }
+
+    &:hover:not(.bp4-disabled),
+    &.bp4-active:not(.bp4-disabled) {
+      background-color: var(--md-sys-color-surface-container-high, #2d2f36);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+
+      .bp4-icon {
+        color: var(--md-sys-color-primary, #8ab4f8);
+      }
+    }
+
+    &.bp4-disabled {
+      color: var(--md-sys-color-on-surface-variant, #9da1b0);
+      opacity: 0.45;
+    }
+  }
+
+  .pulex-settings-menu .bp4-menu-item-label {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-settings-menu .bp4-menu-divider {
+    border-top-color: var(--md-sys-color-outline-variant, #3c3e47);
+  }
+
+  .pulex-settings-tabs {
+    border-top-color: var(--md-sys-color-outline-variant, #3c3e47);
+  }
+
+  .pulex-settings-tab {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+
+    &:hover {
+      background-color: rgba(255, 255, 255, 0.06);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+
+    &.is-active,
+    &[aria-selected="true"] {
+      background-color: rgba(138, 180, 248, 0.16);
+      color: var(--md-sys-color-primary, #8ab4f8);
+      border-color: rgba(138, 180, 248, 0.28);
+    }
+  }
+}
+
+.bp4-dark .pulex-theme-badge,
+.toad-dark .pulex-theme-badge {
+  background-color: rgba(253, 214, 99, 0.18);
+  color: var(--md-sys-color-tertiary, #fdd663);
+}
+
+/* ==========================================================================
+   About Pulex Dialog (Light & Material Design 3 Dark)
+   ========================================================================== */
+
+.pulex-about-dialog {
+  width: 440px;
+  max-width: 92vw;
+  background-color: var(--md-sys-color-surface-container-high, #ffffff);
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+  border: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.pulex-about-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.pulex-about-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--md-sys-color-primary-container, #d3e3fd);
+  color: var(--md-sys-color-primary, #1a73e8);
+  flex-shrink: 0;
+}
+
+.pulex-about-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pulex-about-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+}
+
+.pulex-about-version {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--md-sys-color-primary, #1a73e8);
+}
+
+.pulex-about-desc {
+  margin: 0 0 14px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+}
+
+.pulex-about-meta {
+  border: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background-color: var(--md-sys-color-surface-container, #f1f5f9);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pulex-about-meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+}
+
+.pulex-about-meta-label {
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  white-space: nowrap;
+}
+
+.pulex-about-meta-value {
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+  text-align: right;
+}
+
+.bp4-dark .pulex-about-dialog,
+.toad-dark .pulex-about-dialog {
+  background-color: var(--md-sys-color-surface-container-high, #2d2f36);
+  color: var(--md-sys-color-on-surface, #e3e3e8);
+  border-color: var(--md-sys-color-outline-variant, #3c3e47);
+
+  .bp4-dialog-header {
+    background-color: var(--md-sys-color-surface-container, #25262c);
+    border-bottom: 1px solid var(--md-sys-color-outline-variant, #3c3e47);
+  }
+
+  .pulex-about-badge {
+    background-color: var(--md-sys-color-primary-container, #1f385c);
+    color: var(--md-sys-color-primary, #8ab4f8);
+  }
+
+  .pulex-about-name {
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+  }
+
+  .pulex-about-version {
+    color: var(--md-sys-color-primary, #8ab4f8);
+  }
+
+  .pulex-about-desc {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-about-meta {
+    background-color: var(--md-sys-color-surface-container, #25262c);
+    border-color: var(--md-sys-color-outline-variant, #3c3e47);
+  }
+
+  .pulex-about-meta-label {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-about-meta-value {
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+  }
 }

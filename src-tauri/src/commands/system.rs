@@ -10,6 +10,8 @@
 //! - write_clipboard: Writes text to system clipboard via `tauri-plugin-clipboard-manager`.
 //! - open_url: Opens safe `http://` / `https://` URLs via `tauri-plugin-opener` (blocks arbitrary protocol RCE).
 //! - new_window: Spawns an isolated secondary WebviewWindow via `WebviewWindowBuilder`.
+//! - set_zoom: Clamps and applies webview zoom factor on the invoking window.
+//! - quit_app: Cleanly terminates the Tauri application runtime.
 
 use crate::engine::query_compiler::QueryExpCompiler;
 use crate::ledger::parquet_ledger::generate_project_id;
@@ -659,6 +661,47 @@ pub async fn handle_new_window<R: Runtime>(
     }))
 }
 
+/// Clamp and round a webview zoom factor to `[0.5, 2.5]` with 1-decimal precision.
+/// Non-finite inputs (`NaN`, `Infinity`, `-Infinity`) fall back to `1.0`.
+pub fn clamp_zoom_factor(factor: f64) -> f64 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
+    (factor.clamp(0.5, 2.5) * 10.0).round() / 10.0
+}
+
+/// Extract and clamp the requested zoom factor from a `toad:set_zoom` JSON payload.
+pub fn parse_zoom_factor_payload(payload: &Value) -> f64 {
+    let raw = payload
+        .get("factor")
+        .or_else(|| payload.get("zoom"))
+        .or_else(|| payload.get("scaleFactor"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0);
+    clamp_zoom_factor(raw)
+}
+
+/// Handle toad:set_zoom / pulex:set_zoom — applies zoom specifically to the invoking webview
+pub async fn handle_set_zoom<R: Runtime>(
+    webview: tauri::Webview<R>,
+    payload: Value,
+) -> Result<Value, String> {
+    let clamped = parse_zoom_factor_payload(&payload);
+    webview
+        .set_zoom(clamped)
+        .map_err(|e| format!("Failed to set webview zoom: {}", e))?;
+    let percent = (clamped * 100.0).round() as u32;
+    Ok(json!({
+        "zoom": clamped,
+        "percent": percent
+    }))
+}
+
+/// Handle toad:quit_app / pulex:quit_app — cleanly exits the application
+pub fn handle_quit_app<R: Runtime>(app: &AppHandle<R>) {
+    app.exit(0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +839,39 @@ mod tests {
             extract_ds_path_str(Some(&legacy)).as_deref(),
             Some("F:\\export.jsonl")
         );
+    }
+
+    #[test]
+    fn test_clamp_zoom_factor_bounds_rounding_and_non_finite() {
+        assert_eq!(clamp_zoom_factor(1.0), 1.0);
+        assert_eq!(clamp_zoom_factor(0.5), 0.5);
+        assert_eq!(clamp_zoom_factor(2.5), 2.5);
+        assert_eq!(clamp_zoom_factor(0.1), 0.5);
+        assert_eq!(clamp_zoom_factor(-3.0), 0.5);
+        assert_eq!(clamp_zoom_factor(3.9), 2.5);
+        assert_eq!(clamp_zoom_factor(1.14), 1.1);
+        assert_eq!(clamp_zoom_factor(1.16), 1.2);
+        assert_eq!(clamp_zoom_factor(f64::NAN), 1.0);
+        assert_eq!(clamp_zoom_factor(f64::INFINITY), 1.0);
+        assert_eq!(clamp_zoom_factor(f64::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn test_parse_zoom_factor_payload_variants_and_fallbacks() {
+        assert_eq!(parse_zoom_factor_payload(&json!({ "factor": 1.3 })), 1.3);
+        assert_eq!(parse_zoom_factor_payload(&json!({ "zoom": 0.8 })), 0.8);
+        assert_eq!(
+            parse_zoom_factor_payload(&json!({ "scaleFactor": 1.24 })),
+            1.2
+        );
+        assert_eq!(parse_zoom_factor_payload(&json!({ "factor": 5.0 })), 2.5);
+        assert_eq!(parse_zoom_factor_payload(&json!({ "zoom": 0.2 })), 0.5);
+        assert_eq!(parse_zoom_factor_payload(&json!({})), 1.0);
+        assert_eq!(parse_zoom_factor_payload(&Value::Null), 1.0);
+        assert_eq!(
+            parse_zoom_factor_payload(&json!({ "factor": "invalid" })),
+            1.0
+        );
+        assert_eq!(parse_zoom_factor_payload(&json!({ "factor": null })), 1.0);
     }
 }

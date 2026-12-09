@@ -10,14 +10,7 @@
 import { Schema, ColumnMetaMap } from "../Schema";
 import { TableRep, formatArrowDecimal, formatArrowTime } from "../TableRep";
 import { DuckDBDialect } from "../dialects/DuckDBDialect";
-import { serializeError } from "./errorUtils";
-import {
-  tableFromIPC,
-  tableToIPC,
-  Table as ArrowTable,
-  Schema as ArrowSchema,
-  tableFromArrays,
-} from "@apache-arrow/es2015-cjs";
+import { tableFromIPC } from "@apache-arrow/es2015-cjs";
 
 export { formatArrowDecimal, formatArrowTime };
 export const ARROW_PROTOCOL_VERSION = 2;
@@ -167,66 +160,6 @@ export function arrowIPCToTableRep(buffer: ArrayBuffer | Uint8Array): TableRep {
 }
 
 /**
- * Encodes TableRep into an Apache Arrow IPC Stream buffer.
- */
-export function encodeTableRepArrow(tableRep: TableRep): {
-  buffer: ArrayBuffer;
-  byteLength: number;
-  metadata: TableRepMetadata;
-} {
-  const schemaJson = tableRep.schema.toJSON();
-  const rowCount = tableRep.getLength();
-  const columnCount = tableRep.schema.columns.length;
-
-  const metadata: TableRepMetadata = {
-    version: ARROW_PROTOCOL_VERSION,
-    rowCount,
-    columnCount,
-    columns: tableRep.schema.columns,
-    schema: schemaJson,
-  };
-
-  const columnData: Record<string, any[]> = {};
-  for (const col of tableRep.schema.columns) {
-    columnData[col] = [];
-  }
-
-  for (let i = 0; i < rowCount; i++) {
-    const row = tableRep.getRow(i);
-    for (const col of tableRep.schema.columns) {
-      let val = row ? row[col] : null;
-      if (typeof val === "bigint") {
-        val = Number.isSafeInteger(Number(val)) ? Number(val) : val.toString();
-      }
-      columnData[col].push(val);
-    }
-  }
-
-  const arrowTable = tableFromArrays(columnData);
-  const metaMap = new Map<string, string>([
-    ["toadSchema", JSON.stringify(schemaJson)],
-  ]);
-  const newSchema = new ArrowSchema(arrowTable.schema.fields, metaMap);
-  const tableWithMeta = new ArrowTable(newSchema, arrowTable.batches);
-  const ipcBytes = tableToIPC(tableWithMeta, "stream");
-
-  // Ensure ArrayBuffer is transferable (use underlying buffer or copy slice)
-  const arrayBuffer =
-    ipcBytes.byteOffset === 0 && ipcBytes.byteLength === ipcBytes.buffer.byteLength
-      ? (ipcBytes.buffer as ArrayBuffer)
-      : (ipcBytes.buffer.slice(
-          ipcBytes.byteOffset,
-          ipcBytes.byteOffset + ipcBytes.byteLength
-        ) as ArrayBuffer);
-
-  return {
-    buffer: arrayBuffer,
-    byteLength: ipcBytes.byteLength,
-    metadata,
-  };
-}
-
-/**
  * Decodes an Apache Arrow IPC Stream buffer into a TableRep instance.
  */
 export function decodeTableRepBinary(buffer: ArrayBuffer | Uint8Array): TableRep {
@@ -246,110 +179,4 @@ export function decodeTableRepBinary(buffer: ArrayBuffer | Uint8Array): TableRep
     throw new Error("decodeTableRepBinary: buffer too short (< 8 bytes)");
   }
   return arrowIPCToTableRep(u8);
-}
-
-/**
- * Encodes TableRep into a zero-copy transferable binary ArrayBuffer.
- * Uses Apache Arrow IPC Stream format (Arrow Table).
- */
-export function encodeTableRepBinary(tableRep: TableRep): {
-  buffer: ArrayBuffer;
-  byteLength: number;
-  metadata: TableRepMetadata;
-} {
-  return encodeTableRepArrow(tableRep);
-}
-
-/**
- * Helper to post a successful hybrid response over a MessagePort or parentPort.
- * If the result is a TableRep or raw binary (Arrow IPC Stream buffer), it is
- * transferred via zero-copy transfer list.
- */
-export function postHybridResponse(
-  port: any,
-  id: number,
-  result: any
-): void {
-  if (result instanceof TableRep) {
-    const { buffer, metadata } = encodeTableRepArrow(result);
-    const msg: EngineQueryResp = {
-      id,
-      ok: true,
-      binary: true,
-      metadata,
-      buffer,
-    };
-    if (typeof port.postMessage === "function") {
-      try {
-        port.postMessage(msg, [buffer]);
-      } catch {
-        port.postMessage(msg);
-      }
-    }
-  } else if (
-    result instanceof Uint8Array ||
-    result instanceof ArrayBuffer ||
-    (typeof Buffer !== "undefined" && Buffer.isBuffer(result))
-  ) {
-    const raw: any = result;
-    const arrayBuffer: ArrayBuffer =
-      raw instanceof ArrayBuffer
-        ? raw
-        : raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
-        ? raw.buffer
-        : raw.buffer.slice(
-            raw.byteOffset,
-            raw.byteOffset + raw.byteLength
-          );
-    const msg: EngineQueryResp = {
-      id,
-      ok: true,
-      binary: true,
-      buffer: arrayBuffer,
-    };
-    if (typeof port.postMessage === "function") {
-      try {
-        port.postMessage(msg, [arrayBuffer]);
-      } catch {
-        port.postMessage(msg);
-      }
-    }
-  } else {
-    let data = result;
-    if (result && typeof result.toJSON === "function") {
-      data = result.toJSON();
-    }
-    const msg: EngineQueryResp = {
-      id,
-      ok: true,
-      data,
-    };
-    if (typeof port.postMessage === "function") {
-      try {
-        port.postMessage(msg);
-      } catch {
-        const jsonSafe = JSON.parse(
-          JSON.stringify(data, (_, v) => (typeof v === "bigint" ? v.toString() : v))
-        );
-        port.postMessage({ id, ok: true, data: jsonSafe });
-      }
-    }
-  }
-}
-
-/**
- * Helper to post an error hybrid response over a MessagePort or parentPort.
- */
-export function postHybridError(port: any, id: number, err: any): void {
-  const errMessage = err?.message || String(err);
-  const errorObj = err instanceof Error ? serializeError(err) : { message: errMessage };
-  const msg: EngineQueryResp = {
-    id,
-    ok: false,
-    error: errMessage,
-    errorObj,
-  };
-  if (typeof port.postMessage === "function") {
-    port.postMessage(msg);
-  }
 }

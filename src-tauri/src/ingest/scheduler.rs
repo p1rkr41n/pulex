@@ -19,11 +19,12 @@ use tokio::sync::{Notify, RwLock};
 
 use crate::engine::duckdb_pool::DuckDbEnginePool;
 use crate::engine::fast_count::FastCounter;
+use crate::ingest::binary_guard::{inspect_file, FileFormatCategory};
 use crate::ingest::csv_streamer::{
     effective_extension, ingest_csv_file_with_options, CsvIngestOptions,
 };
 use crate::ingest::dirty_log::{ingest_dirty_log, ingest_dirty_log_duckdb};
-use crate::ingest::evtx_parser::ingest_evtx_file;
+use crate::ingest::evtx_parser::ingest_evtx_file_with_options;
 use crate::ingest::io_monitor::get_system_memory_status;
 use crate::ingest::jsonl_streamer::ingest_jsonl_file_with_options;
 use crate::ingest::progress::ProgressDispatcher;
@@ -250,6 +251,24 @@ impl IngestionScheduler {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
+
+        let binary_guard_enabled = match &self.config {
+            Some(c) => c.read().await.system.binary_guard,
+            None => true,
+        };
+        if binary_guard_enabled && ext != "evtx" && ext != "parquet" {
+            let inspect_path = path.to_path_buf();
+            let category = tokio::task::spawn_blocking(move || inspect_file(&inspect_path))
+                .await
+                .map_err(|e| format!("Binary guard task error: {}", e))?
+                .map_err(|e| e.to_string())?;
+            if category == FileFormatCategory::ForbiddenBinary {
+                return Err(format!(
+                    "[Binary Guard] File \"{}\" is a forbidden binary format.",
+                    file_path
+                ));
+            }
+        }
 
         let cache_name = build_cache_parquet_name(path, file_path, size, mtime);
         let target_parquet = self.temp_dir.join(project_id).join(&cache_name);
@@ -646,43 +665,75 @@ impl IngestionScheduler {
             .map(|p| p.resolve_worker_threads(active_count))
             .unwrap_or(4);
 
-        let result: Result<i64, String> = match ext.as_str() {
-            "parquet" => {
-                let rows = FastCounter::count_parquet_rows(&src_path).unwrap_or(0);
-                self.dispatcher
-                    .emit_stage_ready(&job.file_id, &job.file_path, rows as u64, 1);
-                Ok(rows)
+        let raw_ext = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        let guard_res: Result<(), String> = if cfg_snapshot.system.binary_guard
+            && !raw_ext.eq_ignore_ascii_case("evtx")
+            && !raw_ext.eq_ignore_ascii_case("parquet")
+        {
+            let inspect_path = src_path.clone();
+            match tokio::task::spawn_blocking(move || inspect_file(&inspect_path)).await {
+                Ok(Ok(FileFormatCategory::ForbiddenBinary)) => Err(format!(
+                    "[Binary Guard] File \"{}\" is a forbidden binary format.",
+                    job.file_path
+                )),
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(format!("Binary guard task error: {}", e)),
             }
-            "sqlite" | "sqlite3" | "db" | "duckdb" => {
-                self.dispatcher
-                    .emit_stage_ready(&job.file_id, &job.file_path, 0, 1);
-                Ok(0)
-            }
-            "evtx" => {
-                let permit_res = if let Some(ref pool) = self.duckdb_pool {
-                    pool.acquire_worker_permit().await.map(Some)
-                } else {
-                    Ok(None)
-                };
-                match permit_res {
-                    Ok(_permit) => {
-                        let disp = self.dispatcher.clone();
-                        let fid = job.file_id.clone();
-                        let ct = cancellation_token.clone();
-                        let src = src_path.clone();
-                        let dst = dst_parquet.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let res =
-                                ingest_evtx_file(&fid, &src, &dst, evtx_threads, &ct, Some(&disp))?;
-                            Ok(res.row_count)
-                        })
-                        .await
-                        .map_err(|e| format!("Join error: {}", e))
-                        .and_then(|r| r)
-                    }
-                    Err(e) => Err(e),
+        } else {
+            Ok(())
+        };
+
+        let result: Result<i64, String> = match guard_res {
+            Err(e) => Err(e),
+            Ok(()) => match ext.as_str() {
+                "parquet" => {
+                    let rows = FastCounter::count_parquet_rows(&src_path).unwrap_or(0);
+                    self.dispatcher
+                        .emit_stage_ready(&job.file_id, &job.file_path, rows as u64, 1);
+                    Ok(rows)
                 }
-            }
+                "sqlite" | "sqlite3" | "db" | "duckdb" => {
+                    self.dispatcher
+                        .emit_stage_ready(&job.file_id, &job.file_path, 0, 1);
+                    Ok(0)
+                }
+                "evtx" => {
+                    let permit_res = if let Some(ref pool) = self.duckdb_pool {
+                        pool.acquire_worker_permit().await.map(Some)
+                    } else {
+                        Ok(None)
+                    };
+                    match permit_res {
+                        Ok(_permit) => {
+                            let disp = self.dispatcher.clone();
+                            let fid = job.file_id.clone();
+                            let ct = cancellation_token.clone();
+                            let src = src_path.clone();
+                            let dst = dst_parquet.clone();
+                            let add_raw_event = cfg_snapshot.duckdb.add_raw_event;
+                            tokio::task::spawn_blocking(move || {
+                                let res = ingest_evtx_file_with_options(
+                                    &fid,
+                                    &src,
+                                    &dst,
+                                    evtx_threads,
+                                    &ct,
+                                    Some(&disp),
+                                    add_raw_event,
+                                )?;
+                                Ok(res.row_count)
+                            })
+                            .await
+                            .map_err(|e| format!("Join error: {}", e))
+                            .and_then(|r| r)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             "csv" | "tsv" | "tab" | "txt" => {
                 if let Some(ref pool) = self.duckdb_pool {
                     let fid = job.file_id.clone();
@@ -796,6 +847,7 @@ impl IngestionScheduler {
                     .and_then(|r| r)
                 }
             }
+            }
         };
 
         let (row_count, final_status, err_msg) = match result {
@@ -887,5 +939,59 @@ impl IngestionScheduler {
 
         // Trigger dispatcher to process next pending jobs
         self.notify.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_scheduler_binary_guard_blocks_disguised_pe_and_allows_when_disabled() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_binary_guard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let fake_csv = tmp_dir.join("disguised.csv");
+        std::fs::write(&fake_csv, b"MZ\x90\x00\x03\x00\x00\x00FakePEExecutable").expect("write pe");
+
+        // 1. Default config (binary_guard = true): enqueue_file must reject disguised PE
+        let scheduler_guarded = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp_guarded"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            1,
+            100_000_000,
+        ));
+        let err = scheduler_guarded
+            .enqueue_file("p1", &fake_csv.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect_err("Binary guard must block disguised PE executable in enqueue_file");
+        assert!(err.contains("Binary Guard"), "Unexpected error: {}", err);
+
+        // 2. When binary_guard = false in config, enqueue_file does not reject at guard stage
+        let mut cfg = ToadConfig::default();
+        cfg.system.binary_guard = false;
+        let mut scheduler_unguarded = IngestionScheduler::new(
+            tmp_dir.join("temp_unguarded"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            1,
+            100_000_000,
+        );
+        scheduler_unguarded.set_config(Arc::new(RwLock::new(cfg)));
+        let scheduler_unguarded = Arc::new(scheduler_unguarded);
+        let job = scheduler_unguarded
+            .enqueue_file("p1", &fake_csv.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue_file should succeed when binary_guard=false");
+        let _ = scheduler_unguarded.cancel_job(&job.job_id).await;
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

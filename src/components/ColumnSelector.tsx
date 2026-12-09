@@ -1,11 +1,19 @@
 import * as React from "react";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { Intent } from "@blueprintjs/core";
 import * as actions from "../actions";
+import { MAX_VISIBLE_DISPLAY_COLS } from "../actions";
+import { getAppToaster } from "../appToaster";
 import { IndeterminateCheckbox } from "./IndeterminateCheckbox";
 import { ViewParams } from "../ViewParams";
 import * as reltab from "reltab";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
+
+const VIRTUALIZE_THRESHOLD = 120;
+const ROW_HEIGHT_PX = 28;
+const OVERSCAN_ROWS = 6;
+const BODY_MAX_HEIGHT_PX = 340;
 
 export interface ColumnSelectorProps {
   schema: reltab.Schema;
@@ -50,6 +58,32 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   );
   const [stagedTopCols, setStagedTopCols] = useState<string[]>([]);
   const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [scrollTop, setScrollTop] = useState<number>(0);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  const activeDisplayCols = isRealtime
+    ? viewParams.displayColumns
+    : stagedDisplayColumns;
+  const activeVpivots = isRealtime ? viewParams.vpivots : stagedVpivots;
+  const activeSortKey = isRealtime ? viewParams.sortKey : stagedSortKey;
+
+  const shownSet = useMemo(
+    () => new Set<string>(activeDisplayCols),
+    [activeDisplayCols]
+  );
+  const pivotSet = useMemo(
+    () => new Set<string>(activeVpivots),
+    [activeVpivots]
+  );
+  const sortColSet = useMemo(
+    () => new Set<string>(activeSortKey.map((entry) => entry[0])),
+    [activeSortKey]
+  );
+  const topRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    stagedTopCols.forEach((cid, idx) => map.set(cid, idx + 1));
+    return map;
+  }, [stagedTopCols]);
 
   // Synchronize column list with table:
   // 1. Get all columns displayed in the main table in exact visual order
@@ -86,15 +120,28 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
     });
   }, [searchQuery, columnIds, schema]);
 
-  const scrollToTarget = useCallback((cid: string) => {
-    setSelectedTargetCol(cid);
-    requestAnimationFrame(() => {
-      const el = document.getElementById("col-row-" + cid);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const shouldVirtualize = columnIds.length > VIRTUALIZE_THRESHOLD;
+
+  const scrollToTarget = useCallback(
+    (cid: string) => {
+      setSelectedTargetCol(cid);
+      if (shouldVirtualize && bodyRef.current) {
+        const idx = columnIds.indexOf(cid);
+        if (idx >= 0) {
+          const targetTop = Math.max(0, idx * ROW_HEIGHT_PX - 120);
+          bodyRef.current.scrollTop = targetTop;
+          setScrollTop(targetTop);
+        }
       }
-    });
-  }, []);
+      requestAnimationFrame(() => {
+        const el = document.getElementById("col-row-" + cid);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    },
+    [shouldVirtualize, columnIds]
+  );
 
   useEffect(() => {
     if (matchingCols.length > 0) {
@@ -127,6 +174,13 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
     setSearchQuery("");
     setSelectedTargetCol(null);
   };
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [schema]);
 
   // Revert staged state back to actual viewParams
   const handleRevert = useCallback(() => {
@@ -199,7 +253,16 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
       actions.toggleShown(cid, stateRef);
       return;
     }
-    const next = stagedDisplayColumns.includes(cid)
+    const isCurrentlyShown = shownSet.has(cid);
+    if (!isCurrentlyShown && stagedDisplayColumns.length >= MAX_VISIBLE_DISPLAY_COLS) {
+      getAppToaster()?.show({
+        message: `Maximum of ${MAX_VISIBLE_DISPLAY_COLS} visible columns reached.`,
+        intent: Intent.WARNING,
+        timeout: 4000,
+      });
+      return;
+    }
+    const next = isCurrentlyShown
       ? stagedDisplayColumns.filter((c) => c !== cid)
       : [...stagedDisplayColumns, cid];
     setStagedDisplayColumns(next);
@@ -212,9 +275,21 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
       actions.toggleAllShown(stateRef);
       return;
     }
-    const allShown = schema.columns.length === stagedDisplayColumns.length;
-    const next = allShown ? [] : [...schema.columns];
-    setStagedDisplayColumns(next);
+    const effectiveCap = Math.min(schema.columns.length, MAX_VISIBLE_DISPLAY_COLS);
+    const allShown =
+      schema.columns.length > 0 && stagedDisplayColumns.length >= effectiveCap;
+    if (allShown) {
+      setStagedDisplayColumns([]);
+    } else {
+      if (schema.columns.length > MAX_VISIBLE_DISPLAY_COLS) {
+        getAppToaster()?.show({
+          message: `Display limited to ${MAX_VISIBLE_DISPLAY_COLS} of ${schema.columns.length} columns for table performance.`,
+          intent: Intent.WARNING,
+          timeout: 4000,
+        });
+      }
+      setStagedDisplayColumns(schema.columns.slice(0, MAX_VISIBLE_DISPLAY_COLS));
+    }
     setIsDirty(true);
   };
 
@@ -296,12 +371,21 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   const handleApply = () => {
     let finalDisplay = stagedDisplayColumns;
     if (stagedTopCols.length > 0) {
+      const topSet = new Set(stagedTopCols);
       // Remaining columns: all columns currently in stagedDisplayColumns that are not in stagedTopCols
       const remainingCols = stagedDisplayColumns.filter(
-        (c) => !stagedTopCols.includes(c)
+        (c) => !topSet.has(c)
       );
       // Push stagedTopCols to the very beginning in exact selection order
       finalDisplay = [...stagedTopCols, ...remainingCols];
+    }
+    if (finalDisplay.length > MAX_VISIBLE_DISPLAY_COLS) {
+      getAppToaster()?.show({
+        message: `Display limited to ${MAX_VISIBLE_DISPLAY_COLS} of ${finalDisplay.length} columns for table performance.`,
+        intent: Intent.WARNING,
+        timeout: 4000,
+      });
+      finalDisplay = finalDisplay.slice(0, MAX_VISIBLE_DISPLAY_COLS);
     }
     actions.applyColumnsChanges(
       finalDisplay,
@@ -314,6 +398,8 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
     setIsDirty(false);
   };
 
+  const isCapReached = shownSet.size >= MAX_VISIBLE_DISPLAY_COLS;
+
   const renderColumnRow = (cid: string) => {
     const displayName = schema.displayName(cid);
     let colTypeName = "val";
@@ -323,20 +409,14 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
       colTypeName = "val";
     }
 
-    const isShown = isRealtime
-      ? viewParams.displayColumns.includes(cid)
-      : stagedDisplayColumns.includes(cid);
-    const isPivot = isRealtime
-      ? viewParams.vpivots.includes(cid)
-      : stagedVpivots.includes(cid);
-    const isSort = isRealtime
-      ? viewParams.sortKey.findIndex((entry) => entry[0] === cid) !== -1
-      : stagedSortKey.findIndex((entry) => entry[0] === cid) !== -1;
+    const isShown = shownSet.has(cid);
+    const isPivot = pivotSet.has(cid);
+    const isSort = sortColSet.has(cid);
+    const showDisabled = !isShown && isCapReached;
 
     const isEditing = editingColId === cid;
-    const topIndex = stagedTopCols.indexOf(cid);
-    const isTop = !isRealtime && topIndex !== -1;
-    const topRank = isTop ? topIndex + 1 : null;
+    const topRank = !isRealtime ? topRankMap.get(cid) ?? null : null;
+    const isTop = topRank !== null;
     const isTarget = selectedTargetCol === cid;
 
     const rowClasses = [
@@ -351,6 +431,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
         key={cid}
         id={"col-row-" + cid}
         className={rowClasses || undefined}
+        style={shouldVirtualize ? { height: `${ROW_HEIGHT_PX}px` } : undefined}
       >
         <td
           className="col-colName"
@@ -413,7 +494,14 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <input
             className="colSel-check"
             type="checkbox"
-            title={isRealtime ? "Show column" : "Show column (Applied on Play)"}
+            disabled={showDisabled}
+            title={
+              showDisabled
+                ? `Maximum of ${MAX_VISIBLE_DISPLAY_COLS} visible columns reached`
+                : isRealtime
+                ? "Show column"
+                : "Show column (Applied on Play)"
+            }
             onChange={() => handleToggleShown(cid)}
             checked={isShown}
           />
@@ -442,14 +530,10 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
 
   // render row with checkboxes to select / deselect all items:
   const renderAllRow = () => {
-    const currentCols = isRealtime
-      ? viewParams.displayColumns
-      : stagedDisplayColumns;
+    const effectiveCap = Math.min(columnIds.length, MAX_VISIBLE_DISPLAY_COLS);
     const allShown =
-      columnIds.length > 0 &&
-      columnIds.every((cid) => currentCols.includes(cid));
-    const someShown =
-      currentCols.length > 0 && !allShown;
+      columnIds.length > 0 && shownSet.size >= effectiveCap;
+    const someShown = shownSet.size > 0 && !allShown;
 
     return (
       <tr className="all-row">
@@ -477,7 +561,15 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <IndeterminateCheckbox
             className="colSel-check"
             type="checkbox"
-            title={isRealtime ? "Show all columns" : "Show all columns (Applied on Play)"}
+            title={
+              columnIds.length > MAX_VISIBLE_DISPLAY_COLS
+                ? isRealtime
+                  ? `Show first ${MAX_VISIBLE_DISPLAY_COLS} columns (cap)`
+                  : `Show first ${MAX_VISIBLE_DISPLAY_COLS} columns (Applied on Play)`
+                : isRealtime
+                ? "Show all columns"
+                : "Show all columns (Applied on Play)"
+            }
             onChange={() => handleToggleAllShown()}
             checked={allShown}
             indeterminate={someShown}
@@ -490,7 +582,40 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   };
 
   const allRow = renderAllRow();
-  const columnRows = columnIds.map((cid) => renderColumnRow(cid));
+  let tableBodyRows: React.ReactNode;
+  if (shouldVirtualize) {
+    const viewportHeight = bodyRef.current?.clientHeight || BODY_MAX_HEIGHT_PX;
+    const visibleCount = Math.ceil(viewportHeight / ROW_HEIGHT_PX);
+    const maxStart = Math.max(0, columnIds.length - 1);
+    const startIdx = Math.min(
+      maxStart,
+      Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS)
+    );
+    const endIdx = Math.min(
+      columnIds.length,
+      Math.max(startIdx, Math.floor(scrollTop / ROW_HEIGHT_PX) + visibleCount + OVERSCAN_ROWS)
+    );
+    const topHeight = startIdx * ROW_HEIGHT_PX;
+    const bottomHeight = Math.max(0, columnIds.length - endIdx) * ROW_HEIGHT_PX;
+
+    tableBodyRows = (
+      <>
+        {topHeight > 0 && (
+          <tr key="__virtual_top__" style={{ height: `${topHeight}px` }}>
+            <td colSpan={6} style={{ padding: 0, border: 0, height: `${topHeight}px` }} />
+          </tr>
+        )}
+        {columnIds.slice(startIdx, endIdx).map((cid) => renderColumnRow(cid))}
+        {bottomHeight > 0 && (
+          <tr key="__virtual_bottom__" style={{ height: `${bottomHeight}px` }}>
+            <td colSpan={6} style={{ padding: 0, border: 0, height: `${bottomHeight}px` }} />
+          </tr>
+        )}
+      </>
+    );
+  } else {
+    tableBodyRows = columnIds.map((cid) => renderColumnRow(cid));
+  }
 
   return (
     <div className="column-selector-wrapper">
@@ -604,9 +729,18 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             <tbody>{allRow}</tbody>
           </table>
         </div>
-        <div className="column-selector-body">
+        <div
+          ref={bodyRef}
+          className="column-selector-body"
+          style={{ maxHeight: "340px", overflowY: "auto" }}
+          onScroll={
+            shouldVirtualize
+              ? (e) => setScrollTop(e.currentTarget.scrollTop)
+              : undefined
+          }
+        >
           <table className="table table-condensed table-hover column-selector-table">
-            <tbody>{columnRows}</tbody>
+            <tbody>{tableBodyRows}</tbody>
           </table>
         </div>
       </div>

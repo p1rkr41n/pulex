@@ -50,6 +50,7 @@ export interface AppConfigDTO {
   system: {
     temp_cleanup: boolean;
     binary_guard: boolean;
+    max_cache_gb?: number;
   };
 }
 

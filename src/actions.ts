@@ -34,7 +34,39 @@ import {
   getCanonicalPathFromDSPath,
 } from "./MultipleLoadingManager";
 import { getHostBridge } from "host-bridge";
+import { Intent } from "@blueprintjs/core";
+import { getAppToaster } from "./appToaster";
 import { DiscoveredLeafField } from "./types/NestedJsonContracts";
+
+export const DEFAULT_VISIBLE_COLS = 100;
+export const MAX_VISIBLE_DISPLAY_COLS = 200;
+
+function showMaxDisplayColsToast(requestedCount?: number): void {
+  const toaster = getAppToaster();
+  if (!toaster) return;
+  const msg =
+    typeof requestedCount === "number" && requestedCount > MAX_VISIBLE_DISPLAY_COLS
+      ? `Display limited to ${MAX_VISIBLE_DISPLAY_COLS} of ${requestedCount} columns for table performance.`
+      : `Maximum of ${MAX_VISIBLE_DISPLAY_COLS} visible columns reached.`;
+  toaster.show({
+    message: msg,
+    intent: Intent.WARNING,
+    timeout: 4000,
+  });
+}
+
+function clampDisplayColumns(
+  columns: string[],
+  notifyOnClamp: boolean = true
+): string[] {
+  if (columns.length <= MAX_VISIBLE_DISPLAY_COLS) {
+    return columns;
+  }
+  if (notifyOnClamp) {
+    showMaxDisplayColsToast(columns.length);
+  }
+  return columns.slice(0, MAX_VISIBLE_DISPLAY_COLS);
+}
 
 export async function initAppState(
   rtc: reltab.ReltabConnection,
@@ -102,8 +134,8 @@ export const setQueryView = async (
 
   // start off with all columns displayed (capped to first 100 for ultra-wide schemas):
   const displayColumns =
-    baseSchema.columns.length > 100
-      ? baseSchema.columns.slice(0, 100)
+    baseSchema.columns.length > DEFAULT_VISIBLE_COLS
+      ? baseSchema.columns.slice(0, DEFAULT_VISIBLE_COLS)
       : baseSchema.columns.slice();
 
   const openPaths = new PathTree();
@@ -212,8 +244,8 @@ export const replaceCurrentView = async (
 
   // start off with all columns displayed (capped to first 100 for ultra-wide schemas):
   const displayColumns =
-    baseSchema.columns.length > 100
-      ? baseSchema.columns.slice(0, 100)
+    baseSchema.columns.length > DEFAULT_VISIBLE_COLS
+      ? baseSchema.columns.slice(0, DEFAULT_VISIBLE_COLS)
       : baseSchema.columns.slice();
 
   const openPaths = new PathTree();
@@ -222,6 +254,11 @@ export const replaceCurrentView = async (
       displayColumns,
       openPaths,
     });
+  } else if (viewParams.displayColumns.length > MAX_VISIBLE_DISPLAY_COLS) {
+    viewParams = viewParams.set(
+      "displayColumns",
+      clampDisplayColumns(viewParams.displayColumns, false)
+    ) as ViewParams;
   }
   const initialViewParams = viewParams;
 
@@ -546,26 +583,69 @@ const vpUpdate =
       return nextState;
     };
 
+export function setDisplayColumns(
+  columns: string[],
+  stateRef: StateRef<AppState>
+): void {
+  const clamped = clampDisplayColumns(columns, true);
+  update(
+    stateRef,
+    vpUpdate(
+      (viewParams) => viewParams.set("displayColumns", clamped) as ViewParams
+    )
+  );
+}
+
+export function showAllColumns(
+  allColumns: string[],
+  stateRef: StateRef<AppState>
+): void {
+  const clamped = clampDisplayColumns(allColumns, true);
+  update(
+    stateRef,
+    vpUpdate(
+      (viewParams) => viewParams.set("displayColumns", clamped) as ViewParams
+    )
+  );
+}
+
 export const toggleShown = (
   cid: string,
   stateRef: StateRef<AppState>
 ): void => {
+  const curState = mutableGet(stateRef);
+  const currentCols = curState.viewState?.viewParams?.displayColumns || [];
+  const isCurrentlyShown = currentCols.includes(cid);
+  if (!isCurrentlyShown && currentCols.length >= MAX_VISIBLE_DISPLAY_COLS) {
+    showMaxDisplayColsToast();
+    return;
+  }
   update(
     stateRef,
-    vpUpdate((viewParams) => viewParams.toggleShown(cid))
+    vpUpdate((viewParams) => {
+      const cols = viewParams.displayColumns;
+      if (!cols.includes(cid) && cols.length >= MAX_VISIBLE_DISPLAY_COLS) {
+        return viewParams;
+      }
+      return viewParams.toggleShown(cid);
+    })
   );
 };
 export const toggleAllShown = (stateRef: StateRef<AppState>): void => {
-  update(stateRef, (s) => {
-    const schema = s.viewState.baseSchema;
-    const viewParams = s.viewState.viewParams;
-    const allShown = schema.columns.length === viewParams.displayColumns.length;
-    const nextDisplayColumns = allShown ? [] : schema.columns;
-    return vpUpdate(
-      (viewParams) =>
-        viewParams.set("displayColumns", nextDisplayColumns) as ViewParams
-    )(s);
-  });
+  const curState = mutableGet(stateRef);
+  const vs = curState.viewState;
+  if (!vs) return;
+  const schema = vs.baseSchema;
+  const viewParams = vs.viewParams;
+  const allShown =
+    schema.columns.length > 0 &&
+    viewParams.displayColumns.length >=
+      Math.min(schema.columns.length, MAX_VISIBLE_DISPLAY_COLS);
+  if (allShown) {
+    setDisplayColumns([], stateRef);
+  } else {
+    showAllColumns(schema.columns, stateRef);
+  }
 };
 
 export const applyColumnsChanges = (
@@ -574,11 +654,12 @@ export const applyColumnsChanges = (
   nextSortKey: [string, boolean][],
   stateRef: StateRef<AppState>
 ): void => {
+  const clampedDisplayColumns = clampDisplayColumns(nextDisplayColumns, true);
   update(
     stateRef,
     vpUpdate((viewParams) =>
       viewParams
-        .set("displayColumns", nextDisplayColumns)
+        .set("displayColumns", clampedDisplayColumns)
         .set("vpivots", nextVpivots)
         .set("sortKey", nextSortKey) as ViewParams
     )
@@ -730,11 +811,12 @@ export const setColumnOrder = (
   displayColumns: Array<string>,
   stateRef: StateRef<AppState>
 ) => {
+  const clamped = clampDisplayColumns(displayColumns, true);
   update(stateRef, (s: AppState): AppState => {
     if (!s.viewState) return s;
     const nextVP = s.viewState.viewParams.set(
       "displayColumns",
-      displayColumns
+      clamped
     ) as ViewParams;
     return s.update("viewState", (vs) => vs!.set("viewParams", nextVP)) as AppState;
   });
@@ -1372,11 +1454,14 @@ export const applyColumnExtraction = async (
   const newBaseSchema = reltab.Schema.fromJSON(resp.schema as any);
   const finalNewColNames = Array.isArray(resp.newColumns) ? resp.newColumns : [];
 
-  // 4. Update displayColumns: preserve current order, append finalNewColNames at the end
+  // 4. Update displayColumns: preserve current order, append finalNewColNames at the end (clamped to MAX_VISIBLE_DISPLAY_COLS)
   const prevDisplayCols = viewState.viewParams.displayColumns.filter(
     (c) => !finalNewColNames.includes(c)
   );
-  const nextDisplayCols = [...prevDisplayCols, ...finalNewColNames];
+  const nextDisplayCols = clampDisplayColumns(
+    [...prevDisplayCols, ...finalNewColNames],
+    true
+  );
 
   const nextViewParams = viewState.viewParams.set(
     "displayColumns",

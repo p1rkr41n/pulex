@@ -200,8 +200,9 @@ export class TauriHostAdapter implements IHostBridge {
           row_group_size: 25000,
         },
         system: {
-          temp_cleanup: true,
+          temp_cleanup: false,
           binary_guard: true,
+          max_cache_gb: 10.0,
         },
       };
     }
@@ -240,13 +241,7 @@ export class TauriHostAdapter implements IHostBridge {
   }
 
   async openExternal(url: string): Promise<void> {
-    try {
-      await this.invoke("plugin:opener|open_url", { url });
-    } catch {
-      if (typeof window !== "undefined") {
-        window.open(url, "_blank");
-      }
-    }
+    await this.invoke("toad:open_url", { url });
   }
 
   copyToClipboard(text: string): void {

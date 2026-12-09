@@ -46,6 +46,9 @@ export interface CellHeightState {
 
 export type CellHeightScrollState = CellHeightState;
 
+export const MAX_MEASURE_CHARS = 4000;
+export const MAX_MEASURE_LINES = 22;
+
 let cachedCanvas: HTMLCanvasElement | null = null;
 let cachedCtx: CanvasRenderingContext2D | null = null;
 
@@ -144,6 +147,11 @@ export function calculateLineCount(
     return 1;
   }
 
+  const boundedStr =
+    rawStr.length > MAX_MEASURE_CHARS
+      ? rawStr.slice(0, MAX_MEASURE_CHARS)
+      : rawStr;
+
   const padding =
     options?.padding !== undefined
       ? options.padding
@@ -152,7 +160,7 @@ export function calculateLineCount(
       : 12;
   const effectiveWidth = Math.max(20, (Number.isFinite(colWidth) ? colWidth : 100) - padding);
 
-  const segments = rawStr.split(/\r\n|\r|\n/);
+  const segments = boundedStr.split(/\r\n|\r|\n/);
   let totalLines = 0;
 
   const ctx = getCanvasContext();
@@ -170,11 +178,22 @@ export function calculateLineCount(
     }
 
     for (const segment of segments) {
+      if (totalLines >= MAX_MEASURE_LINES) {
+        return MAX_MEASURE_LINES;
+      }
       if (segment.length === 0) {
         totalLines += 1;
         continue;
       }
-      totalLines += measureSegmentCanvas(ctx, segment, effectiveWidth);
+      totalLines += measureSegmentCanvas(
+        ctx,
+        segment,
+        effectiveWidth,
+        MAX_MEASURE_LINES - totalLines
+      );
+      if (totalLines >= MAX_MEASURE_LINES) {
+        return MAX_MEASURE_LINES;
+      }
     }
   } else {
     const charWidth =
@@ -186,21 +205,32 @@ export function calculateLineCount(
     const maxCharsPerLine = Math.max(1, Math.floor(effectiveWidth / Math.max(1, charWidth)));
 
     for (const segment of segments) {
+      if (totalLines >= MAX_MEASURE_LINES) {
+        return MAX_MEASURE_LINES;
+      }
       if (segment.length === 0) {
         totalLines += 1;
         continue;
       }
-      totalLines += measureSegmentNode(segment, maxCharsPerLine);
+      totalLines += measureSegmentNode(
+        segment,
+        maxCharsPerLine,
+        MAX_MEASURE_LINES - totalLines
+      );
+      if (totalLines >= MAX_MEASURE_LINES) {
+        return MAX_MEASURE_LINES;
+      }
     }
   }
 
-  return Math.max(1, Math.floor(totalLines));
+  return Math.min(MAX_MEASURE_LINES, Math.max(1, Math.floor(totalLines)));
 }
 
 function measureSegmentCanvas(
   ctx: CanvasRenderingContext2D,
   segment: string,
-  maxWidth: number
+  maxWidth: number,
+  maxLinesCap: number = MAX_MEASURE_LINES
 ): number {
   const totalWidth = ctx.measureText(segment).width;
   if (totalWidth <= maxWidth) {
@@ -213,21 +243,48 @@ function measureSegmentCanvas(
 
   for (const word of words) {
     if (!word) continue;
+    if (lines >= maxLinesCap) {
+      return maxLinesCap;
+    }
     const wordWidth = ctx.measureText(word).width;
 
     if (wordWidth > maxWidth) {
-      for (let i = 0; i < word.length; i++) {
-        const charWidth = ctx.measureText(word[i]).width;
-        if (currentLineWidth + charWidth > maxWidth && currentLineWidth > 0) {
-          lines++;
-          currentLineWidth = charWidth;
-        } else {
-          currentLineWidth += charWidth;
+      const avgCharWidth = Math.max(1, wordWidth / word.length);
+      const charsPerLine = Math.max(1, Math.floor(maxWidth / avgCharWidth));
+      let offset = 0;
+
+      if (currentLineWidth > 0) {
+        const remainingWidth = Math.max(0, maxWidth - currentLineWidth);
+        const fitOnCurrent = Math.floor(remainingWidth / avgCharWidth);
+        if (fitOnCurrent > 0) {
+          offset = Math.min(word.length, fitOnCurrent);
+          currentLineWidth += offset * avgCharWidth;
         }
+        if (offset < word.length) {
+          lines++;
+          currentLineWidth = 0;
+          if (lines >= maxLinesCap) {
+            return maxLinesCap;
+          }
+        }
+      }
+
+      const remainingChars = word.length - offset;
+      if (remainingChars > 0) {
+        const fullWrappedLines = Math.floor((remainingChars - 1) / charsPerLine);
+        lines += fullWrappedLines;
+        if (lines >= maxLinesCap) {
+          return maxLinesCap;
+        }
+        const tailChars = remainingChars - fullWrappedLines * charsPerLine;
+        currentLineWidth = tailChars * avgCharWidth;
       }
     } else {
       if (currentLineWidth + wordWidth > maxWidth && currentLineWidth > 0) {
         lines++;
+        if (lines >= maxLinesCap) {
+          return maxLinesCap;
+        }
         currentLineWidth = word.trim() ? wordWidth : 0;
       } else {
         currentLineWidth += wordWidth;
@@ -235,16 +292,20 @@ function measureSegmentCanvas(
     }
   }
 
-  return lines;
+  return Math.min(maxLinesCap, lines);
 }
 
-function measureSegmentNode(segment: string, maxCharsPerLine: number): number {
+function measureSegmentNode(
+  segment: string,
+  maxCharsPerLine: number,
+  maxLinesCap: number = MAX_MEASURE_LINES
+): number {
   if (segment.length <= maxCharsPerLine) {
     return 1;
   }
 
   if (!/\s/.test(segment)) {
-    return Math.ceil(segment.length / maxCharsPerLine);
+    return Math.min(maxLinesCap, Math.ceil(segment.length / maxCharsPerLine));
   }
 
   const words = segment.split(/(\s+)/);
@@ -253,20 +314,39 @@ function measureSegmentNode(segment: string, maxCharsPerLine: number): number {
 
   for (const word of words) {
     if (!word) continue;
+    if (lines >= maxLinesCap) {
+      return maxLinesCap;
+    }
     const wordLen = word.length;
 
     if (wordLen > maxCharsPerLine) {
-      for (let i = 0; i < wordLen; i++) {
-        if (currentLineChars + 1 > maxCharsPerLine && currentLineChars > 0) {
+      let offset = 0;
+      if (currentLineChars > 0) {
+        const fitOnCurrent = Math.max(0, maxCharsPerLine - currentLineChars);
+        offset = Math.min(wordLen, fitOnCurrent);
+        if (offset < wordLen) {
           lines++;
-          currentLineChars = 1;
-        } else {
-          currentLineChars++;
+          currentLineChars = 0;
+          if (lines >= maxLinesCap) {
+            return maxLinesCap;
+          }
         }
+      }
+      const remaining = wordLen - offset;
+      if (remaining > 0) {
+        const fullWrappedLines = Math.floor((remaining - 1) / maxCharsPerLine);
+        lines += fullWrappedLines;
+        if (lines >= maxLinesCap) {
+          return maxLinesCap;
+        }
+        currentLineChars = remaining - fullWrappedLines * maxCharsPerLine;
       }
     } else {
       if (currentLineChars + wordLen > maxCharsPerLine && currentLineChars > 0) {
         lines++;
+        if (lines >= maxLinesCap) {
+          return maxLinesCap;
+        }
         currentLineChars = word.trim() ? wordLen : 0;
       } else {
         currentLineChars += wordLen;
@@ -274,7 +354,7 @@ function measureSegmentNode(segment: string, maxCharsPerLine: number): number {
     }
   }
 
-  return lines;
+  return Math.min(maxLinesCap, lines);
 }
 
 /**

@@ -55,6 +55,21 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   const dragStartY = useRef(0);
   const startHeight = useRef(200);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const FILTER_DEBOUNCE_MS = 180;
+
+  const clearPendingDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPendingDebounce();
+    };
+  }, [clearPendingDebounce]);
 
   const handleFilterButtonClicked = (event: any) => {
     event.preventDefault();
@@ -68,6 +83,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   };
 
   const handleFilterCancel = () => {
+    clearPendingDebounce();
     const fe = appliedFE || new reltab.FilterExp();
     if (liveUpdate) {
       actions.setFilter(fe, stateRef);
@@ -79,6 +95,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   };
 
   const handleFilterApply = (fe: reltab.FilterExp) => {
+    clearPendingDebounce();
     actions.setFilter(fe, stateRef);
     setAppliedFE(fe);
     setActiveFE(fe);
@@ -96,14 +113,19 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     setActiveFE(nextFE);
     setDirty(true);
     if (liveUpdate) {
-      actions.setFilter(nextFE, stateRef);
-      setAppliedFE(nextFE);
-      onFilter?.(nextFE);
+      clearPendingDebounce();
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        actions.setFilter(nextFE, stateRef);
+        setAppliedFE(nextFE);
+        onFilter?.(nextFE);
+      }, FILTER_DEBOUNCE_MS);
     }
   };
 
   // Module 2 Live Update toggle
   const handleToggleLiveUpdate = (checked: boolean) => {
+    clearPendingDebounce();
     setLiveUpdate(checked);
     if (checked) {
       actions.setFilter(activeFE, stateRef);
@@ -120,12 +142,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       setActiveFE(nextFE);
       setDirty(true);
       if (liveUpdate) {
+        clearPendingDebounce();
         actions.setFilter(nextFE, stateRef);
         setAppliedFE(nextFE);
         onFilter?.(nextFE);
       }
     },
-    [activeFE, liveUpdate, stateRef, onFilter]
+    [activeFE, liveUpdate, stateRef, onFilter, clearPendingDebounce]
   );
 
   useEffect(() => {

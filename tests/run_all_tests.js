@@ -56,6 +56,16 @@ const SUITES = [
     file: "test_qa_optimization_gates.js",
     description: "Verifies Phase 1 pruning, Phase 5 lazy Arrow decoding & 256-row LRU, dist/ bundle & font gates, and English-only policy",
   },
+  {
+    name: "Settings Menu, Zoom & Shortcuts Gate Suite",
+    file: "test_settings_menu.js",
+    description: "Verifies native menubar removal, SettingsMenu & AboutDialog contracts, zoom/quit IPC aliases, appCommands controller, and English-only policy",
+  },
+  {
+    name: "Stage 1 & Stage 2 Hardening Gate Suite",
+    file: "test_stage1_stage2_hardening.js",
+    description: "Verifies CellLineCalculator/ForensicDecoder bounds, 200-col hard cap & virtualization, FilterEditorRow/PivotSidebar/Footer guards, openExternal security, Stage 2 cleanup, and English-only policy",
+  },
 ];
 
 function main() {

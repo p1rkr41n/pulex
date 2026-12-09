@@ -236,7 +236,8 @@ page_size = 2500
     assert_eq!(cfg.runtime.engine, "tauri");
     assert_eq!(cfg.duckdb.threads, 0);
     assert_eq!(cfg.parquet.compression, "snappy");
-    assert_eq!(cfg.system.temp_cleanup, true);
+    assert_eq!(cfg.system.temp_cleanup, false);
+    assert_eq!(cfg.system.max_cache_gb, 10.0);
 
     // File should have been rewritten to include missing sections (because duckdb was missing)
     let healed_content = fs::read_to_string(&cfg_path).unwrap();
@@ -483,24 +484,37 @@ fn adv_test_save_config_atomic_roundtrip() {
 fn adv_test_ensure_portable_environment_lifecycle() {
     let test_root = create_test_dir("ensure_portable_adv");
 
-    // 1. Initial invocation creates complete tree and default config
+    // 1. Initial invocation creates complete tree and default config (temp_cleanup=false, max_cache_gb=10.0)
     let (paths, cfg) = ensure_portable_environment(Some(&test_root)).unwrap();
     assert!(paths.app_data_dir.exists());
     assert!(paths.temp_dir.exists());
     assert!(paths.logs_dir.exists());
     assert!(paths.config_path.exists());
     assert_eq!(cfg.general.viewer, "pulex");
+    assert_eq!(cfg.system.temp_cleanup, false);
+    assert_eq!(cfg.system.max_cache_gb, 10.0);
 
     // 2. Put a scratch file in temp dir
     let scratch_file = paths.temp_dir.join("scratch_marker.tmp");
     fs::write(&scratch_file, b"temp data").unwrap();
     assert!(scratch_file.exists());
 
-    // 3. Second invocation with temp_cleanup=true should delete scratch_file
+    // 3. Second invocation with default temp_cleanup=false must preserve valid temp cache
     let (paths2, cfg2) = ensure_portable_environment(Some(&test_root)).unwrap();
     assert_eq!(paths.app_data_dir, paths2.app_data_dir);
     assert_eq!(cfg.general.viewer, cfg2.general.viewer);
-    assert!(!scratch_file.exists(), "Temporary file should have been cleaned up");
+    assert_eq!(cfg2.system.temp_cleanup, false);
+    assert!(scratch_file.exists(), "Valid temp cache must be preserved when temp_cleanup=false");
+
+    // 4. Enable temp_cleanup=true in config.ini and verify cleanup removes scratch_file
+    let mut cleanup_cfg = cfg2;
+    cleanup_cfg.system.temp_cleanup = true;
+    save_config(&paths.config_path, &cleanup_cfg).unwrap();
+
+    let (paths3, cfg3) = ensure_portable_environment(Some(&test_root)).unwrap();
+    assert_eq!(paths.app_data_dir, paths3.app_data_dir);
+    assert_eq!(cfg3.system.temp_cleanup, true);
+    assert!(!scratch_file.exists(), "Temporary file should have been cleaned up when temp_cleanup=true");
 
     let _ = fs::remove_dir_all(&test_root);
 }

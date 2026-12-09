@@ -374,17 +374,53 @@ async fn test_workspace_delete_project_and_all() {
     assert!(!ws_res.projects.iter().any(|p| p.project_id == pid1));
     assert!(ws_res.projects.iter().any(|p| p.project_id == pid2));
 
-    // Delete all projects
+    // Attach a file to pid2 so we also verify old projects and files are purged on delete_all
+    let sample_csv = test_dir.join("purge_me.csv");
+    fs::write(&sample_csv, "col\n1\n").unwrap();
+    handle_add_files(
+        &state,
+        json!({
+            "projectId": pid2,
+            "filePaths": [sample_csv.to_string_lossy().to_string()]
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Delete all projects: must synchronously seed 1 clean "Untitled-1" project with empty files
     let del_all_res = handle_delete_all_projects(&state, json!({}))
         .await
         .unwrap();
     assert!(del_all_res.success);
 
-    // Verify immediate state has 0 projects
     let ws_res2 = handle_get_workspace(&state, json!({}))
         .await
         .unwrap();
-    assert_eq!(ws_res2.projects.len(), 0);
+    assert_eq!(ws_res2.projects.len(), 1);
+    assert_eq!(ws_res2.projects[0].project_name, "Untitled-1");
+    assert_eq!(ws_res2.projects[0].file_count, 0);
+    assert!(!ws_res2.projects.iter().any(|p| p.project_id == pid2));
+
+    let seeded_files = handle_get_files(&state, json!({ "projectId": ws_res2.projects[0].project_id }))
+        .await
+        .unwrap();
+    assert_eq!(seeded_files.files.len(), 0);
+    let old_files = handle_get_files(&state, json!({ "projectId": pid2 }))
+        .await
+        .unwrap();
+    assert_eq!(old_files.files.len(), 0);
+
+    // Deleting the single remaining project via handle_delete_project reaches 0 and triggers 500ms debounce recovery
+    let del_last_res = handle_delete_project(
+        &state,
+        json!({ "projectId": ws_res2.projects[0].project_id }),
+    )
+    .await
+    .unwrap();
+    assert!(del_last_res.success);
+
+    let ws_zero = handle_get_workspace(&state, json!({})).await.unwrap();
+    assert_eq!(ws_zero.projects.len(), 0);
 
     // Wait for debounce Untitled-1 recovery (500ms nominal debounce)
     let mut ws_res3 = handle_get_workspace(&state, json!({})).await.unwrap();

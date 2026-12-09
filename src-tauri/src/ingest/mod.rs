@@ -25,7 +25,9 @@ pub mod transcode;
 pub use binary_guard::{inspect_file, FileFormatCategory};
 pub use csv_streamer::{effective_extension, ingest_csv_file, sniff_delimiter, CsvIngestResult};
 pub use dirty_log::{ingest_dirty_log, DirtyLogResult};
-pub use evtx_parser::{create_evtx_arrow_schema, ingest_evtx_file, EvtxIngestResult};
+pub use evtx_parser::{
+    create_evtx_arrow_schema, ingest_evtx_file, ingest_evtx_file_with_options, EvtxIngestResult,
+};
 pub use io_monitor::get_process_io_bytes;
 pub use jsonl_streamer::{ingest_jsonl_file, JsonlIngestResult};
 pub use progress::{IngestProgressPayload, ProgressDispatcher, ProgressTickerGuard};

@@ -1,4 +1,5 @@
 import { colIsString, ColumnType } from "./ColumnType";
+import { registerQueryToSqlAst } from "./BaseSQLDialect";
 import {
   asString,
   BinValExp,
@@ -6,6 +7,7 @@ import {
   col,
   ColumnExtendExp,
   constVal,
+  safeJsonReplacer,
   sqlEscapeString,
   UnaryValExp,
 } from "./defs";
@@ -42,13 +44,13 @@ import {
 import { Schema } from "./Schema";
 import {
   mkAggExp,
+  mkColSelItem,
   SQLFromQuery,
   SQLQueryAST,
   SQLSelectAST,
   SQLSelectListItem,
 } from "./SQLQuery";
 import { Row, LeafSchemaMap, TableRep } from "./TableRep";
-import { unpagedQueryToSql } from "./toSql";
 import * as _ from "lodash";
 
 type QueryOp =
@@ -303,13 +305,120 @@ type GenSQLMap = {
   [operator: string]: GenSQLFunc;
 };
 
+const schemaToSelectCols = (
+  dialect: SQLDialect,
+  tableMap: LeafSchemaMap,
+  query: QueryRep
+): SQLSelectListItem[] => {
+  const schema = queryGetSchema(dialect, tableMap, query);
+  return schema.columns.map((cid) =>
+    mkColSelItem(cid, schema.columnType(cid))
+  );
+};
+
+const queryRepToUnpagedSqlAST = (
+  dialect: SQLDialect,
+  tableMap: LeafSchemaMap,
+  query: QueryRep
+): SQLQueryAST => {
+  switch (query.operator) {
+    case "sql": {
+      const key = JSON.stringify(query, safeJsonReplacer);
+      const schema = tableMap[key];
+      if (!schema) {
+        throw new Error(`Could not find schema for base query ( ${query} )`);
+      }
+      const sel: SQLSelectAST = {
+        selectCols: schema.columns.map((cid) =>
+          mkColSelItem(cid, schema.columnType(cid))
+        ),
+        from: `( ${query.sqlQuery} )`,
+        groupBy: [],
+        orderBy: [],
+      };
+      return { selectStmts: [sel] };
+    }
+    case "table": {
+      const key = JSON.stringify(query, safeJsonReplacer);
+      const schema = tableMap[key];
+      const selectCols = schema
+        ? schema.columns.map((cid) =>
+            mkColSelItem(cid, schema.columnType(cid))
+          )
+        : [];
+      const sel: SQLSelectAST = {
+        selectCols,
+        from: query.tableName,
+        groupBy: [],
+        orderBy: [],
+      };
+      return { selectStmts: [sel] };
+    }
+    case "concat":
+      return {
+        selectStmts: [
+          ...queryRepToUnpagedSqlAST(dialect, tableMap, query.from).selectStmts,
+          ...queryRepToUnpagedSqlAST(dialect, tableMap, query.target)
+            .selectStmts,
+        ],
+      };
+    case "join": {
+      const on = typeof query.on === "string" ? [query.on] : query.on;
+      const sel: SQLSelectAST = {
+        selectCols: schemaToSelectCols(dialect, tableMap, query),
+        from: {
+          expType: "join",
+          joinType: query.joinType,
+          lhs: queryRepToUnpagedSqlAST(dialect, tableMap, query.lhs),
+          lhsTblAlias: "tA",
+          rhs: queryRepToUnpagedSqlAST(dialect, tableMap, query.rhs),
+          rhsTblAlias: "tB",
+        },
+        on,
+        groupBy: [],
+        orderBy: [],
+      };
+      return { selectStmts: [sel] };
+    }
+    case "filter":
+    case "sort":
+    case "groupBy":
+    case "project":
+    case "mapColumns":
+    case "mapColumnsByIndex":
+    case "extend": {
+      const subSql = queryRepToUnpagedSqlAST(dialect, tableMap, query.from);
+      const sel: SQLSelectAST = {
+        selectCols: schemaToSelectCols(dialect, tableMap, query),
+        from: { expType: "query", query: subSql },
+        where: query.operator === "filter" ? query.fexp : undefined,
+        groupBy: query.operator === "groupBy" ? query.cols : [],
+        orderBy:
+          query.operator === "sort"
+            ? query.keys.map(([col, asc]) => ({ col, asc }))
+            : [],
+      };
+      return { selectStmts: [sel] };
+    }
+    default: {
+      const invalidQuery: never = query;
+      throw new Error(
+        "queryRepToUnpagedSqlAST: No implementation for operator: " +
+          String(invalidQuery)
+      );
+    }
+  }
+};
+
+registerQueryToSqlAst(queryRepToUnpagedSqlAST);
+
 // Generate a count(*) as rowCount wrapper around a query:
 const queryToCountSql = (
   dialect: SQLDialect,
   tableMap: LeafSchemaMap,
   query: QueryRep
 ): SQLQueryAST => {
-  const sqsql = unpagedQueryToSql(dialect, tableMap, query);
+  const sqsql = dialect.queryToSql(tableMap, query);
   const colExp = mkAggExp("count", constVal("*"));
   const as = "rowCount";
   const selectCols: SQLSelectListItem[] = [

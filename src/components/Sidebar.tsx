@@ -6,12 +6,14 @@ export interface SidebarProps {
   expanded: boolean;
   children: React.ReactNode;
   initialWidth?: number;
+  className?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   expanded,
   children,
   initialWidth = 340,
+  className,
 }) => {
   const [width, setWidth] = useState<number>(initialWidth);
   const [isResizing, setIsResizing] = useState<boolean>(false);
@@ -89,10 +91,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const expandClass = expanded ? "sidebar-expanded" : "sidebar-collapsed";
   const resizingClass = isResizing ? " is-resizing" : "";
+  const extraClass = className ? ` ${className}` : "";
 
   return (
     <div
-      className={"sidebar " + expandClass + resizingClass}
+      className={"sidebar " + expandClass + resizingClass + extraClass}
       style={expanded ? { width: `${width}px`, minWidth: `${width}px` } : undefined}
     >
       <div className="sidebar-content">

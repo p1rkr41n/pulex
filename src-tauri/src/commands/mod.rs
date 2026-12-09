@@ -34,6 +34,8 @@ pub enum CommandAction {
     NewWindow,
     GetSetupInfo,
     OpenExample,
+    SetZoom,
+    QuitApp,
     Log,
 
     // Query, Engine & Derived Views (Milestone M3)
@@ -112,6 +114,8 @@ pub fn route_command(cmd: &str) -> CommandAction {
         "toad:new_window" | "newWindowFromDSPath" | "new_window" => CommandAction::NewWindow,
         "toad:get_setup_info" | "getSetupInfo" | "get_setup_info" => CommandAction::GetSetupInfo,
         "toad:open_example" | "openExample" | "open_example" => CommandAction::OpenExample,
+        "toad:set_zoom" | "pulex:set_zoom" | "setZoom" | "set_zoom" => CommandAction::SetZoom,
+        "toad:quit_app" | "pulex:quit_app" | "quitApp" | "quit_app" => CommandAction::QuitApp,
         "toad:log" | "log" => CommandAction::Log,
 
         // ================================================================
@@ -260,7 +264,8 @@ pub fn route_command(cmd: &str) -> CommandAction {
 pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     move |invoke: Invoke<tauri::Wry>| {
         let cmd = invoke.message.command().to_string();
-        let app = invoke.message.webview().app_handle().clone();
+        let webview = invoke.message.webview().clone();
+        let app = webview.app_handle().clone();
 
         let payload: Value = match invoke.message.payload() {
             InvokeBody::Json(val) => val.clone(),
@@ -501,7 +506,7 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
             CommandAction::GetSetupInfo => {
                 invoke.resolver.resolve(json!({
                     "appName": "Pulex",
-                    "version": "3.0.4",
+                    "version": env!("CARGO_PKG_VERSION"),
                     "engine": "tauri",
                     "platform": "win32"
                 }));
@@ -517,6 +522,23 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                         Err(e) => resolver.reject(e),
                     }
                 });
+                true
+            }
+
+            CommandAction::SetZoom => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    match system::handle_set_zoom(webview, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::QuitApp => {
+                invoke.resolver.resolve(json!({ "success": true }));
+                system::handle_quit_app(&app);
                 true
             }
 
@@ -990,5 +1012,23 @@ mod tests {
         assert_eq!(route_command("DataSourceConnection.evalQuery"), CommandAction::EvalQuery);
         assert_eq!(route_command("view:register_derived"), CommandAction::RegisterDerivedView);
         assert_eq!(route_command("plugin:dialog|open"), CommandAction::PluginPassthrough);
+    }
+
+    #[test]
+    fn test_route_command_settings_menu_zoom_quit_and_setup_info() {
+        assert_eq!(route_command("toad:set_zoom"), CommandAction::SetZoom);
+        assert_eq!(route_command("pulex:set_zoom"), CommandAction::SetZoom);
+        assert_eq!(route_command("setZoom"), CommandAction::SetZoom);
+        assert_eq!(route_command("set_zoom"), CommandAction::SetZoom);
+
+        assert_eq!(route_command("toad:quit_app"), CommandAction::QuitApp);
+        assert_eq!(route_command("pulex:quit_app"), CommandAction::QuitApp);
+        assert_eq!(route_command("quitApp"), CommandAction::QuitApp);
+        assert_eq!(route_command("quit_app"), CommandAction::QuitApp);
+
+        assert_eq!(
+            route_command("toad:get_setup_info"),
+            CommandAction::GetSetupInfo
+        );
     }
 }

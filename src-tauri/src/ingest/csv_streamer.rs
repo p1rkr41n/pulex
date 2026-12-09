@@ -20,7 +20,7 @@ use crate::engine::fast_count::FastCounter;
 use crate::ingest::dirty_log::ingest_dirty_log;
 use crate::ingest::progress::ProgressDispatcher;
 use crate::ingest::scheduler::CancellationToken;
-use crate::ingest::transcode::{detect_text_encoding, transcode_to_utf8, DetectedEncoding};
+use crate::ingest::transcode::{detect_text_encoding, read_up_to, transcode_to_utf8, DetectedEncoding};
 
 #[derive(Debug, Clone)]
 pub struct CsvIngestOptions {
@@ -249,6 +249,164 @@ fn count_delimiters_in_line(line: &str) -> [usize; 4] {
     counts
 }
 
+fn is_gzip_magic(path: &Path) -> bool {
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut magic = [0u8; 3];
+    matches!(
+        f.read(&mut magic),
+        Ok(n) if n >= 3 && magic[0] == 0x1F && magic[1] == 0x8B && magic[2] == 0x08
+    )
+}
+
+/// Compute adaptive `(row_group_size, sample_size)` parameters for wide CSV ingestion.
+/// - `> 1000` columns: `(base_rg_size.min(5_000), 5_000)`
+/// - `>= 200` columns: `(base_rg_size.min(10_000), 5_000)`
+/// - `< 200` columns: `(base_rg_size, 100_000)`
+pub fn compute_wide_csv_params(est_cols: usize, base_rg_size: u64) -> (u64, usize) {
+    if est_cols > 1000 {
+        (base_rg_size.min(5_000), 5_000)
+    } else if est_cols >= 200 {
+        (base_rg_size.min(10_000), 5_000)
+    } else {
+        (base_rg_size, 100_000)
+    }
+}
+
+/// Inspect up to `max_bytes` of a plain or `.gz` CSV file for `\n` or `\r` inside RFC-4180 `"..."` quotes.
+pub fn has_quoted_multiline_in_sample(path: &Path, max_bytes: usize) -> bool {
+    if max_bytes == 0 {
+        return false;
+    }
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let is_gz = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("gz"))
+        || is_gzip_magic(path);
+
+    let mut buf = vec![0u8; max_bytes];
+    let n = if is_gz {
+        let mut gz = MultiGzDecoder::new(BufReader::new(file));
+        match read_up_to(&mut gz, &mut buf) {
+            Ok(read) => read,
+            Err(_) => return false,
+        }
+    } else {
+        let mut reader = BufReader::new(file);
+        match read_up_to(&mut reader, &mut buf) {
+            Ok(read) => read,
+            Err(_) => return false,
+        }
+    };
+
+    let mut in_quotes = false;
+    let mut i = 0;
+    while i < n {
+        let b = buf[i];
+        if b == b'"' {
+            if in_quotes && i + 1 < n && buf[i + 1] == b'"' {
+                i += 2;
+                continue;
+            }
+            in_quotes = !in_quotes;
+        } else if in_quotes && (b == b'\n' || b == b'\r') {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Parse RFC-4180 header column names from the first non-empty line of a UTF-8 or `.gz` CSV file.
+fn parse_header_columns(file_path: &Path, delim: char) -> Vec<String> {
+    let file = match File::open(file_path) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+    let is_gz = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("gz"))
+        || is_gzip_magic(file_path);
+
+    let mut reader: Box<dyn BufRead> = if is_gz {
+        Box::new(BufReader::new(MultiGzDecoder::new(file)))
+    } else {
+        Box::new(BufReader::new(file))
+    };
+
+    let mut line = String::new();
+    let mut found = false;
+    for _ in 0..5 {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) if !line.trim().is_empty() => {
+                found = true;
+                break;
+            }
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    if !found {
+        return Vec::new();
+    }
+
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let clean = trimmed.strip_prefix('\u{FEFF}').unwrap_or(trimmed);
+
+    let mut raw_cols = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let chars: Vec<char> = clean.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            if in_quotes && i + 1 < chars.len() && chars[i + 1] == '"' {
+                cur.push('"');
+                i += 2;
+                continue;
+            }
+            in_quotes = !in_quotes;
+        } else if c == delim && !in_quotes {
+            raw_cols.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+        i += 1;
+    }
+    raw_cols.push(cur);
+
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cols = Vec::with_capacity(raw_cols.len());
+    for (idx, raw) in raw_cols.into_iter().enumerate() {
+        let base = if raw.is_empty() {
+            format!("column{}", idx)
+        } else {
+            raw
+        };
+        let key = base.to_lowercase();
+        let count = seen.entry(key).or_insert(0);
+        if *count == 0 {
+            *count = 1;
+            cols.push(base);
+        } else {
+            let dedup = format!("{}_{}", base, *count);
+            *count += 1;
+            cols.push(dedup);
+        }
+    }
+    cols
+}
+
 struct TempFileCleanup(Option<PathBuf>);
 impl Drop for TempFileCleanup {
     fn drop(&mut self) {
@@ -361,16 +519,9 @@ pub fn ingest_csv_file_with_options(
     } else {
         25_000
     };
-    // Adapt Parquet row group size and sniffer sample size for ultra-wide CSVs (>200 / >1000 cols)
+    // Adapt Parquet row group size and sniffer sample size for wide CSVs (>=200 / >1000 cols)
     // to prevent worker memory spikes during COPY while maintaining high throughput.
-    let rg_size = if est_cols > 1000 {
-        base_rg_size.min(5_000)
-    } else if est_cols > 200 {
-        base_rg_size.min(10_000)
-    } else {
-        base_rg_size
-    };
-    let sample_size: usize = if est_cols > 200 { 20_480 } else { 100_000 };
+    let (rg_size, sample_size) = compute_wide_csv_params(est_cols, base_rg_size);
     let gzip_clause = if is_native_gzip {
         ", compression = 'gzip'"
     } else {
@@ -379,48 +530,104 @@ pub fn ingest_csv_file_with_options(
 
     let try_parallel = !opts.csv_parallel.eq_ignore_ascii_case("false");
     let allow_serial_fallback = !opts.csv_parallel.eq_ignore_ascii_case("true");
+    let quoted_multiline = has_quoted_multiline_in_sample(&working_source, 65_536);
 
     // Spawn real-time I/O & Parquet growth progress ticker during blocking DuckDB COPY
     let _progress_ticker = dispatcher.map(|disp| {
         disp.spawn_copy_progress_ticker(file_id, source_path, &working_source, &temp_out, 0.22)
     });
 
-    // Tier 0: Parallel-first RFC-4180 auto_detect with all_varchar guard and config-driven Parquet output
-    let tier0_sql = format!(
-        "COPY (SELECT * FROM read_csv('{src}', delim = '{delim}', auto_detect = true, sample_size = {sample}, ignore_errors = true, null_padding = true, all_varchar = true, parallel = {par}{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
-        src = safe_src,
-        delim = delim_str,
-        sample = sample_size,
-        par = try_parallel,
-        gz = gzip_clause,
-        dst = safe_dst,
-        comp = compression_sql,
-        rg = rg_size
-    );
-
     let mut tier_used = 0u8;
-    let mut exec_result = conn.execute_batch(&tier0_sql);
-
-    // Tier 1: Serial RFC-4180 quoted mode (preserves auto-detected quotes & handles quoted newlines + null_padding)
-    if exec_result.is_err() && allow_serial_fallback && !cancellation_token.is_cancelled() {
-        tracing::warn!(
-            "CSV Tier 0 (parallel={}) failed ({:?}); attempting Tier 1 serial RFC-4180 quoted mode",
-            try_parallel,
-            exec_result.as_ref().err()
+    let mut exec_result: Result<(), String> = if quoted_multiline && allow_serial_fallback {
+        tracing::info!(
+            "Detected RFC-4180 quoted multiline fields in sample of {:?}; skipping Tier 0 parallel and starting at Tier 1 serial",
+            source_path
         );
-        let _ = std::fs::remove_file(&temp_out);
-        let tier1_sql = format!(
-            "COPY (SELECT * FROM read_csv('{src}', delim = '{delim}', auto_detect = true, sample_size = {sample}, ignore_errors = true, null_padding = true, all_varchar = true, parallel = false{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
+        tier_used = 1;
+        Err("Skipped Tier 0 due to quoted multiline sample".to_string())
+    } else {
+        // Tier 0: Strict RFC-4180 auto_detect with all_varchar guard and config-driven Parquet output
+        let tier0_sql = format!(
+            "COPY (SELECT * FROM read_csv('{src}', delim = '{delim}', auto_detect = true, sample_size = {sample}, strict_mode = true, ignore_errors = false, null_padding = true, all_varchar = true, parallel = {par}{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
             src = safe_src,
             delim = delim_str,
             sample = sample_size,
+            par = try_parallel,
             gz = gzip_clause,
             dst = safe_dst,
             comp = compression_sql,
             rg = rg_size
         );
+        conn.execute_batch(&tier0_sql).map_err(|e| e.to_string())
+    };
+
+    // Tier 1: Serial RFC-4180 quoted mode (strict_mode = false, ignore_errors = false)
+    if exec_result.is_err() && allow_serial_fallback && !cancellation_token.is_cancelled() {
+        if tier_used == 0 {
+            tracing::warn!(
+                "CSV Tier 0 (parallel={}) failed ({:?}); attempting Tier 1 serial RFC-4180 quoted mode",
+                try_parallel,
+                exec_result.as_ref().err()
+            );
+        }
+        let _ = std::fs::remove_file(&temp_out);
+
+        let mut use_explicit_rfc4180 = false;
+        if quoted_multiline {
+            let sniff_sql = format!(
+                "SELECT COALESCE(Quote, '') FROM sniff_csv('{src}', delim = '{delim}', sample_size = {sample}{gz}) LIMIT 1",
+                src = safe_src,
+                delim = delim_str,
+                sample = sample_size,
+                gz = gzip_clause
+            );
+            let detected_quote = conn.query_row(&sniff_sql, [], |r| r.get::<_, String>(0)).ok();
+            if matches!(detected_quote.as_deref(), None | Some("")) {
+                use_explicit_rfc4180 = true;
+            }
+        }
+
+        let explicit_cols = if use_explicit_rfc4180 {
+            parse_header_columns(&working_source, delim)
+        } else {
+            Vec::new()
+        };
+
+        let tier1_sql = if !explicit_cols.is_empty() {
+            let cols_map = explicit_cols
+                .iter()
+                .map(|c| format!("'{}': 'VARCHAR'", c.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            tracing::info!(
+                "DuckDB sniff_csv fell back to empty quote on quoted-multiline CSV {:?}; using explicit RFC-4180 columns ({} cols)",
+                source_path,
+                explicit_cols.len()
+            );
+            format!(
+                "COPY (SELECT * FROM read_csv('{src}', delim = '{delim}', quote = '\"', escape = '\"', header = true, auto_detect = false, columns = {{{cols}}}, strict_mode = false, ignore_errors = false, null_padding = true, parallel = false{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
+                src = safe_src,
+                delim = delim_str,
+                cols = cols_map,
+                gz = gzip_clause,
+                dst = safe_dst,
+                comp = compression_sql,
+                rg = rg_size
+            )
+        } else {
+            format!(
+                "COPY (SELECT * FROM read_csv('{src}', delim = '{delim}', auto_detect = true, sample_size = {sample}, strict_mode = false, ignore_errors = false, null_padding = true, all_varchar = true, parallel = false{gz})) TO '{dst}' (FORMAT PARQUET, COMPRESSION {comp}, ROW_GROUP_SIZE {rg});",
+                src = safe_src,
+                delim = delim_str,
+                sample = sample_size,
+                gz = gzip_clause,
+                dst = safe_dst,
+                comp = compression_sql,
+                rg = rg_size
+            )
+        };
         tier_used = 1;
-        exec_result = conn.execute_batch(&tier1_sql);
+        exec_result = conn.execute_batch(&tier1_sql).map_err(|e| e.to_string());
     }
 
     // Tier 2: Loose serial unquoted fallback (quote='', strict_mode=false) for malformed unquoted logs
@@ -441,7 +648,7 @@ pub fn ingest_csv_file_with_options(
             rg = rg_size
         );
         tier_used = 2;
-        exec_result = conn.execute_batch(&tier2_sql);
+        exec_result = conn.execute_batch(&tier2_sql).map_err(|e| e.to_string());
     }
 
     drop(_progress_ticker);
@@ -631,6 +838,169 @@ mod tests {
             )
             .expect("count cols");
         assert_eq!(col_count, 4, "All 4 CSV columns must be preserved");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_compute_wide_csv_params_thresholds() {
+        assert_eq!(compute_wide_csv_params(50, 100_000), (100_000, 100_000));
+        assert_eq!(compute_wide_csv_params(199, 25_000), (25_000, 100_000));
+        assert_eq!(compute_wide_csv_params(200, 100_000), (10_000, 5_000));
+        assert_eq!(compute_wide_csv_params(200, 25_000), (10_000, 5_000));
+        assert_eq!(compute_wide_csv_params(200, 4_000), (4_000, 5_000));
+        assert_eq!(compute_wide_csv_params(1000, 100_000), (10_000, 5_000));
+        assert_eq!(compute_wide_csv_params(1001, 100_000), (5_000, 5_000));
+        assert_eq!(compute_wide_csv_params(1200, 25_000), (5_000, 5_000));
+    }
+
+    #[test]
+    fn test_has_quoted_multiline_in_sample_plain_and_gz() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_quoted_multiline_detect_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        // 1. Plain single-line CSV with escaped "" quotes -> false
+        let plain_single = tmp_dir.join("single.csv");
+        std::fs::write(
+            &plain_single,
+            "id,payload\n1,\"hello \"\"world\"\"\"\n2,\"ok\"\n",
+        )
+        .expect("write single");
+        assert!(!has_quoted_multiline_in_sample(&plain_single, 65_536));
+
+        // 2. Plain CSV with escaped "" followed by quoted \n -> true
+        let plain_multi = tmp_dir.join("multi.csv");
+        std::fs::write(
+            &plain_multi,
+            "id,payload\n1,\"{\"\"k\"\": \"\"v\"\",\n\"\"n\"\": 2}\"\n",
+        )
+        .expect("write multi");
+        assert!(has_quoted_multiline_in_sample(&plain_multi, 65_536));
+
+        // 3. Plain CSV with quoted \r -> true
+        let plain_cr = tmp_dir.join("multi_cr.csv");
+        std::fs::write(&plain_cr, "id,payload\n1,\"line1\rline2\"\n").expect("write cr");
+        assert!(has_quoted_multiline_in_sample(&plain_cr, 65_536));
+
+        // 4. Gzipped .csv.gz with quoted multiline -> true
+        let gz_multi = tmp_dir.join("multi.csv.gz");
+        {
+            let f = File::create(&gz_multi).expect("create gz multi");
+            let mut enc = GzEncoder::new(f, Compression::fast());
+            enc.write_all(b"id,payload\n1,\"line1\nline2\"\n")
+                .expect("write gz multi");
+            enc.finish().expect("finish gz multi");
+        }
+        assert!(has_quoted_multiline_in_sample(&gz_multi, 65_536));
+
+        // 5. Gzipped .csv.gz single-line -> false
+        let gz_single = tmp_dir.join("single.csv.gz");
+        {
+            let f = File::create(&gz_single).expect("create gz single");
+            let mut enc = GzEncoder::new(f, Compression::fast());
+            enc.write_all(b"id,payload\n1,\"line1\"\n2,\"line2\"\n")
+                .expect("write gz single");
+            enc.finish().expect("finish gz single");
+        }
+        assert!(!has_quoted_multiline_in_sample(&gz_single, 65_536));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_clean_rfc4180_multiline_csv_and_gz_ingest_exact_rows() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_clean_multiline_ingest_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let payload = b"id,name,meta\r\n\
+            1,alpha,\"{\"\"a\"\": 1,\r\n\"\"b\"\": \"\"x\"\"}\"\r\n\
+            2,beta,\"line1\nline2\nline3\"\r\n\
+            3,gamma,\"single\"\r\n";
+
+        let plain_src = tmp_dir.join("clean_multi.csv");
+        let plain_dst = tmp_dir.join("clean_multi.parquet");
+        std::fs::write(&plain_src, payload).expect("write plain");
+
+        let gz_src = tmp_dir.join("clean_multi.csv.gz");
+        let gz_dst = tmp_dir.join("clean_multi_gz.parquet");
+        {
+            let f = File::create(&gz_src).expect("create gz");
+            let mut enc = GzEncoder::new(f, Compression::fast());
+            enc.write_all(payload).expect("write gz");
+            enc.finish().expect("finish gz");
+        }
+
+        let conn = Connection::open_in_memory().expect("open duckdb");
+        let ct = CancellationToken::new();
+
+        let plain_res = ingest_csv_file("f_cm_plain", &plain_src, &plain_dst, &conn, &ct, None)
+            .expect("plain multiline ingest");
+        assert_eq!(plain_res.row_count, 3);
+        assert_eq!(plain_res.tier_used, 1);
+
+        let gz_res = ingest_csv_file("f_cm_gz", &gz_src, &gz_dst, &conn, &ct, None)
+            .expect("gz multiline ingest");
+        assert_eq!(gz_res.row_count, 3);
+        assert_eq!(gz_res.tier_used, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_output_1000_csv_ingests_13_valid_records_not_999_broken_rows() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("data_sample")
+            .join("output_1000.csv");
+        assert!(src.exists(), "data_sample/output_1000.csv must exist");
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_output_1000_csv_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let dst = tmp_dir.join("output_1000.parquet");
+
+        let conn = Connection::open_in_memory().expect("open duckdb");
+        let ct = CancellationToken::new();
+        let res = ingest_csv_file("f_out1000", &src, &dst, &conn, &ct, None)
+            .expect("output_1000.csv must ingest via Tier 1 serial RFC-4180");
+
+        // data_sample/output_1000.csv contains 12 complete RFC-4180 records (EntryNumber 0..10 incl. 8:$Bad)
+        // plus 1 EOF-truncated 10:$Info record = 13 valid 25-column rows instead of 999 shredded rows.
+        assert_eq!(res.row_count, 13);
+        assert_eq!(res.tier_used, 1);
+
+        let safe_dst = dst.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let col_count: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM (DESCRIBE SELECT * FROM read_parquet('{}'))",
+                    safe_dst
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .expect("count cols");
+        assert_eq!(col_count, 25, "All 25 CSV columns must be preserved");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

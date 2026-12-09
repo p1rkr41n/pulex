@@ -1,0 +1,312 @@
+import * as React from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Icon,
+  IconName,
+  Menu,
+  MenuDivider,
+  MenuItem,
+} from "@blueprintjs/core";
+import { mutableGet, StateRef } from "oneref";
+import { AppState } from "../AppState";
+import { Activity } from "./defs";
+import { Sidebar } from "./Sidebar";
+import { useToadTheme } from "../toadTheme";
+import { SunIcon } from "./icons/SunIcon";
+import {
+  addFilesToActiveProject,
+  addFolderToActiveProject,
+  getZoomPercent,
+  newWindow,
+  openAboutDialog,
+  openExportDialog,
+  openFeedback,
+  openQuickStart,
+  openSampleDataset,
+  quitApp,
+  reloadCurrentFile,
+  saveWorkspaceAs,
+  subscribeZoom,
+  toggleShowHiddenCols,
+  toggleSidebar,
+  zoomIn,
+  zoomOut,
+  zoomReset,
+} from "../appCommands";
+
+export type SettingsTabId = "general" | "file" | "view" | "help";
+
+export interface SettingsMenuProps {
+  expanded?: boolean;
+  activity: Activity;
+  appState?: AppState;
+  stateRef: StateRef<AppState>;
+  defaultTab?: SettingsTabId;
+}
+
+export const SETTINGS_TABS: ReadonlyArray<{
+  id: SettingsTabId;
+  label: string;
+  icon: IconName;
+}> = [
+  { id: "general", label: "General", icon: "cog" },
+  { id: "file", label: "File", icon: "document" },
+  { id: "view", label: "View", icon: "eye-open" },
+  { id: "help", label: "Help", icon: "help" },
+];
+
+export const SettingsMenu: React.FC<SettingsMenuProps> = ({
+  expanded,
+  activity,
+  appState,
+  stateRef,
+  defaultTab,
+}) => {
+  const [theme, toggleTheme] = useToadTheme();
+  const [zoomPercent, setZoomPercent] = useState<number>(() => getZoomPercent());
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(
+    defaultTab ?? "general"
+  );
+  const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>(
+    {}
+  );
+
+  useEffect(() => {
+    setZoomPercent(getZoomPercent());
+    return subscribeZoom((_zoom, percent) => {
+      setZoomPercent(percent);
+    });
+  }, []);
+
+  const effectiveState = appState ?? mutableGet(stateRef);
+  const hasDsPath = Boolean(effectiveState.viewState?.dsPath);
+  const hasDataView = Boolean(effectiveState.viewState?.dataView);
+  const hasViewState = Boolean(effectiveState.viewState);
+  const showHiddenCols = Boolean(
+    effectiveState.viewState?.viewParams?.showHiddenCols
+  );
+  const isExpanded = expanded ?? activity === "Settings";
+
+  const activeTabMeta =
+    SETTINGS_TABS.find((tab) => tab.id === activeTab) ?? SETTINGS_TABS[0];
+
+  const activateTabAtIndex = (index: number) => {
+    const clampedIndex =
+      ((index % SETTINGS_TABS.length) + SETTINGS_TABS.length) %
+      SETTINGS_TABS.length;
+    const nextTab = SETTINGS_TABS[clampedIndex];
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
+  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
+    const idx = currentIndex >= 0 ? currentIndex : 0;
+
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      activateTabAtIndex(idx + 1);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      activateTabAtIndex(idx - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      activateTabAtIndex(SETTINGS_TABS.length - 1);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      activateTabAtIndex(0);
+    }
+  };
+
+  const renderMenuItems = () => {
+    switch (activeTab) {
+      case "general":
+        return (
+          <>
+            <MenuItem
+              icon={theme === "dark" ? <SunIcon size={16} /> : "moon"}
+              text={
+                theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+              }
+              labelElement={
+                <span className="pulex-theme-badge">
+                  {theme === "dark" ? "Dark" : "Light"}
+                </span>
+              }
+              onClick={toggleTheme}
+            />
+            <MenuDivider />
+            <MenuItem
+              icon="power"
+              text="Quit"
+              label="Alt+F4"
+              onClick={() => void quitApp()}
+            />
+          </>
+        );
+      case "file":
+        return (
+          <>
+            <MenuItem
+              icon="application"
+              text="New Pulex Window"
+              label="Ctrl+N"
+              onClick={() => void newWindow()}
+            />
+            <MenuItem
+              icon="document-open"
+              text="Add Files to Active Project..."
+              label="Ctrl+O"
+              onClick={() => void addFilesToActiveProject(stateRef)}
+            />
+            <MenuItem
+              icon="folder-open"
+              text="Add Folder to Active Project..."
+              label="Ctrl+Shift+O"
+              onClick={() => void addFolderToActiveProject(stateRef)}
+            />
+            <MenuItem
+              icon="refresh"
+              text="Reload Current File"
+              label="Ctrl+R / F5"
+              disabled={!hasDsPath}
+              onClick={() => void reloadCurrentFile(stateRef)}
+            />
+            <MenuDivider />
+            <MenuItem
+              icon="floppy-disk"
+              text="Save As..."
+              label="Ctrl+Shift+S"
+              onClick={() => void saveWorkspaceAs(stateRef)}
+            />
+            <MenuItem
+              icon="export"
+              text="Export..."
+              disabled={!hasDataView}
+              onClick={() => openExportDialog(stateRef)}
+            />
+          </>
+        );
+      case "view":
+        return (
+          <>
+            <MenuItem
+              icon="zoom-in"
+              text="Zoom In"
+              label="Ctrl+="
+              onClick={() => void zoomIn()}
+            />
+            <MenuItem
+              icon="zoom-out"
+              text="Zoom Out"
+              label="Ctrl+-"
+              onClick={() => void zoomOut()}
+            />
+            <MenuItem
+              icon="reset"
+              text={`Zoom Reset (${zoomPercent}%)`}
+              label="Ctrl+0"
+              disabled={zoomPercent === 100}
+              onClick={() => void zoomReset()}
+            />
+            <MenuDivider />
+            <MenuItem
+              icon={activity === "DataSource" ? "tick" : "blank"}
+              text="Toggle Workspace Sidebar"
+              label="Ctrl+B"
+              onClick={() => void toggleSidebar(stateRef)}
+            />
+            <MenuItem
+              icon={showHiddenCols ? "tick" : "blank"}
+              text="Show Hidden Columns"
+              label="Ctrl+Shift+H"
+              disabled={!hasViewState}
+              onClick={() => toggleShowHiddenCols(stateRef)}
+            />
+          </>
+        );
+      case "help":
+        return (
+          <>
+            <MenuItem
+              icon="book"
+              text="Quick Start Guide"
+              onClick={() => void openQuickStart(stateRef)}
+            />
+            <MenuItem
+              icon="database"
+              text="Open Sample Dataset"
+              onClick={() => void openSampleDataset(stateRef)}
+            />
+            <MenuItem
+              icon="issue"
+              text="Send Feedback / Bug Reports"
+              onClick={() => void openFeedback()}
+            />
+            <MenuDivider />
+            <MenuItem
+              icon="info-sign"
+              text="About Pulex"
+              onClick={() => openAboutDialog()}
+            />
+          </>
+        );
+    }
+  };
+
+  return (
+    <Sidebar expanded={isExpanded} className="pulex-settings-sidebar-shell">
+      <div className="pulex-settings-panel">
+        <div className="pulex-settings-header">
+          <span className="pulex-settings-header-title">Settings</span>
+          <span className="pulex-settings-header-tab">
+            {activeTabMeta.label}
+          </span>
+        </div>
+        <div
+          className="pulex-settings-content"
+          role="tabpanel"
+          id={`pulex-settings-tabpanel-${activeTab}`}
+          aria-labelledby={`pulex-settings-tab-${activeTab}`}
+        >
+          <Menu className="pulex-settings-menu">{renderMenuItems()}</Menu>
+        </div>
+        <div
+          className="pulex-settings-tabs"
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Settings sections"
+          onKeyDown={handleTabListKeyDown}
+        >
+          {SETTINGS_TABS.map((tab) => {
+            const isActive = tab.id === activeTab;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`pulex-settings-tab-${tab.id}`}
+                aria-selected={isActive}
+                aria-controls={`pulex-settings-tabpanel-${tab.id}`}
+                tabIndex={isActive ? 0 : -1}
+                data-settings-tab={tab.id}
+                className={`pulex-settings-tab${isActive ? " is-active" : ""}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <Icon
+                  icon={tab.icon}
+                  size={14}
+                  className="pulex-settings-tab-icon"
+                />
+                <span className="pulex-settings-tab-label">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </Sidebar>
+  );
+};

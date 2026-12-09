@@ -4,7 +4,7 @@
 //! - Portable directory resolution (`pulexAppData_[5chars]`) & `config.ini` management
 //! - AppState concurrency, Derived View registry, & panic guard
 //! - Native OS plugins (single instance, window state, dialog, opener, clipboard, fs)
-//! - Native Desktop Menu Bar (`File`, `Edit`, `View`, `Help`) with keyboard accelerators
+//! - In-app Settings menu & keyboard shortcut architecture (no native menubar)
 //! - Command dispatcher & aliases router
 
 pub mod commands;
@@ -18,185 +18,6 @@ pub mod state;
 
 #[cfg_attr(test, allow(unused_imports))]
 use tauri::{Emitter, Manager};
-
-#[cfg(not(test))]
-fn setup_native_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::{Arc, Mutex};
-    use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-    use tauri_plugin_opener::OpenerExt;
-
-    // File menu
-    let new_window = MenuItemBuilder::with_id("menu_new_window", "New Pulex Window")
-        .accelerator("CmdOrCtrl+N")
-        .build(app)?;
-    let open_file = MenuItemBuilder::with_id("menu_open_file", "Add Files to Active Project...")
-        .accelerator("CmdOrCtrl+O")
-        .build(app)?;
-    let open_folder =
-        MenuItemBuilder::with_id("menu_open_folder", "Add Folder to Active Project...")
-            .accelerator("CmdOrCtrl+Shift+O")
-            .build(app)?;
-    let reopen_view =
-        MenuItemBuilder::with_id("menu_reopen_view", "Reopen / Reload Current File")
-            .accelerator("CmdOrCtrl+R")
-            .build(app)?;
-    let reopen_view_f5 = MenuItemBuilder::with_id("menu_reopen_view_f5", "Reload (F5)")
-        .accelerator("F5")
-        .build(app)?;
-    let save_ws = MenuItemBuilder::with_id("menu_save_workspace", "Save As...")
-        .accelerator("Shift+CmdOrCtrl+S")
-        .build(app)?;
-    let export_file = MenuItemBuilder::with_id("menu_export_file", "Export...").build(app)?;
-    let quit_app = MenuItemBuilder::with_id("menu_quit", "Quit")
-        .accelerator("Alt+F4")
-        .build(app)?;
-
-    let file_menu = SubmenuBuilder::new(app, "File")
-        .item(&new_window)
-        .item(&open_file)
-        .item(&open_folder)
-        .item(&reopen_view)
-        .item(&reopen_view_f5)
-        .separator()
-        .item(&save_ws)
-        .item(&export_file)
-        .separator()
-        .item(&quit_app)
-        .build()?;
-
-    // Edit menu
-    let cut_item = PredefinedMenuItem::cut(app, None)?;
-    let copy_item = PredefinedMenuItem::copy(app, None)?;
-    let paste_item = PredefinedMenuItem::paste(app, None)?;
-    let edit_menu = SubmenuBuilder::new(app, "Edit")
-        .item(&cut_item)
-        .item(&copy_item)
-        .item(&paste_item)
-        .build()?;
-
-    // View menu
-    let zoom_reset = MenuItemBuilder::with_id("menu_zoom_reset", "Zoom Reset")
-        .accelerator("CmdOrCtrl+0")
-        .build(app)?;
-    let zoom_in = MenuItemBuilder::with_id("menu_zoom_in", "Zoom In")
-        .accelerator("CmdOrCtrl+=")
-        .build(app)?;
-    let zoom_out = MenuItemBuilder::with_id("menu_zoom_out", "Zoom Out")
-        .accelerator("CmdOrCtrl+-")
-        .build(app)?;
-    let toggle_sidebar =
-        MenuItemBuilder::with_id("menu_toggle_sidebar", "Toggle Workspace Sidebar")
-            .accelerator("CmdOrCtrl+B")
-            .build(app)?;
-    let show_hidden = MenuItemBuilder::with_id("menu_show_hidden_cols", "Show Hidden Columns")
-        .accelerator("CmdOrCtrl+Shift+H")
-        .build(app)?;
-    let toggle_theme = MenuItemBuilder::with_id("menu_toggle_theme", "Toggle Dark / Light Theme")
-        .build(app)?;
-
-    let view_menu = SubmenuBuilder::new(app, "View")
-        .item(&zoom_reset)
-        .item(&zoom_in)
-        .item(&zoom_out)
-        .separator()
-        .item(&toggle_sidebar)
-        .item(&show_hidden)
-        .item(&toggle_theme)
-        .build()?;
-
-    // Help menu
-    let quick_start =
-        MenuItemBuilder::with_id("menu_quick_start", "Quick Start Guide").build(app)?;
-    let open_example =
-        MenuItemBuilder::with_id("menu_open_example", "Open Sample Dataset").build(app)?;
-    let feedback = MenuItemBuilder::with_id(
-        "menu_feedback",
-        "Send Feedback / Bug Reports (GitHub)",
-    )
-    .build(app)?;
-    let about = MenuItemBuilder::with_id("menu_about", "About Pulex").build(app)?;
-
-    let help_menu = SubmenuBuilder::new(app, "Help")
-        .item(&quick_start)
-        .item(&open_example)
-        .item(&feedback)
-        .separator()
-        .item(&about)
-        .build()?;
-
-    let menu = MenuBuilder::new(app)
-        .items(&[&file_menu, &edit_menu, &view_menu, &help_menu])
-        .build()?;
-
-    app.set_menu(menu)?;
-
-    let zoom_factor = Arc::new(Mutex::new(1.0_f64));
-    app.on_menu_event(move |app_handle, event| {
-        let id = event.id().as_ref();
-        match id {
-            "menu_quit" => {
-                app_handle.exit(0);
-            }
-            "menu_new_window" => {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = commands::system::handle_new_window(handle, None).await {
-                        tracing::warn!("Failed to spawn new Pulex window from menu: {}", e);
-                    }
-                });
-            }
-            "menu_zoom_reset" | "menu_zoom_in" | "menu_zoom_out" => {
-                let next_zoom = {
-                    let mut guard = zoom_factor.lock().unwrap_or_else(|e| e.into_inner());
-                    let updated = match id {
-                        "menu_zoom_reset" => 1.0,
-                        "menu_zoom_in" => (*guard + 0.1).clamp(0.5, 2.5),
-                        "menu_zoom_out" => (*guard - 0.1).clamp(0.5, 2.5),
-                        _ => *guard,
-                    };
-                    *guard = (updated * 10.0).round() / 10.0;
-                    *guard
-                };
-                if let Some(win) = app_handle
-                    .webview_windows()
-                    .into_values()
-                    .find(|w| w.is_focused().unwrap_or(false))
-                    .or_else(|| app_handle.get_webview_window("main"))
-                {
-                    let _ = win.set_zoom(next_zoom);
-                }
-            }
-            "menu_feedback" => {
-                let _ = app_handle.opener().open_url(
-                    "https://github.com/HelloKittyXamKinLung/pulex/issues",
-                    None::<&str>,
-                );
-            }
-            "menu_about" => {
-                let about_text = concat!(
-                    "Pulex Data Analyzer\n",
-                    "Version ",
-                    env!("CARGO_PKG_VERSION"),
-                    "\n\n",
-                    "Engine: Tauri v2 + Rust + DuckDB 1.2.2 + Apache Arrow IPC\n\n",
-                    "Copyright (c) 2026 HelloKittyXamKinLung"
-                );
-                app_handle
-                    .dialog()
-                    .message(about_text)
-                    .title("About Pulex")
-                    .kind(MessageDialogKind::Info)
-                    .show(|_| {});
-            }
-            _ => {
-                let _ = app_handle.emit("toad:menu-action", serde_json::json!({ "action": id }));
-            }
-        }
-    });
-
-    Ok(())
-}
 
 #[cfg(not(test))]
 pub fn build_app() -> Result<tauri::Builder<tauri::Wry>, Box<dyn std::error::Error>> {
@@ -255,9 +76,6 @@ pub fn build_app() -> Result<tauri::Builder<tauri::Wry>, Box<dyn std::error::Err
                 let st = handle.state::<state::AppState>();
                 st.attach_app_handle(handle.clone()).await;
             });
-            if let Err(e) = setup_native_menu(app) {
-                tracing::warn!("Non-fatal error configuring native menu bar: {}", e);
-            }
             Ok(())
         })
         .invoke_handler(commands::dispatch_invoke());
@@ -275,9 +93,21 @@ pub fn run() {
 
     match build_app() {
         Ok(builder) => {
-            builder
-                .run(tauri::generate_context!())
-                .expect("Failed to run Pulex Tauri v2 application");
+            let app = builder
+                .build(tauri::generate_context!())
+                .expect("Failed to build Pulex Tauri v2 application");
+            app.run(|app_handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    let app_state = app_handle.state::<state::AppState>();
+                    let temp_dir = app_state.portable_dir.join("temp");
+                    let _ = portable::cleanup_spill_artifacts(&temp_dir);
+                    let cfg = app_state.config.blocking_read().clone();
+                    let _ = portable::enforce_cache_lru_cap(&temp_dir, cfg.system.max_cache_gb);
+                    if cfg.system.temp_cleanup {
+                        let _ = portable::clean_temp_dir(&temp_dir);
+                    }
+                }
+            });
         }
         Err(e) => {
             eprintln!("Fatal error during Pulex initialization: {}", e);

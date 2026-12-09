@@ -83,8 +83,8 @@ function test(name, fn) {
 }
 
 function makeSchema(colNames) {
-  const intType = reltab.SQLiteDialect.coreColumnTypes.integer.sqlTypeName;
-  const strType = reltab.SQLiteDialect.coreColumnTypes.string.sqlTypeName;
+  const intType = reltab.DuckDBDialect.coreColumnTypes.integer.sqlTypeName;
+  const strType = reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName;
   const meta = {};
   for (let i = 0; i < colNames.length; i++) {
     const c = colNames[i];
@@ -93,7 +93,7 @@ function makeSchema(colNames) {
       columnType: c === "Rec" ? intType : strType,
     };
   }
-  return new reltab.Schema(reltab.SQLiteDialect, colNames, meta);
+  return new reltab.Schema(reltab.DuckDBDialect, colNames, meta);
 }
 
 function makeRows(count, colNames) {

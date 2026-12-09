@@ -98,10 +98,16 @@ impl Default for ToadParquetConfig {
     }
 }
 
+fn default_max_cache_gb() -> f64 {
+    10.0
+}
+
 /// Configuration for system policies and logging
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToadSystemConfig {
     pub temp_cleanup: bool,
+    #[serde(default = "default_max_cache_gb")]
+    pub max_cache_gb: f64,
     pub binary_guard: bool,
     pub log_level: String,
 }
@@ -109,7 +115,8 @@ pub struct ToadSystemConfig {
 impl Default for ToadSystemConfig {
     fn default() -> Self {
         Self {
-            temp_cleanup: true,
+            temp_cleanup: false,
+            max_cache_gb: default_max_cache_gb(),
             binary_guard: true,
             log_level: "info".to_string(),
         }
@@ -295,6 +302,7 @@ row_group_size = {row_group_size}
 
 [system]
 temp_cleanup = {temp_cleanup}
+max_cache_gb = {max_cache_gb}
 binary_guard = {binary_guard}
 log_level = {log_level}
 "#,
@@ -316,6 +324,7 @@ log_level = {log_level}
         compression = cfg.parquet.compression,
         row_group_size = cfg.parquet.row_group_size,
         temp_cleanup = cfg.system.temp_cleanup,
+        max_cache_gb = cfg.system.max_cache_gb,
         binary_guard = cfg.system.binary_guard,
         log_level = cfg.system.log_level,
     )
@@ -446,12 +455,35 @@ pub fn load_or_create_config(config_path: &Path) -> std::io::Result<ToadConfig> 
         if let Some(t) = sec.get("temp_cleanup") {
             cfg.system.temp_cleanup = t.eq_ignore_ascii_case("true");
         }
+        if let Some(m) = sec.get("max_cache_gb") {
+            if let Ok(val) = m.parse::<f64>() {
+                if val > 0.0 && val.is_finite() {
+                    cfg.system.max_cache_gb = val;
+                } else {
+                    tracing::warn!(
+                        "Invalid [system].max_cache_gb '{}'; falling back to default 10.0",
+                        m
+                    );
+                    need_rewrite = true;
+                }
+            } else {
+                tracing::warn!(
+                    "Unparseable [system].max_cache_gb '{}'; falling back to default 10.0",
+                    m
+                );
+                need_rewrite = true;
+            }
+        } else {
+            need_rewrite = true;
+        }
         if let Some(b) = sec.get("binary_guard") {
             cfg.system.binary_guard = b.eq_ignore_ascii_case("true");
         }
         if let Some(lvl) = sec.get("log_level") {
             cfg.system.log_level = lvl.clone();
         }
+    } else {
+        need_rewrite = true;
     }
 
     if need_rewrite {
@@ -511,6 +543,134 @@ pub fn clean_temp_dir(temp_dir: &Path) -> std::io::Result<usize> {
             }
         }
     }
+    Ok(cleaned)
+}
+
+fn collect_cached_parquet_entries(
+    dir: &Path,
+    out: &mut Vec<(PathBuf, u64, SystemTime)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+
+        if meta.is_dir() {
+            if file_name.starts_with(".trash")
+                || file_name == "duckdb_spill"
+                || file_name == "duckdb_worker_spill"
+            {
+                continue;
+            }
+            collect_cached_parquet_entries(&path, out);
+        } else if meta.is_file() {
+            if file_name.starts_with("toad_ledger.parquet")
+                || file_name.ends_with("_ledger.parquet")
+                || file_name.ends_with(".lock")
+                || file_name.starts_with(".trash")
+                || file_name.starts_with(".corrupt")
+            {
+                continue;
+            }
+            let is_parquet = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("parquet"))
+                .unwrap_or(false);
+            if !is_parquet {
+                continue;
+            }
+            let size = meta.len();
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            out.push((path, size, mtime));
+        }
+    }
+}
+
+/// Enforce an LRU disk cache cap across cached `.parquet` files inside `temp_dir`.
+/// Evicts the oldest modified `.parquet` files until total cached size is `<= max_cache_gb`.
+/// Strictly preserves `toad_ledger.parquet*`, `*_ledger.parquet`, and `.lock` files.
+pub fn enforce_cache_lru_cap(temp_dir: &Path, max_cache_gb: f64) -> std::io::Result<usize> {
+    if !temp_dir.exists() || !max_cache_gb.is_finite() || max_cache_gb <= 0.0 {
+        return Ok(0);
+    }
+
+    let cap_bytes = (max_cache_gb * 1024.0 * 1024.0 * 1024.0) as u64;
+    let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    collect_cached_parquet_entries(temp_dir, &mut entries);
+
+    let mut total_bytes: u64 = entries.iter().map(|(_, sz, _)| *sz).sum();
+    if total_bytes <= cap_bytes {
+        return Ok(0);
+    }
+
+    // Oldest modified first; deterministic path tiebreaker
+    entries.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut evicted = 0usize;
+    for (path, size, _) in entries {
+        if total_bytes <= cap_bytes {
+            break;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                total_bytes = total_bytes.saturating_sub(size);
+                evicted += 1;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                total_bytes = total_bytes.saturating_sub(size);
+            }
+            Err(_) => {}
+        }
+    }
+
+    Ok(evicted)
+}
+
+/// Remove temporary DuckDB spill directories (`duckdb_spill`, `duckdb_worker_spill`)
+/// and stray `*.duckdb.tmp` / `*.duckdb.wal` files inside `temp_dir`.
+pub fn cleanup_spill_artifacts(temp_dir: &Path) -> std::io::Result<usize> {
+    if !temp_dir.exists() {
+        return Ok(0);
+    }
+    let mut cleaned = 0usize;
+
+    for spill_dir_name in ["duckdb_spill", "duckdb_worker_spill"] {
+        let spill_dir = temp_dir.join(spill_dir_name);
+        if spill_dir.exists() && fs::remove_dir_all(&spill_dir).is_ok() {
+            cleaned += 1;
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(temp_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if lower.ends_with(".duckdb.tmp") || lower.ends_with(".duckdb.wal") {
+                if fs::remove_file(&path).is_ok() {
+                    cleaned += 1;
+                }
+            }
+        }
+    }
+
     Ok(cleaned)
 }
 
@@ -577,5 +737,124 @@ mod tests {
 
         let _ = fs::remove_file(ledger_file);
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_system_config_defaults_and_max_cache_gb_validation() {
+        let cfg = ToadSystemConfig::default();
+        assert!(!cfg.temp_cleanup, "temp_cleanup must default to false");
+        assert_eq!(cfg.max_cache_gb, 10.0);
+
+        let dir = std::env::temp_dir().join(format!("pulex_cfg_cache_{}", generate_portable_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.ini");
+
+        // Valid custom max_cache_gb persists
+        let mut custom = ToadConfig::default();
+        custom.system.max_cache_gb = 4.5;
+        save_config(&cfg_path, &custom).unwrap();
+        let loaded = load_or_create_config(&cfg_path).unwrap();
+        assert_eq!(loaded.system.max_cache_gb, 4.5);
+        assert!(!loaded.system.temp_cleanup);
+
+        // Invalid values (NaN, <= 0, inf) fall back to 10.0
+        for bad in ["NaN", "-5.0", "0", "inf", "not_a_float"] {
+            fs::write(
+                &cfg_path,
+                format!("[system]\ntemp_cleanup = false\nmax_cache_gb = {}\n", bad),
+            )
+            .unwrap();
+            let healed = load_or_create_config(&cfg_path).unwrap();
+            assert_eq!(
+                healed.system.max_cache_gb, 10.0,
+                "Invalid max_cache_gb '{}' must fallback to 10.0",
+                bad
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_enforce_cache_lru_cap_evicts_oldest_and_preserves_ledger() {
+        let temp_dir = std::env::temp_dir().join(format!("pulex_lru_cap_{}", generate_portable_suffix()));
+        let proj_dir = temp_dir.join("proj1");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let ledger = temp_dir.join("toad_ledger.parquet");
+        let ledger_bak = temp_dir.join("toad_ledger.parquet.bak");
+        let lock_file = temp_dir.join("engine.lock");
+        fs::write(&ledger, vec![b'L'; 1024]).unwrap();
+        fs::write(&ledger_bak, vec![b'B'; 1024]).unwrap();
+        fs::write(&lock_file, vec![b'K'; 512]).unwrap();
+
+        let p_oldest = proj_dir.join("oldest.parquet");
+        let p_mid = proj_dir.join("middle.parquet");
+        let p_newest = proj_dir.join("newest.parquet");
+
+        fs::write(&p_oldest, vec![b'1'; 1000]).unwrap();
+        fs::write(&p_mid, vec![b'2'; 1000]).unwrap();
+        fs::write(&p_newest, vec![b'3'; 1000]).unwrap();
+
+        let now = SystemTime::now();
+        File::options()
+            .write(true)
+            .open(&p_oldest)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(300))
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&p_mid)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(150))
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&p_newest)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(10))
+            .unwrap();
+
+        // Cap at ~1500 bytes (1500 / 1024^3 GB): total cached parquets = 3000 bytes -> must evict oldest & middle (2000 bytes), keeping newest (1000 bytes <= 1500)
+        let cap_gb = 1500.0 / (1024.0 * 1024.0 * 1024.0);
+        let evicted = enforce_cache_lru_cap(&temp_dir, cap_gb).unwrap();
+        assert_eq!(evicted, 2);
+        assert!(!p_oldest.exists(), "Oldest cached parquet must be evicted");
+        assert!(!p_mid.exists(), "Second-oldest cached parquet must be evicted");
+        assert!(p_newest.exists(), "Newest cached parquet must be preserved");
+        assert!(ledger.exists(), "toad_ledger.parquet must never be evicted");
+        assert!(ledger_bak.exists(), "toad_ledger.parquet.bak must never be evicted");
+        assert!(lock_file.exists(), "lock files must never be evicted");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cleanup_spill_artifacts_removes_spill_and_wal_only() {
+        let temp_dir = std::env::temp_dir().join(format!("pulex_spill_{}", generate_portable_suffix()));
+        let spill_a = temp_dir.join("duckdb_spill");
+        let spill_b = temp_dir.join("duckdb_worker_spill");
+        fs::create_dir_all(&spill_a).unwrap();
+        fs::create_dir_all(&spill_b).unwrap();
+        fs::write(spill_a.join("chunk.tmp"), b"spill").unwrap();
+        fs::write(spill_b.join("worker.tmp"), b"spill").unwrap();
+
+        let wal_file = temp_dir.join("session.duckdb.wal");
+        let tmp_file = temp_dir.join("session.duckdb.tmp");
+        let keep_pq = temp_dir.join("cached.parquet");
+        fs::write(&wal_file, b"wal").unwrap();
+        fs::write(&tmp_file, b"tmp").unwrap();
+        fs::write(&keep_pq, b"keep").unwrap();
+
+        let cleaned = cleanup_spill_artifacts(&temp_dir).unwrap();
+        assert_eq!(cleaned, 4);
+        assert!(!spill_a.exists());
+        assert!(!spill_b.exists());
+        assert!(!wal_file.exists());
+        assert!(!tmp_file.exists());
+        assert!(keep_pq.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

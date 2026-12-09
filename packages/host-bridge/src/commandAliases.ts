@@ -70,6 +70,10 @@ export const COMMAND_ALIAS_MAP: Record<string, string> = {
   "toad:ingest_cancel": "ingest_cancel",
   "toad:ingest_vip": "ingest_vip",
   "toad:get_ingest_queue": "get_ingest_queue",
+
+  // Window Zoom & Application Lifecycle
+  "toad:set_zoom": "setZoom",
+  "toad:quit_app": "quitApp",
 };
 
 /**
@@ -97,4 +101,8 @@ export const REVERSE_COMMAND_ALIAS_MAP: Record<string, string> = Object.entries(
   getColumnStatsMap: "toad:get_column_stats_map",
   runSqlQuery: "toad:run_sql",
   runSqlQueryArrow: "toad:run_sql_arrow",
+  "pulex:set_zoom": "toad:set_zoom",
+  set_zoom: "toad:set_zoom",
+  "pulex:quit_app": "toad:quit_app",
+  quit_app: "toad:quit_app",
 } as Record<string, string>);

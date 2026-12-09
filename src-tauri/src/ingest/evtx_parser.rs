@@ -902,7 +902,7 @@ fn append_evtx_value_to_builders(
     }
 }
 
-/// Ingest a Windows Event Log (.evtx) file into compressed Parquet cache.
+/// Ingest a Windows Event Log (.evtx) file into compressed Parquet cache (`include_raw_event = false`).
 /// Protected with `catch_unwind` cleanup so corrupted BinXML records never leak `.parquet.tmp`.
 pub fn ingest_evtx_file(
     file_id: &str,
@@ -911,6 +911,28 @@ pub fn ingest_evtx_file(
     threads: usize,
     cancellation_token: &CancellationToken,
     dispatcher: Option<&ProgressDispatcher>,
+) -> Result<EvtxIngestResult, String> {
+    ingest_evtx_file_with_options(
+        file_id,
+        evtx_path,
+        target_parquet_path,
+        threads,
+        cancellation_token,
+        dispatcher,
+        false,
+    )
+}
+
+/// Ingest a Windows Event Log (.evtx) file into compressed Parquet cache with explicit `include_raw_event` option.
+/// Protected with `catch_unwind` cleanup so corrupted BinXML records never leak `.parquet.tmp`.
+pub fn ingest_evtx_file_with_options(
+    file_id: &str,
+    evtx_path: &Path,
+    target_parquet_path: &Path,
+    threads: usize,
+    cancellation_token: &CancellationToken,
+    dispatcher: Option<&ProgressDispatcher>,
+    include_raw_event: bool,
 ) -> Result<EvtxIngestResult, String> {
     let temp_out = target_parquet_path.with_extension("parquet.tmp");
     let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -922,6 +944,7 @@ pub fn ingest_evtx_file(
             threads,
             cancellation_token,
             dispatcher,
+            include_raw_event,
         )
     }));
 
@@ -942,6 +965,7 @@ pub fn ingest_evtx_file(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ingest_evtx_file_inner(
     file_id: &str,
     evtx_path: &Path,
@@ -950,6 +974,7 @@ fn ingest_evtx_file_inner(
     threads: usize,
     cancellation_token: &CancellationToken,
     dispatcher: Option<&ProgressDispatcher>,
+    include_raw_event: bool,
 ) -> Result<EvtxIngestResult, String> {
     let t0 = Instant::now();
     let schema = create_evtx_arrow_schema();
@@ -1010,7 +1035,7 @@ fn ingest_evtx_file_inner(
                     &rec.data,
                     rec.event_record_id,
                     rec.timestamp.timestamp_micros(),
-                    false,
+                    include_raw_event,
                     &mut builders,
                     &mut scratch,
                 );
@@ -1274,6 +1299,129 @@ mod tests {
                 assert_eq!(opt_str_at(col_ed, row), expected.event_data.as_deref(), "row {} event_data", row);
                 assert_eq!(opt_str_at(col_raw, row), expected.raw_event.as_deref(), "row {} raw_event", row);
             }
+        }
+    }
+
+    #[test]
+    fn test_ingest_evtx_file_with_options_raw_event_toggle() {
+        let schema = create_evtx_arrow_schema();
+        assert_eq!(schema.fields().len(), 16);
+        assert_eq!(schema.field(15).name(), "raw_event");
+
+        let sample = json!({
+            "Event": {
+                "System": {
+                    "EventID": 4688,
+                    "Provider": { "#attributes": { "Name": "Microsoft-Windows-Security-Auditing" } },
+                    "Level": 0,
+                    "Channel": "Security",
+                    "Computer": "HOST01",
+                    "Execution": { "#attributes": { "ProcessID": 1234, "ThreadID": 5678 } }
+                },
+                "EventData": {
+                    "Data": [
+                        { "#attributes": { "Name": "NewProcessName" }, "#text": "C:\\Windows\\System32\\cmd.exe" }
+                    ]
+                }
+            }
+        });
+
+        // 1. Direct builder toggle check (include_raw_event = false vs true)
+        for include_raw in [false, true] {
+            let mut builders = EvtxArrowBuilders::with_capacity(1);
+            let mut scratch = EvtxScratch::default();
+            append_evtx_value_to_builders(
+                &sample,
+                42,
+                1_700_000_000_000_000,
+                include_raw,
+                &mut builders,
+                &mut scratch,
+            );
+            let batch = builders.finish_batch(&schema).expect("finish batch");
+            let raw_col = batch.column(15).as_any().downcast_ref::<StringArray>().unwrap();
+            if include_raw {
+                assert!(!raw_col.is_null(0), "raw_event must be populated when include_raw_event=true");
+                assert!(raw_col.value(0).contains("ProcessID"));
+            } else {
+                assert!(raw_col.is_null(0), "raw_event must be NULL when include_raw_event=false");
+            }
+        }
+
+        // 2. End-to-end Parquet check via ingest_evtx_file_with_options when data_sample/System.evtx exists
+        let system_evtx = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("data_sample")
+            .join("System.evtx");
+        if system_evtx.exists() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "pulex_evtx_raw_event_toggle_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+            let pq_false = tmp_dir.join("sys_false.parquet");
+            let pq_true = tmp_dir.join("sys_true.parquet");
+            let ct = CancellationToken::new();
+
+            let res_false = ingest_evtx_file_with_options(
+                "evtx-false",
+                &system_evtx,
+                &pq_false,
+                2,
+                &ct,
+                None,
+                false,
+            )
+            .expect("ingest System.evtx with include_raw_event=false");
+            let res_true = ingest_evtx_file_with_options(
+                "evtx-true",
+                &system_evtx,
+                &pq_true,
+                2,
+                &ct,
+                None,
+                true,
+            )
+            .expect("ingest System.evtx with include_raw_event=true");
+
+            assert_eq!(res_false.row_count, res_true.row_count);
+            assert!(res_false.row_count > 0);
+
+            let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+            let safe_false = pq_false.to_string_lossy().replace('\\', "/").replace('\'', "''");
+            let safe_true = pq_true.to_string_lossy().replace('\\', "/").replace('\'', "''");
+
+            let non_null_false: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM read_parquet('{}') WHERE raw_event IS NOT NULL",
+                        safe_false
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count non-null raw_event false");
+            let non_null_true: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM read_parquet('{}') WHERE raw_event IS NOT NULL",
+                        safe_true
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count non-null raw_event true");
+
+            assert_eq!(non_null_false, 0, "include_raw_event=false must keep raw_event NULL");
+            assert_eq!(
+                non_null_true, res_true.row_count,
+                "include_raw_event=true must populate raw_event for every row"
+            );
+
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

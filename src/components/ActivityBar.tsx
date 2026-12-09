@@ -8,25 +8,24 @@ import { AppState } from "../AppState";
 import { Button, IconName } from "@blueprintjs/core";
 import { Activity } from "./defs";
 import * as actions from "../actions";
-import { useToadTheme } from "../toadTheme";
 import { ParseSplitIcon } from "./icons/ParseSplitIcon";
-import { SunIcon } from "./icons/SunIcon";
 
 export interface ActivityBarProps {
   activity: Activity;
   showDataSources: boolean;
+  appState?: AppState;
   stateRef: StateRef<AppState>;
 }
 
 export const ActivityBar: React.FC<ActivityBarProps> = ({
   activity,
   showDataSources,
+  appState,
   stateRef,
 }) => {
-  const [theme, toggleTheme] = useToadTheme();
   const handleActivityClick =
     (buttonActivity: Activity) =>
-      (e: React.MouseEvent<HTMLElement, MouseEvent>) => {
+      (_e: React.MouseEvent<HTMLElement, MouseEvent>) => {
         if (activity === buttonActivity) {
           actions.setActivity("None", stateRef);
         } else {
@@ -61,7 +60,6 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
         title="Pulex Parse - Universal Column Extractor & Parser"
         onClick={() => actions.setParseDialogOpen(true, stateRef)}
       />
-      {/* activityButton("Preferences", "cog") */}
       <div
         style={{
           marginTop: "auto",
@@ -73,15 +71,13 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
         }}
       >
         <Button
-          icon={theme === "dark" ? <SunIcon size={16} /> : "moon"}
+          icon="cog"
           minimal={true}
-          title={
-            theme === "dark"
-              ? "Switch to Light Mode"
-              : "Switch to Dark Mode (Material Design 3)"
-          }
-          onClick={toggleTheme}
-          className="theme-toggle-activity-btn"
+          title="Settings & Menu"
+          aria-label="Settings"
+          className="settings-activity-btn"
+          active={activity === "Settings"}
+          onClick={handleActivityClick("Settings")}
         />
       </div>
     </div>

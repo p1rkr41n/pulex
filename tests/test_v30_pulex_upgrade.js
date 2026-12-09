@@ -162,13 +162,27 @@ function runUpgradeTests() {
       "Connection.ts must preserve limit=0 via != null check"
     );
 
-    const serverSource = fs.readFileSync(
-      path.resolve(WORKSPACE_ROOT, "packages/reltab/src/remote/server.ts"),
+    const queryRsSource = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src-tauri/src/commands/query.rs"),
       "utf8"
     );
     assert.ok(
-      serverSource.includes("req.limit == null || req.limit > 0"),
-      "server.ts must guard Arrow path against limit=0 schema probes"
+      queryRsSource.includes('let limit = payload.get("limit").and_then(|v| v.as_i64());'),
+      "query.rs must extract optional limit cleanly without coercing 0 to null"
+    );
+    assert.ok(
+      queryRsSource.includes("QueryExpCompiler::compile(&query_rep, None, Some(0))"),
+      "query.rs handle_schema must forward Some(0) limit for schema probes"
+    );
+
+    const compilerRsSource = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/query_compiler.rs"),
+      "utf8"
+    );
+    assert.ok(
+      compilerRsSource.includes("if let Some(lim) = limit") &&
+        compilerRsSource.includes('format!("{} LIMIT {}", sql, lim)'),
+      "query_compiler.rs must emit LIMIT for explicit limit values including 0"
     );
     assert.ok(typeof reltab.RemoteReltabConnection === "function");
   });
@@ -191,7 +205,12 @@ function runUpgradeTests() {
   });
 
   test("3.2 Zero Vietnamese diacritical characters across src/, packages/, src-tauri/, and tests/", () => {
-    const vnRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]/;
+    const vnRegex = new RegExp(
+      "[\\u00C0-\\u00C3\\u00C8-\\u00CA\\u00CC-\\u00CD\\u00D2-\\u00D5\\u00D9-\\u00DA\\u00DD" +
+        "\\u00E0-\\u00E3\\u00E8-\\u00EA\\u00EC-\\u00ED\\u00F2-\\u00F5\\u00F9-\\u00FA\\u00FD" +
+        "\\u0102\\u0103\\u0110\\u0111\\u0128\\u0129\\u0168\\u0169\\u01A0\\u01A1\\u01AF\\u01B0" +
+        "\\u1EA0-\\u1EF9]"
+    );
     const scanDirs = ["src", "packages", "src-tauri/src", "src-tauri/tests", "tests"];
     const exts = new Set([".ts", ".tsx", ".js", ".cjs", ".rs", ".html", ".less", ".scss"]);
     const violations = [];
@@ -205,7 +224,7 @@ function runUpgradeTests() {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(full);
-        } else if (exts.has(path.extname(entry.name)) && entry.name !== "test_v30_pulex_upgrade.js") {
+        } else if (exts.has(path.extname(entry.name))) {
           const content = fs.readFileSync(full, "utf8");
           if (vnRegex.test(content)) {
             violations.push(path.relative(WORKSPACE_ROOT, full));

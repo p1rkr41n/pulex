@@ -34,6 +34,12 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   embedded,
   stateRef,
 }) => {
+  const [tabResetCounter, setTabResetCounter] = useState<number>(0);
+
+  if (!expanded) {
+    return <Sidebar expanded={false}>{null}</Sidebar>;
+  }
+
   const onLeafColumnSelect = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const selStr = event.target.value;
     const cid = selStr === "__none" ? null : selStr;
@@ -48,7 +54,6 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
     );
   };
 
-  const expandClass = expanded ? "sidebar-expanded" : "sidebar-collapsed";
   const pivotPanel = (
     <PivotOrderPanel
       schema={schema}
@@ -85,8 +90,6 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
       label="Show Numeric Column Histograms"
     />
   );
-
-  const [tabResetCounter, setTabResetCounter] = useState<number>(0);
 
   const handleTabChange = () => {
     setTabResetCounter((prev) => prev + 1);

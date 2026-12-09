@@ -49,6 +49,10 @@ pub enum CommandAction {
     GetDataSources,
     RegisterDerivedView,
     GetDerivedView,
+    ScanJsonSchema,
+    CreateDerivedView,
+    GetDistinctValues,
+    FetchViewPage,
 
     // Project Workspace CRUD Stubs (Milestone M4)
     ProjectGetWorkspace,
@@ -172,6 +176,22 @@ pub fn route_command(cmd: &str) -> CommandAction {
         | "view:getDerived"
         | "getDerivedView"
         | "get_derived_view" => CommandAction::GetDerivedView,
+
+        "pulex:scan_json_schema"
+        | "scan_json_schema"
+        | "scanJsonSchema" => CommandAction::ScanJsonSchema,
+
+        "pulex:create_derived_view"
+        | "create_derived_view"
+        | "createDerivedView" => CommandAction::CreateDerivedView,
+
+        "pulex:get_distinct_values"
+        | "get_distinct_values"
+        | "getDistinctValues" => CommandAction::GetDistinctValues,
+
+        "pulex:fetch_view_page"
+        | "fetch_view_page"
+        | "fetchViewPage" => CommandAction::FetchViewPage,
 
         // ================================================================
         // Project Workspace CRUD Stubs (Milestone M4)
@@ -649,6 +669,54 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 true
             }
 
+            CommandAction::ScanJsonSchema => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_scan_json_schema(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::CreateDerivedView => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_create_derived_view(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::GetDistinctValues => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_get_distinct_values(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::FetchViewPage => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_fetch_view_page(app.clone(), &state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
             CommandAction::ProjectGetWorkspace => {
                 let resolver = invoke.resolver;
                 tauri::async_runtime::spawn(async move {
@@ -892,5 +960,35 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 true
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_route_command_phase3_and_legacy_aliases() {
+        assert_eq!(route_command("pulex:scan_json_schema"), CommandAction::ScanJsonSchema);
+        assert_eq!(route_command("scan_json_schema"), CommandAction::ScanJsonSchema);
+        assert_eq!(route_command("scanJsonSchema"), CommandAction::ScanJsonSchema);
+
+        assert_eq!(route_command("pulex:create_derived_view"), CommandAction::CreateDerivedView);
+        assert_eq!(route_command("create_derived_view"), CommandAction::CreateDerivedView);
+        assert_eq!(route_command("createDerivedView"), CommandAction::CreateDerivedView);
+
+        assert_eq!(route_command("pulex:get_distinct_values"), CommandAction::GetDistinctValues);
+        assert_eq!(route_command("get_distinct_values"), CommandAction::GetDistinctValues);
+        assert_eq!(route_command("getDistinctValues"), CommandAction::GetDistinctValues);
+
+        assert_eq!(route_command("pulex:fetch_view_page"), CommandAction::FetchViewPage);
+        assert_eq!(route_command("fetch_view_page"), CommandAction::FetchViewPage);
+        assert_eq!(route_command("fetchViewPage"), CommandAction::FetchViewPage);
+
+        // Preserve existing aliases
+        assert_eq!(route_command("toad:eval_query"), CommandAction::EvalQuery);
+        assert_eq!(route_command("DataSourceConnection.evalQuery"), CommandAction::EvalQuery);
+        assert_eq!(route_command("view:register_derived"), CommandAction::RegisterDerivedView);
+        assert_eq!(route_command("plugin:dialog|open"), CommandAction::PluginPassthrough);
     }
 }

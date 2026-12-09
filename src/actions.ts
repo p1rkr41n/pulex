@@ -34,6 +34,7 @@ import {
   getCanonicalPathFromDSPath,
 } from "./MultipleLoadingManager";
 import { getHostBridge } from "host-bridge";
+import { DiscoveredLeafField } from "./types/NestedJsonContracts";
 
 export async function initAppState(
   rtc: reltab.ReltabConnection,
@@ -181,26 +182,21 @@ export const replaceCurrentView = async (
     }
     baseSchema = ramCache.fullSchema || ramCache.schema;
 
-    const rowData: DataRow[] = [];
-    for (let i = 0; i < ramCache.tableRep.rowData.length; i++) {
-      const row = { ...(ramCache.tableRep.rowData[i] as any) };
-      row._id = i;
-      row._depth = 0;
-      row._isOpen = false;
-      row._isLeaf = true;
-      row._parentId = null;
-      rowData.push(row);
-    }
+    const cachedRowCount =
+      typeof (ramCache.tableRep as any)?.getLength === "function"
+        ? (ramCache.tableRep as any).getLength()
+        : ramCache.tableRep?.rowData?.length || 0;
     const pSize = getDefaultPageSize();
-    const isPartialCache = rowData.length < Math.min(ramCache.totalRowCount, pSize);
+    const isPartialCache = cachedRowCount < Math.min(ramCache.totalRowCount, pSize);
     initialDataView = new PagedDataView(
       ramCache.tableRep?.schema || ramCache.schema,
       ramCache.totalRowCount,
       0,
-      rowData,
+      ramCache.tableRep,
       1,
       pSize,
-      isPartialCache
+      isPartialCache,
+      { nPivots: 0, showRoot: false, openPaths: null }
     );
   } else {
     queryTableName = await dbc.getTableName(dsPath, { forceReopen });
@@ -430,15 +426,22 @@ export const openDataSourcePath = async (
       if (dv && (!ramCache || ramCache.pageSize !== getDefaultPageSize())) {
         try {
           const vs = mutableGet(stateRef).viewState;
-          if (vs && vs.baseSchema && dv.rawData) {
+          if (vs && vs.baseSchema && (dv.tableRep || dv.rawData)) {
             const pSize = getDefaultPageSize();
             const tableName =
               (vs.baseQuery as any)?._rep?.tableName || fileName;
+            const cachedTableRep = dv.tableRep
+              ? dv.tableRep.schema === dv.schema
+                ? dv.tableRep
+                : typeof (dv.tableRep as any).withSchema === "function"
+                ? (dv.tableRep as any).withSchema(dv.schema)
+                : dv.tableRep
+              : new reltab.TableRep(dv.schema, dv.rawData);
             manager.setFirstPageCache(canon, {
               tableName,
               schema: dv.schema,
               fullSchema: vs.baseSchema,
-              tableRep: new reltab.TableRep(dv.schema, dv.rawData),
+              tableRep: cachedTableRep,
               totalRowCount: dv.totalRowCount,
               pageSize: pSize,
               bufferPages: 3,
@@ -1156,8 +1159,6 @@ export const setHistogramBrushRange = (
   }
 };
 
-let regexViewSeq = 1;
-
 export const setRegexDialogOpen = (
   open: boolean,
   stateRef: StateRef<AppState>,
@@ -1197,7 +1198,7 @@ export interface ExtractionFieldMapping {
 }
 
 export interface ColumnExtractionParams {
-  mode: "simple" | "advanced";
+  mode: "simple" | "advanced" | "nested_json";
   targetCol: string;
   formatType?: ExtractionFormatType;
   hasHeader?: boolean;
@@ -1213,6 +1214,21 @@ export interface ColumnExtractionParams {
   firstRowHeaderPrefix?: string;
   regexPattern?: string;
   fieldMappings: ExtractionFieldMapping[];
+  nestedFields?: DiscoveredLeafField[];
+  useArrowSyntax?: boolean;
+}
+
+interface DerivedViewResponseDto {
+  viewName: string;
+  baseTable: string;
+  sqlDdl: string;
+  newColumns: string[];
+  hasUnmatchedCol: boolean;
+  schema: {
+    dialect: string;
+    columns: string[];
+    columnMetadata: Record<string, { displayName: string; columnType: string }>;
+  };
 }
 
 export const applyColumnExtraction = async (
@@ -1233,7 +1249,15 @@ export const applyColumnExtraction = async (
   const activeMappings = (params.fieldMappings || []).filter(
     (m) => m.enabled && m.outputColName && m.outputColName.trim().length > 0
   );
-  if (params.formatType !== "raw" && activeMappings.length === 0) {
+  const activeNested = (params.nestedFields || []).filter(
+    (f) => f.enabled && (f.customColName || f.dotPath).trim().length > 0
+  );
+
+  if (params.mode === "nested_json") {
+    if (activeNested.length === 0) {
+      throw new Error("Please select at least one nested JSON field to extract!");
+    }
+  } else if (params.formatType !== "raw" && activeMappings.length === 0) {
     throw new Error("Please select at least one column to extract!");
   }
 
@@ -1255,327 +1279,100 @@ export const applyColumnExtraction = async (
     throw new Error("Cannot determine current table name for column extraction");
   }
 
-  // 2. Generate unique new view name (monotonic even after crash recovery / reload)
-  const existingRxMatches = currentTableName.match(/_rx(\d+)/g);
-  if (existingRxMatches) {
-    for (const token of existingRxMatches) {
-      const idx = Number(token.slice(3));
-      if (Number.isFinite(idx) && idx >= regexViewSeq) {
-        regexViewSeq = idx + 1;
-      }
-    }
-  }
-  const newTableName = `${currentTableName}_rx${regexViewSeq++}`;
-
-  // 3. Handle Header Prefix CTE isolation if enabled
-  const hasHeader = !!params.hasHeader;
-  const headerSep = params.headerSep || ": ";
-  const headerColName = (params.headerColName || "log_header").trim();
-  const rawTargetColEscaped = `"${params.targetCol.replace(/"/g, '""')}"`;
-
-  let cteClause = "";
-  let targetColForExtract: string;
-  let fromSourceClause: string;
-  let headerProjectClause = "";
-
-  if (hasHeader) {
-    const sqlHeaderSep = headerSep.replace(/'/g, "''");
-    const sepLen = headerSep.length;
-    cteClause = `WITH split_log AS (\n  SELECT *,\n    split_part(${rawTargetColEscaped}, '${sqlHeaderSep}', 1) AS "${headerColName.replace(/"/g, '""')}",\n    substr(${rawTargetColEscaped}, length(split_part(${rawTargetColEscaped}, '${sqlHeaderSep}', 1)) + ${sepLen + 1}) AS _body\n  FROM "${currentTableName}"\n)\n`;
-    targetColForExtract = "_body";
-    fromSourceClause = "FROM split_log";
-    headerProjectClause = `"${headerColName.replace(/"/g, '""')}", `;
+  // 2. Build 1-shot pulex:create_derived_view request
+  let modePayload: Record<string, unknown>;
+  if (params.mode === "nested_json") {
+    modePayload = {
+      kind: "nestedJson",
+      fields: activeNested.map((f) => ({
+        pathSegments: f.pathSegments,
+        jsonPathExpr: f.jsonPathExpr,
+        outputColName: (f.customColName || f.dotPath).trim(),
+        colType: f.inferredType || "VARCHAR",
+        enabled: true,
+      })),
+      useArrowSyntax: !!params.useArrowSyntax,
+    };
+  } else if (params.mode === "advanced") {
+    modePayload = {
+      kind: "regexCapture",
+      regexPattern: params.regexPattern || "",
+      mappings: activeMappings.map((m) => ({
+        sourceKeyOrIdx: m.sourceKeyOrIdx,
+        outputColName: m.outputColName.trim(),
+        colType: m.colType || "VARCHAR",
+        enabled: true,
+        tokenIndex: m.tokenIndex,
+      })),
+    };
   } else {
-    targetColForExtract = rawTargetColEscaped;
-    fromSourceClause = `FROM "${currentTableName}"`;
-  }
-
-  // Exclude header row when Parse Columns -> CSV has "First row is header" enabled
-  if (
-    params.mode === "simple" &&
-    params.formatType === "csv" &&
-    params.firstRowIsHeader &&
-    params.firstRowHeaderPrefix &&
-    params.firstRowHeaderPrefix.length > 0
-  ) {
-    const escapedPrefix = params.firstRowHeaderPrefix
-      .slice(0, 64)
-      .replace(/'/g, "''")
-      .replace(/%/g, "\\%")
-      .replace(/_/g, "\\_");
-    fromSourceClause += ` WHERE ${rawTargetColEscaped} NOT LIKE '${escapedPrefix}%' ESCAPE '\\'`;
-  }
-
-  // 4. Collect new column names and handle collisions with existing columns
-  const newColNames: string[] = [];
-  if (hasHeader) {
-    newColNames.push(headerColName);
-  }
-  for (const m of activeMappings) {
-    newColNames.push(m.outputColName.trim());
-  }
-
-  const existingMatches = newColNames.filter((c) =>
-    baseSchema.columns.includes(c)
-  );
-  const selectExclude =
-    existingMatches.length > 0
-      ? `* EXCLUDE (${existingMatches.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")})`
-      : `*`;
-
-  // 5. Construct extraction clauses
-  const extractClauses: string[] = [];
-
-  if (params.mode === "advanced") {
-    const rawPattern = params.regexPattern || "";
-    const sqlEscapedRegex = rawPattern.replace(/'/g, "''");
-    for (const m of activeMappings) {
-      const grpIdx = Number(m.sourceKeyOrIdx);
-      const outCol = `"${m.outputColName.trim().replace(/"/g, '""')}"`;
-      let expr = `regexp_extract(${targetColForExtract}, '${sqlEscapedRegex}', ${grpIdx})`;
-      if (m.colType && m.colType !== "VARCHAR") {
-        expr = `TRY_CAST(${expr} AS ${m.colType})`;
-      }
-      extractClauses.push(`${expr} AS ${outCol}`);
-    }
-  } else {
-    // Mode is "simple"
     const formatType = params.formatType || "raw";
-    if (formatType === "kv" || (formatType === "raw" && params.kvAssign && params.kvAssign.trim().length > 0)) {
-      if (formatType === "raw" && activeMappings.length === 0) {
-        // Passthrough mode
-        if (hasHeader) {
-          extractClauses.push(`_body AS "payload"`);
-        }
-      } else {
-        const assign = params.kvAssign ? params.kvAssign.trim() : (formatType === "kv" ? "=" : "");
-        const delim = params.delimiter || " ";
-        const qOpen = params.quoteOpen !== undefined ? params.quoteOpen : '"';
-        const qClose = params.quoteClose !== undefined ? params.quoteClose : '"';
-        const escapedAssign = assign.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const escapedDelim = delim === " " ? "\\s" : delim.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const escapedQOpen = qOpen.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const escapedQClose = qClose.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const sqlDelim = delim.replace(/'/g, "''");
-        const sqlAssign = assign.replace(/'/g, "''");
-
-        // Group mappings by outputColName for Smart Coalesce / Aliasing
-        const colGroups = new Map<string, { mappings: ExtractionFieldMapping[]; type: string }>();
-        for (const m of activeMappings) {
-          const outName = m.outputColName.trim();
-          if (!colGroups.has(outName)) {
-            colGroups.set(outName, { mappings: [], type: m.colType || "VARCHAR" });
-          }
-          colGroups.get(outName)!.mappings.push(m);
-        }
-
-        for (const [outColName, group] of colGroups.entries()) {
-          const exprList: string[] = [];
-          for (const m of group.mappings) {
-            const keyOrIdx = String(m.sourceKeyOrIdx);
-            if (m.tokenIndex !== undefined || /^str_?\d+$/i.test(keyOrIdx) || (!assign && /^\d+$/.test(keyOrIdx))) {
-              // Positional unkeyed token strX (User rule: strX with X integer increasing without repeating)
-              const idx = m.tokenIndex !== undefined ? m.tokenIndex : (Number(keyOrIdx.replace(/^str_?/i, "")) || 1);
-              if (assign && assign.trim()) {
-                exprList.push(`TRIM(list_extract(list_filter(str_split(${targetColForExtract}, '${sqlDelim}'), x -> trim(x) NOT LIKE '%${sqlAssign}%'), ${idx}))`);
-              } else {
-                exprList.push(`TRIM(split_part(${targetColForExtract}, '${sqlDelim}', ${idx}))`);
-              }
-            } else {
-              // Key-Value token
-              const escapedKey = keyOrIdx.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-              let pattern: string;
-              if (qOpen && qClose) {
-                pattern = `(?:^|[\\s${escapedDelim},;|])${escapedKey}\\s*${escapedAssign}\\s*(?:${escapedQOpen}([^${escapedQClose}]*)${escapedQClose}|([^\\s${escapedDelim},;\\r\\n|&]+))`;
-              } else {
-                pattern = `(?:^|[\\s${escapedDelim},;|])${escapedKey}\\s*${escapedAssign}\\s*([^\\s${escapedDelim},;\\r\\n|&]+)`;
-              }
-              const sqlPattern = pattern.replace(/'/g, "''");
-              exprList.push(`COALESCE(NULLIF(regexp_extract(${targetColForExtract}, '${sqlPattern}', 1), ''), regexp_extract(${targetColForExtract}, '${sqlPattern}', 2))`);
-            }
-          }
-
-          let combinedExpr: string;
-          if (exprList.length === 1) {
-            combinedExpr = exprList[0];
-          } else {
-            combinedExpr = `COALESCE(${exprList.map((e) => `NULLIF(${e}, '')`).join(", ")})`;
-          }
-
-          if (group.type && group.type !== "VARCHAR") {
-            combinedExpr = `TRY_CAST(${combinedExpr} AS ${group.type})`;
-          }
-          extractClauses.push(`${combinedExpr} AS "${outColName.replace(/"/g, '""')}"`);
-        }
-      }
-    } else if (formatType === "json") {
-      for (const m of activeMappings) {
-        const key = String(m.sourceKeyOrIdx);
-        const outCol = `"${m.outputColName.trim().replace(/"/g, '""')}"`;
-        const escapedKey = key
-          .replace(/\\/g, "\\\\")
-          .replace(/"/g, '\\"')
-          .replace(/'/g, "''");
-        let expr = `json_extract_string(${targetColForExtract}, '$."${escapedKey}"')`;
-        if (m.colType && m.colType !== "VARCHAR") {
-          expr = `TRY_CAST(${expr} AS ${m.colType})`;
-        }
-        extractClauses.push(`${expr} AS ${outCol}`);
-      }
-    } else if (formatType === "json_array" || formatType === "arr") {
-      for (const m of activeMappings) {
-        const idx = Number(m.sourceKeyOrIdx);
-        const outCol = `"${m.outputColName.trim().replace(/"/g, '""')}"`;
-        let expr = `json_extract_string(${targetColForExtract}, '$[${idx}]')`;
-        if (m.colType && m.colType !== "VARCHAR") {
-          expr = `TRY_CAST(${expr} AS ${m.colType})`;
-        }
-        extractClauses.push(`${expr} AS ${outCol}`);
-      }
-    } else if (formatType === "csv") {
-      const delim = params.delimiter || ",";
-      const sqlDelim = delim.replace(/'/g, "''");
-      const regexDelim = delim.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-      // DuckDB RE2 hard-caps repetition quantifiers at {1000}; use native list_extract(str_split(...))
-      // for wide CSV extractions (>100 cols or idx > 900) for O(N) performance and unlimited columns.
-      const useFastSplit = activeMappings.length > 100;
-      for (const m of activeMappings) {
-        const idx = m.tokenIndex !== undefined ? m.tokenIndex : Math.max(1, Number(String(m.sourceKeyOrIdx).replace(/^str_?/i, "")) || 1);
-        const repCount = idx - 1;
-        const outCol = `"${m.outputColName.trim().replace(/"/g, '""')}"`;
-        let expr: string;
-        if (useFastSplit || repCount >= 900) {
-          expr = `TRIM(list_extract(str_split(${targetColForExtract}, '${sqlDelim}'), ${idx}), '"')`;
-        } else {
-          const pattern = `^(?:(?:"[^"]*"|[^${regexDelim}]*)${regexDelim}){${repCount}}(?:"([^"]*)"|([^${regexDelim}]*))`;
-          const sqlPattern = pattern.replace(/'/g, "''");
-          expr = `COALESCE(NULLIF(regexp_extract(${targetColForExtract}, '${sqlPattern}', 1), ''), regexp_extract(${targetColForExtract}, '${sqlPattern}', 2))`;
-        }
-        if (params.trim !== false) {
-          expr = `TRIM(${expr})`;
-        }
-        if (m.colType && m.colType !== "VARCHAR") {
-          expr = `TRY_CAST(${expr} AS ${m.colType})`;
-        }
-        extractClauses.push(`${expr} AS ${outCol}`);
-      }
+    const isKvMode =
+      formatType === "kv" ||
+      (formatType === "raw" &&
+        activeMappings.length > 0 &&
+        !!params.kvAssign &&
+        params.kvAssign.trim().length > 0);
+    if (isKvMode) {
+      modePayload = {
+        kind: "keyValue",
+        delimiter: params.delimiter || " ",
+        kvAssign: params.kvAssign ? params.kvAssign.trim() : "=",
+        quoteOpen: params.quoteOpen !== undefined ? params.quoteOpen : '"',
+        quoteClose: params.quoteClose !== undefined ? params.quoteClose : '"',
+        mappings: activeMappings.map((m) => ({
+          sourceKeyOrIdx: m.sourceKeyOrIdx,
+          outputColName: m.outputColName.trim(),
+          colType: m.colType || "VARCHAR",
+          enabled: true,
+          tokenIndex: m.tokenIndex,
+        })),
+      };
     } else {
-      // "space" or "raw" delimited
-      const delim = params.delimiter !== undefined ? params.delimiter : " ";
-      const trim = params.trim !== false;
-      const collapse = params.collapseDelimiters !== false;
-
-      for (const m of activeMappings) {
-        const idx = m.tokenIndex !== undefined ? m.tokenIndex : Math.max(1, Number(String(m.sourceKeyOrIdx).replace(/^str_?/i, "")) || 1);
-        const outCol = `"${m.outputColName.trim().replace(/"/g, '""')}"`;
-        let splitTarget: string;
-        let splitDelim = delim;
-
-        if (collapse) {
-          if (delim === " " || delim === "\\t" || delim === "\t") {
-            splitTarget = `regexp_replace(${targetColForExtract}, '\\s+', ' ', 'g')`;
-            splitDelim = " ";
-          } else {
-            const escapedDelimRegex = delim.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-            const sqlEscapedDelim = delim.replace(/'/g, "''");
-            splitTarget = `regexp_replace(${targetColForExtract}, '(${escapedDelimRegex})+', '${sqlEscapedDelim}', 'g')`;
-          }
-        } else {
-          splitTarget = targetColForExtract;
-        }
-
-        const sqlDelim = splitDelim.replace(/'/g, "''");
-        let expr: string;
-        if (splitDelim === " " || splitDelim === "\\t" || splitDelim === "\t") {
-          expr = `CASE WHEN contains(${splitTarget}, ' ') THEN TRIM(split_part(${splitTarget}, ' ', ${idx})) ELSE NULL END`;
-        } else {
-          expr = `CASE WHEN contains(${splitTarget}, '${sqlDelim}') THEN TRIM(split_part(${splitTarget}, '${sqlDelim}', ${idx})) ELSE NULL END`;
-        }
-        if (m.colType && m.colType !== "VARCHAR") {
-          expr = `TRY_CAST(${expr} AS ${m.colType})`;
-        }
-        extractClauses.push(`${expr} AS ${outCol}`);
-      }
+      modePayload = {
+        kind: "delimiter",
+        formatType,
+        delimiter: params.delimiter,
+        trim: params.trim,
+        collapseDelimiters: params.collapseDelimiters,
+        mappings: activeMappings.map((m) => ({
+          sourceKeyOrIdx: m.sourceKeyOrIdx,
+          outputColName: m.outputColName.trim(),
+          colType: m.colType || "VARCHAR",
+          enabled: true,
+          tokenIndex: m.tokenIndex,
+        })),
+      };
     }
   }
 
-  // --- Unmatched Column Auto-Pruning Engine (Toad v2.0.5) ---
-  const unmatchedColName = `unmatched_${params.targetCol}`;
-  const finalExtractClauses = [...extractClauses];
-  const finalNewColNames = [...newColNames];
-
-  let createViewSql: string;
-
-  if (extractClauses.length > 0 && (params.mode === "simple" || params.mode === "advanced")) {
-    const extractedNames = Array.from(new Set(activeMappings.map((m) => m.outputColName.trim())));
-    if (extractedNames.length > 0) {
-      const allExtractedNullCond = extractedNames
-        .map((c) => `("${c.replace(/"/g, '""')}" IS NULL OR "${c.replace(/"/g, '""')}" = '')`)
-        .join(" AND ");
-
-      const preflightSql = `${cteClause}SELECT 1 FROM (SELECT ${selectExclude}, ${headerProjectClause}${extractClauses.join(", ")} ${fromSourceClause}) _sub WHERE ${allExtractedNullCond} LIMIT 1`;
-
-      let hasUnmatchedRows = false;
-      try {
-        const checkRows = await dbc.runSqlQuery(preflightSql);
-        if (checkRows && checkRows.length > 0) {
-          hasUnmatchedRows = true;
+  const reqPayload = {
+    baseTable: currentTableName,
+    targetColumn: params.targetCol,
+    mode: modePayload,
+    header: params.hasHeader
+      ? {
+          hasHeader: true,
+          headerSep: params.headerSep,
+          headerColName: params.headerColName,
         }
-      } catch (err: any) {
-        log.warn("[Toad v2.0.5] Pre-flight check warning:", err ? err.message : String(err));
-        hasUnmatchedRows = true;
-      }
+      : undefined,
+    firstRowIsHeader: params.firstRowIsHeader,
+    firstRowHeaderPrefix: params.firstRowHeaderPrefix,
+    showRecordCount: appState.showRecordCount,
+  };
 
-      if (hasUnmatchedRows) {
-        log.info(`[Pulex] Unmatched rows detected. Adding fallback column: "${unmatchedColName}"`);
-        const baseColumnsSelect = `${selectExclude}, ${headerProjectClause}${extractClauses.join(", ")}`;
-        const baseExtractSql = `${cteClause}SELECT ${baseColumnsSelect} ${fromSourceClause}`;
-        const unmatchedClause = `CASE WHEN (${allExtractedNullCond}) THEN ${targetColForExtract} ELSE NULL END AS "${unmatchedColName.replace(/"/g, '""')}"`;
-        createViewSql = `CREATE OR REPLACE VIEW "${newTableName}" AS SELECT *, ${unmatchedClause} FROM (${baseExtractSql}) _sub_extract`;
-        finalNewColNames.push(unmatchedColName);
-      } else {
-        log.info(`[Pulex] 100% matched clean table! Auto-pruning empty "${unmatchedColName}" column.`);
-        const columnsSelectPart = `${selectExclude}, ${headerProjectClause}${extractClauses.join(", ")}`;
-        createViewSql = `CREATE OR REPLACE VIEW "${newTableName}" AS ${cteClause}SELECT ${columnsSelectPart} ${fromSourceClause}`;
-      }
-    } else {
-      const columnsSelectPart = extractClauses.length > 0
-        ? `${selectExclude}, ${headerProjectClause}${extractClauses.join(", ")}`
-        : (hasHeader ? `${selectExclude}, ${headerProjectClause.slice(0, -2)}` : `*`);
-      createViewSql = `CREATE OR REPLACE VIEW "${newTableName}" AS ${cteClause}SELECT ${columnsSelectPart} ${fromSourceClause}`;
-    }
-  } else {
-    const columnsSelectPart = extractClauses.length > 0
-      ? `${selectExclude}, ${headerProjectClause}${extractClauses.join(", ")}`
-      : (hasHeader ? `${selectExclude}, ${headerProjectClause.slice(0, -2)}` : `*`);
-    createViewSql = `CREATE OR REPLACE VIEW "${newTableName}" AS ${cteClause}SELECT ${columnsSelectPart} ${fromSourceClause}`;
-  }
-
-  log.info("[Pulex Column Extractor] Creating View SQL:\n", createViewSql);
-
-  // 6. Execute in DuckDB and persist Derived View definition for crash/restart recovery
-  await dbc.runSqlQuery(createViewSql);
-  try {
-    getHostBridge()
-      .invokeCmd("view:register_derived", {
-        viewName: newTableName,
-        baseTable: currentTableName,
-        sqlDdl: createViewSql,
-        sourceColumn: params.targetCol,
-        regexPattern: params.regexPattern,
-      })
-      .catch(() => { });
-  } catch { }
-
-  // 7. Construct new base query and retrieve updated schema
-  const newBaseQuery = reltab.tableQuery(newTableName);
-  const newBaseSchema = await aggtree.getBaseSchema(
-    dbc,
-    newBaseQuery,
-    appState.showRecordCount
+  // 3. Execute atomic Rust derived view build + preflight + registration + SchemaDto in 1 IPC call
+  const resp = await getHostBridge().invoke<DerivedViewResponseDto>(
+    "pulex:create_derived_view",
+    reqPayload
   );
 
-  // 8. Update displayColumns: preserve current order, append finalNewColNames at the end!
+  const newBaseQuery = reltab.tableQuery(resp.viewName);
+  const newBaseSchema = reltab.Schema.fromJSON(resp.schema as any);
+  const finalNewColNames = Array.isArray(resp.newColumns) ? resp.newColumns : [];
+
+  // 4. Update displayColumns: preserve current order, append finalNewColNames at the end
   const prevDisplayCols = viewState.viewParams.displayColumns.filter(
     (c) => !finalNewColNames.includes(c)
   );
@@ -1724,15 +1521,7 @@ export const setColumnDisplayName = (
 
     if (vs.dataView && vs.dataView.schema) {
       const nextDataSchema = vs.dataView.schema.withDisplayName(colId, trimmed);
-      const nextDataView = new PagedDataView(
-        nextDataSchema,
-        vs.dataView.totalRowCount,
-        vs.dataView.offset,
-        vs.dataView.rawData,
-        vs.dataView.currentPage,
-        vs.dataView.pageSize,
-        vs.dataView.isPartialCache
-      );
+      const nextDataView = vs.dataView.withSchema(nextDataSchema);
       nextVs = nextVs.set("dataView", nextDataView) as ViewState;
     }
 

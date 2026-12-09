@@ -9,7 +9,9 @@
 //!   `user_id`, `payload_json`, `level_name`, `param1`, `param2`, `param3`, `binary`, `event_data`, `raw_event`.
 //! - Resilient extractors handling polymorphic `EventID` and corrupted chunk/record recovery.
 
+use std::fmt::Write as _;
 use std::fs::File;
+use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -79,21 +81,33 @@ pub fn create_evtx_arrow_schema() -> Arc<ArrowSchema> {
     ]))
 }
 
-fn extract_val_string(v: &Value) -> String {
+fn write_val_string(v: &Value, out: &mut String) {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
+        Value::String(s) => out.push_str(s),
+        Value::Number(n) => {
+            let _ = write!(out, "{}", n);
+        }
+        Value::Bool(b) => {
+            out.push_str(if *b { "true" } else { "false" });
+        }
         Value::Object(o) => {
             if let Some(t) = o.get("#text") {
-                extract_val_string(t)
+                write_val_string(t, out);
             } else {
-                v.to_string()
+                let _ = write!(out, "{}", v);
             }
         }
-        Value::Null => String::new(),
-        _ => v.to_string(),
+        Value::Null => {}
+        _ => {
+            let _ = write!(out, "{}", v);
+        }
     }
+}
+
+fn extract_val_string(v: &Value) -> String {
+    let mut out = String::new();
+    write_val_string(v, &mut out);
+    out
 }
 
 /// Extract polymorphic EventID: integer scalar, string, or object with `{"#text": 4624}`
@@ -117,20 +131,24 @@ pub fn extract_event_id(system: &Value) -> Option<i32> {
     }
 }
 
-/// Extract provider name from `Event.System.Provider["#attributes"]["Name"]` or string
-pub fn extract_provider_name(system: &Value) -> Option<String> {
+fn extract_provider_name_str(system: &Value) -> Option<&str> {
     let provider = system.get("Provider")?;
     if let Some(name) = provider
         .get("#attributes")
         .and_then(|a| a.get("Name"))
         .and_then(|v| v.as_str())
     {
-        return Some(name.to_string());
+        return Some(name);
     }
     if let Some(name) = provider.get("Name").and_then(|v| v.as_str()) {
-        return Some(name.to_string());
+        return Some(name);
     }
-    provider.as_str().map(|s| s.to_string())
+    provider.as_str()
+}
+
+/// Extract provider name from `Event.System.Provider["#attributes"]["Name"]` or string
+pub fn extract_provider_name(system: &Value) -> Option<String> {
+    extract_provider_name_str(system).map(str::to_string)
 }
 
 /// Extract Level from `Event.System.Level`
@@ -159,28 +177,35 @@ pub fn level_to_name(level: Option<i32>) -> &'static str {
     }
 }
 
-/// Extract Channel from `Event.System.Channel`
-pub fn extract_channel(system: &Value) -> Option<String> {
+fn extract_channel_str(system: &Value) -> Option<&str> {
     let ch = system.get("Channel")?;
     match ch {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(map) => map.get("#text").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(map) => map.get("#text").and_then(|v| v.as_str()),
+        _ => None,
+    }
+}
+
+/// Extract Channel from `Event.System.Channel`
+pub fn extract_channel(system: &Value) -> Option<String> {
+    extract_channel_str(system).map(str::to_string)
+}
+
+fn extract_computer_str(system: &Value) -> Option<&str> {
+    let c = system.get("Computer")?;
+    match c {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(map) => map.get("#text").and_then(|v| v.as_str()),
         _ => None,
     }
 }
 
 /// Extract Computer from `Event.System.Computer`
 pub fn extract_computer(system: &Value) -> Option<String> {
-    let c = system.get("Computer")?;
-    match c {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(map) => map.get("#text").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        _ => None,
-    }
+    extract_computer_str(system).map(str::to_string)
 }
 
-/// Extract UserID / SID from System.Security or EventData fallback
-pub fn extract_user_id(system: &Value, event_data: Option<&Value>) -> Option<String> {
+fn extract_system_user_id_str(system: &Value) -> Option<&str> {
     if let Some(sec) = system.get("Security") {
         if let Some(uid) = sec
             .get("#attributes")
@@ -188,14 +213,22 @@ pub fn extract_user_id(system: &Value, event_data: Option<&Value>) -> Option<Str
             .and_then(|v| v.as_str())
         {
             if !uid.is_empty() {
-                return Some(uid.to_string());
+                return Some(uid);
             }
         }
         if let Some(uid) = sec.get("UserID").and_then(|v| v.as_str()) {
             if !uid.is_empty() {
-                return Some(uid.to_string());
+                return Some(uid);
             }
         }
+    }
+    None
+}
+
+/// Extract UserID / SID from System.Security or EventData fallback
+pub fn extract_user_id(system: &Value, event_data: Option<&Value>) -> Option<String> {
+    if let Some(uid) = extract_system_user_id_str(system) {
+        return Some(uid.to_string());
     }
     if let Some(ed) = event_data {
         for key in &["TargetUserSid", "SubjectUserSid", "TargetUserName", "SubjectUserName"] {
@@ -412,11 +445,460 @@ pub fn extract_fields_from_value(
     )
 }
 
+struct EvtxArrowBuilders {
+    record_id: Int64Builder,
+    time_created: TimestampMicrosecondBuilder,
+    event_id: Int32Builder,
+    provider_name: StringBuilder,
+    level: Int32Builder,
+    channel: StringBuilder,
+    computer: StringBuilder,
+    user_id: StringBuilder,
+    payload_json: StringBuilder,
+    level_name: StringBuilder,
+    param1: StringBuilder,
+    param2: StringBuilder,
+    param3: StringBuilder,
+    binary: StringBuilder,
+    event_data: StringBuilder,
+    raw_event: StringBuilder,
+}
+
+impl EvtxArrowBuilders {
+    fn with_capacity(batch_size: usize) -> Self {
+        Self {
+            record_id: Int64Builder::with_capacity(batch_size),
+            time_created: TimestampMicrosecondBuilder::with_capacity(batch_size).with_timezone("UTC"),
+            event_id: Int32Builder::with_capacity(batch_size),
+            provider_name: StringBuilder::with_capacity(batch_size, batch_size * 24),
+            level: Int32Builder::with_capacity(batch_size),
+            channel: StringBuilder::with_capacity(batch_size, batch_size * 16),
+            computer: StringBuilder::with_capacity(batch_size, batch_size * 20),
+            user_id: StringBuilder::with_capacity(batch_size, batch_size * 20),
+            payload_json: StringBuilder::with_capacity(batch_size, batch_size * 64),
+            level_name: StringBuilder::with_capacity(batch_size, batch_size * 12),
+            param1: StringBuilder::with_capacity(batch_size, batch_size * 24),
+            param2: StringBuilder::with_capacity(batch_size, batch_size * 24),
+            param3: StringBuilder::with_capacity(batch_size, batch_size * 16),
+            binary: StringBuilder::with_capacity(batch_size, batch_size * 8),
+            event_data: StringBuilder::with_capacity(batch_size, batch_size * 64),
+            raw_event: StringBuilder::with_capacity(batch_size, 0),
+        }
+    }
+
+    fn finish_batch(&mut self, schema: &Arc<ArrowSchema>) -> Result<RecordBatch, String> {
+        RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(self.record_id.finish()) as ArrayRef,
+                Arc::new(self.time_created.finish()) as ArrayRef,
+                Arc::new(self.event_id.finish()) as ArrayRef,
+                Arc::new(self.provider_name.finish()) as ArrayRef,
+                Arc::new(self.level.finish()) as ArrayRef,
+                Arc::new(self.channel.finish()) as ArrayRef,
+                Arc::new(self.computer.finish()) as ArrayRef,
+                Arc::new(self.user_id.finish()) as ArrayRef,
+                Arc::new(self.payload_json.finish()) as ArrayRef,
+                Arc::new(self.level_name.finish()) as ArrayRef,
+                Arc::new(self.param1.finish()) as ArrayRef,
+                Arc::new(self.param2.finish()) as ArrayRef,
+                Arc::new(self.param3.finish()) as ArrayRef,
+                Arc::new(self.binary.finish()) as ArrayRef,
+                Arc::new(self.event_data.finish()) as ArrayRef,
+                Arc::new(self.raw_event.finish()) as ArrayRef,
+            ],
+        )
+        .map_err(|e| format!("EVTX RecordBatch construction error: {}", e))
+    }
+}
+
+#[derive(Default)]
+struct EvtxScratch {
+    tmp_val: String,
+    tmp_key: String,
+    p1: String,
+    p2: String,
+    p3: String,
+    pos1: String,
+    pos2: String,
+    pos3: String,
+    binary: String,
+    summary_kv: Vec<(String, String)>,
+    summary_len: usize,
+    json_buf: Vec<u8>,
+}
+
+impl EvtxScratch {
+    fn reset_for_record(&mut self) {
+        self.tmp_val.clear();
+        self.tmp_key.clear();
+        self.p1.clear();
+        self.p2.clear();
+        self.p3.clear();
+        self.pos1.clear();
+        self.pos2.clear();
+        self.pos3.clear();
+        self.binary.clear();
+        self.summary_len = 0;
+        self.json_buf.clear();
+    }
+
+    #[inline]
+    fn push_summary_from_tmp(&mut self, key: &str) {
+        let active = &mut self.summary_kv[..self.summary_len];
+        for slot in active.iter_mut() {
+            if slot.0 == key {
+                slot.1.clear();
+                slot.1.push_str(&self.tmp_val);
+                return;
+            }
+        }
+        let idx = self.summary_len;
+        if idx < self.summary_kv.len() {
+            let slot = &mut self.summary_kv[idx];
+            slot.0.clear();
+            slot.0.push_str(key);
+            slot.1.clear();
+            slot.1.push_str(&self.tmp_val);
+        } else {
+            self.summary_kv.push((key.to_string(), self.tmp_val.clone()));
+        }
+        self.summary_len += 1;
+    }
+
+    #[inline]
+    fn push_summary_from_tmp_key(&mut self) {
+        let active = &mut self.summary_kv[..self.summary_len];
+        for slot in active.iter_mut() {
+            if slot.0 == self.tmp_key {
+                slot.1.clear();
+                slot.1.push_str(&self.tmp_val);
+                return;
+            }
+        }
+        let idx = self.summary_len;
+        if idx < self.summary_kv.len() {
+            let slot = &mut self.summary_kv[idx];
+            slot.0.clear();
+            slot.0.push_str(&self.tmp_key);
+            slot.1.clear();
+            slot.1.push_str(&self.tmp_val);
+        } else {
+            self.summary_kv
+                .push((self.tmp_key.clone(), self.tmp_val.clone()));
+        }
+        self.summary_len += 1;
+    }
+
+    #[inline]
+    fn push_summary_from_binary(&mut self, key: &str) {
+        let active = &mut self.summary_kv[..self.summary_len];
+        for slot in active.iter_mut() {
+            if slot.0 == key {
+                slot.1.clear();
+                slot.1.push_str(&self.binary);
+                return;
+            }
+        }
+        let idx = self.summary_len;
+        if idx < self.summary_kv.len() {
+            let slot = &mut self.summary_kv[idx];
+            slot.0.clear();
+            slot.0.push_str(key);
+            slot.1.clear();
+            slot.1.push_str(&self.binary);
+        } else {
+            self.summary_kv.push((key.to_string(), self.binary.clone()));
+        }
+        self.summary_len += 1;
+    }
+
+    #[inline]
+    fn record_positional_from_tmp(&mut self) {
+        if self.tmp_val.is_empty() {
+            return;
+        }
+        if self.pos1.is_empty() {
+            self.pos1.push_str(&self.tmp_val);
+        } else if self.pos2.is_empty() {
+            self.pos2.push_str(&self.tmp_val);
+        } else if self.pos3.is_empty() {
+            self.pos3.push_str(&self.tmp_val);
+        }
+    }
+
+    #[inline]
+    fn record_named_or_positional(&mut self, name: &str) {
+        if name == "param1" {
+            self.p1.clear();
+            self.p1.push_str(&self.tmp_val);
+        } else if name == "param2" {
+            self.p2.clear();
+            self.p2.push_str(&self.tmp_val);
+        } else if name == "param3" {
+            self.p3.clear();
+            self.p3.push_str(&self.tmp_val);
+        } else {
+            self.record_positional_from_tmp();
+        }
+    }
+
+    fn lookup_summary_str(&self, key: &str) -> Option<&str> {
+        let active = &self.summary_kv[..self.summary_len];
+        for (k, v) in active {
+            if k == key {
+                return Some(v.as_str());
+            }
+        }
+        None
+    }
+}
+
 #[inline]
 fn append_opt_str(builder: &mut StringBuilder, val: Option<&str>) {
     match val {
         Some(s) => builder.append_value(s),
         None => builder.append_null(),
+    }
+}
+
+#[inline]
+fn append_nonempty_str(builder: &mut StringBuilder, val: &str) {
+    if val.is_empty() {
+        builder.append_null();
+    } else {
+        builder.append_value(val);
+    }
+}
+
+/// Direct-to-builder EVTX record extractor avoiding intermediate `ExtractedEvtxFields`
+/// heap allocations. Produces byte-for-byte identical columns to `extract_rich_evtx_fields`.
+fn append_evtx_value_to_builders(
+    val: &Value,
+    record_id: u64,
+    time_micros: i64,
+    include_raw_event: bool,
+    builders: &mut EvtxArrowBuilders,
+    scratch: &mut EvtxScratch,
+) {
+    scratch.reset_for_record();
+
+    let root = val.get("Event").unwrap_or(val);
+    let system = root.get("System");
+    let event_data_node = root.get("EventData");
+    let user_data_node = root.get("UserData");
+
+    let event_id = system.and_then(extract_event_id);
+    let provider = system.and_then(extract_provider_name_str);
+    let level = system.and_then(extract_level);
+    let level_name = level_to_name(level);
+    let channel = system.and_then(extract_channel_str);
+    let computer = system.and_then(extract_computer_str);
+
+    if let Some(ed) = event_data_node {
+        if let Some(data_map) = ed.as_object() {
+            for (k, v) in data_map {
+                if k == "Data" {
+                    if let Some(arr) = v.as_array() {
+                        for (i, item) in arr.iter().enumerate() {
+                            scratch.tmp_val.clear();
+                            write_val_string(item, &mut scratch.tmp_val);
+                            if let Some(name) = item
+                                .get("#attributes")
+                                .and_then(|a| a.get("Name"))
+                                .and_then(|n| n.as_str())
+                            {
+                                scratch.push_summary_from_tmp(name);
+                                scratch.record_named_or_positional(name);
+                            } else {
+                                scratch.tmp_key.clear();
+                                let _ = write!(scratch.tmp_key, "param_{}", i + 1);
+                                scratch.push_summary_from_tmp_key();
+                                scratch.record_positional_from_tmp();
+                            }
+                        }
+                    } else if let Some(item_obj) = v.as_object() {
+                        scratch.tmp_val.clear();
+                        write_val_string(v, &mut scratch.tmp_val);
+                        if let Some(name) = item_obj
+                            .get("#attributes")
+                            .and_then(|a| a.get("Name"))
+                            .and_then(|n| n.as_str())
+                        {
+                            scratch.push_summary_from_tmp(name);
+                            scratch.record_named_or_positional(name);
+                        } else {
+                            scratch.push_summary_from_tmp("Data");
+                            scratch.record_positional_from_tmp();
+                        }
+                    } else {
+                        scratch.tmp_val.clear();
+                        write_val_string(v, &mut scratch.tmp_val);
+                        scratch.push_summary_from_tmp("Data");
+                        scratch.record_positional_from_tmp();
+                    }
+                } else if k == "Binary" {
+                    scratch.binary.clear();
+                    write_val_string(v, &mut scratch.binary);
+                    scratch.push_summary_from_binary(k);
+                } else if k != "#attributes" {
+                    scratch.tmp_val.clear();
+                    write_val_string(v, &mut scratch.tmp_val);
+                    scratch.push_summary_from_tmp(k);
+                    scratch.record_named_or_positional(k);
+                }
+            }
+        }
+    }
+
+    if let Some(ud) = user_data_node {
+        if let Some(ud_map) = ud.as_object() {
+            for (k, v) in ud_map {
+                if k != "#attributes" {
+                    if let Some(nested) = v.as_object() {
+                        for (nk, nv) in nested {
+                            if nk != "#attributes" {
+                                scratch.tmp_val.clear();
+                                write_val_string(nv, &mut scratch.tmp_val);
+                                scratch.push_summary_from_tmp(nk);
+                                scratch.record_positional_from_tmp();
+                            }
+                        }
+                    } else {
+                        scratch.tmp_val.clear();
+                        write_val_string(v, &mut scratch.tmp_val);
+                        scratch.push_summary_from_tmp(k);
+                        scratch.record_positional_from_tmp();
+                    }
+                }
+            }
+        }
+    }
+
+    // Fill missing param1..param3 from positional candidates in exact order
+    let mut cand_idx = 0usize;
+    if scratch.p1.is_empty() {
+        let cand = match cand_idx {
+            0 => scratch.pos1.as_str(),
+            1 => scratch.pos2.as_str(),
+            2 => scratch.pos3.as_str(),
+            _ => "",
+        };
+        if !cand.is_empty() {
+            scratch.p1.push_str(cand);
+            cand_idx += 1;
+        }
+    }
+    if scratch.p2.is_empty() {
+        let cand = match cand_idx {
+            0 => scratch.pos1.as_str(),
+            1 => scratch.pos2.as_str(),
+            2 => scratch.pos3.as_str(),
+            _ => "",
+        };
+        if !cand.is_empty() {
+            scratch.p2.push_str(cand);
+            cand_idx += 1;
+        }
+    }
+    if scratch.p3.is_empty() {
+        let cand = match cand_idx {
+            0 => scratch.pos1.as_str(),
+            1 => scratch.pos2.as_str(),
+            2 => scratch.pos3.as_str(),
+            _ => "",
+        };
+        if !cand.is_empty() {
+            scratch.p3.push_str(cand);
+        }
+    }
+
+    let user_id = system
+        .and_then(extract_system_user_id_str)
+        .or_else(|| {
+            for key in &["TargetUserSid", "SubjectUserSid", "TargetUserName", "SubjectUserName"] {
+                if let Some(val) = scratch.lookup_summary_str(key) {
+                    if !val.is_empty() {
+                        return Some(val);
+                    }
+                }
+            }
+            None
+        });
+
+    builders.record_id.append_value(record_id as i64);
+    builders.time_created.append_value(time_micros);
+
+    if let Some(v) = event_id {
+        builders.event_id.append_value(v);
+    } else {
+        builders.event_id.append_null();
+    }
+
+    append_opt_str(&mut builders.provider_name, provider);
+
+    if let Some(v) = level {
+        builders.level.append_value(v);
+    } else {
+        builders.level.append_null();
+    }
+
+    append_opt_str(&mut builders.channel, channel);
+    append_opt_str(&mut builders.computer, computer);
+    append_opt_str(&mut builders.user_id, user_id);
+
+    // payload_json
+    scratch.json_buf.clear();
+    let payload_target = event_data_node.or(user_data_node).unwrap_or(root);
+    if serde_json::to_writer(&mut scratch.json_buf, payload_target).is_ok() {
+        if let Ok(s) = std::str::from_utf8(&scratch.json_buf) {
+            builders.payload_json.append_value(s);
+        } else {
+            builders.payload_json.append_value("");
+        }
+    } else {
+        builders.payload_json.append_value("");
+    }
+
+    builders.level_name.append_value(level_name);
+    append_nonempty_str(&mut builders.param1, &scratch.p1);
+    append_nonempty_str(&mut builders.param2, &scratch.p2);
+    append_nonempty_str(&mut builders.param3, &scratch.p3);
+    append_nonempty_str(&mut builders.binary, &scratch.binary);
+
+    // event_data (insertion-ordered deduplicated JSON object matching serde_json::Map)
+    scratch.json_buf.clear();
+    scratch.json_buf.push(b'{');
+    let active = &scratch.summary_kv[..scratch.summary_len];
+    for (i, (k, v)) in active.iter().enumerate() {
+        if i > 0 {
+            scratch.json_buf.push(b',');
+        }
+        let _ = serde_json::to_writer(&mut scratch.json_buf, k.as_str());
+        scratch.json_buf.push(b':');
+        let _ = serde_json::to_writer(&mut scratch.json_buf, v.as_str());
+    }
+    scratch.json_buf.push(b'}');
+    if let Ok(s) = std::str::from_utf8(&scratch.json_buf) {
+        builders.event_data.append_value(s);
+    } else {
+        builders.event_data.append_value("{}");
+    }
+
+    // raw_event
+    if include_raw_event {
+        scratch.json_buf.clear();
+        if serde_json::to_writer(&mut scratch.json_buf, val).is_ok() {
+            if let Ok(s) = std::str::from_utf8(&scratch.json_buf) {
+                builders.raw_event.append_value(s);
+            } else {
+                builders.raw_event.append_value("");
+            }
+        } else {
+            builders.raw_event.append_value("");
+        }
+    } else {
+        builders.raw_event.append_null();
     }
 }
 
@@ -486,32 +968,19 @@ fn ingest_evtx_file_inner(
 
     let file = File::create(temp_out)
         .map_err(|e| format!("Failed to create temporary output file {:?}: {}", temp_out, e))?;
+    let buf_writer = BufWriter::with_capacity(256 * 1024, file);
 
     let props = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)
         .build();
 
-    let mut writer = ArrowWriter::try_new(file, schema.clone(), Some(props))
+    let mut writer = ArrowWriter::try_new(buf_writer, schema.clone(), Some(props))
         .map_err(|e| format!("Failed to create Parquet writer: {}", e))?;
 
     // Keep raw_event compact so peak Working Set Delta stays strictly < 30MB on 70MB EVTX logs
     const BATCH_SIZE: usize = 16384;
-    let mut b_record_id = Int64Builder::with_capacity(BATCH_SIZE);
-    let mut b_time = TimestampMicrosecondBuilder::with_capacity(BATCH_SIZE).with_timezone("UTC");
-    let mut b_event_id = Int32Builder::with_capacity(BATCH_SIZE);
-    let mut b_provider = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 24);
-    let mut b_level = Int32Builder::with_capacity(BATCH_SIZE);
-    let mut b_channel = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 16);
-    let mut b_computer = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 20);
-    let mut b_user_id = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 20);
-    let mut b_payload = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 64);
-    let mut b_level_name = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 12);
-    let mut b_param1 = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 24);
-    let mut b_param2 = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 24);
-    let mut b_param3 = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 16);
-    let mut b_binary = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 8);
-    let mut b_event_data = StringBuilder::with_capacity(BATCH_SIZE, BATCH_SIZE * 64);
-    let mut b_raw_event = StringBuilder::with_capacity(BATCH_SIZE, 0);
+    let mut builders = EvtxArrowBuilders::with_capacity(BATCH_SIZE);
+    let mut scratch = EvtxScratch::default();
 
     let mut total_rows = 0i64;
     let mut corrupted = 0u64;
@@ -537,63 +1006,20 @@ fn ingest_evtx_file_inner(
 
         match record_res {
             Ok(rec) => {
-                let f = extract_rich_evtx_fields(&rec.data, false);
-
-                b_record_id.append_value(rec.event_record_id as i64);
-                b_time.append_value(rec.timestamp.timestamp_micros());
-
-                if let Some(v) = f.event_id {
-                    b_event_id.append_value(v);
-                } else {
-                    b_event_id.append_null();
-                }
-
-                append_opt_str(&mut b_provider, f.provider.as_deref());
-
-                if let Some(v) = f.level {
-                    b_level.append_value(v);
-                } else {
-                    b_level.append_null();
-                }
-
-                append_opt_str(&mut b_channel, f.channel.as_deref());
-                append_opt_str(&mut b_computer, f.computer.as_deref());
-                append_opt_str(&mut b_user_id, f.user_id.as_deref());
-                append_opt_str(&mut b_payload, f.payload_json.as_deref());
-                append_opt_str(&mut b_level_name, f.level_name.as_deref());
-                append_opt_str(&mut b_param1, f.param1.as_deref());
-                append_opt_str(&mut b_param2, f.param2.as_deref());
-                append_opt_str(&mut b_param3, f.param3.as_deref());
-                append_opt_str(&mut b_binary, f.binary.as_deref());
-                append_opt_str(&mut b_event_data, f.event_data.as_deref());
-                append_opt_str(&mut b_raw_event, f.raw_event.as_deref());
+                append_evtx_value_to_builders(
+                    &rec.data,
+                    rec.event_record_id,
+                    rec.timestamp.timestamp_micros(),
+                    false,
+                    &mut builders,
+                    &mut scratch,
+                );
 
                 batch_rows += 1;
                 total_rows += 1;
 
                 if batch_rows >= BATCH_SIZE {
-                    let batch = RecordBatch::try_new(
-                        schema.clone(),
-                        vec![
-                            Arc::new(b_record_id.finish()) as ArrayRef,
-                            Arc::new(b_time.finish()) as ArrayRef,
-                            Arc::new(b_event_id.finish()) as ArrayRef,
-                            Arc::new(b_provider.finish()) as ArrayRef,
-                            Arc::new(b_level.finish()) as ArrayRef,
-                            Arc::new(b_channel.finish()) as ArrayRef,
-                            Arc::new(b_computer.finish()) as ArrayRef,
-                            Arc::new(b_user_id.finish()) as ArrayRef,
-                            Arc::new(b_payload.finish()) as ArrayRef,
-                            Arc::new(b_level_name.finish()) as ArrayRef,
-                            Arc::new(b_param1.finish()) as ArrayRef,
-                            Arc::new(b_param2.finish()) as ArrayRef,
-                            Arc::new(b_param3.finish()) as ArrayRef,
-                            Arc::new(b_binary.finish()) as ArrayRef,
-                            Arc::new(b_event_data.finish()) as ArrayRef,
-                            Arc::new(b_raw_event.finish()) as ArrayRef,
-                        ],
-                    )
-                    .map_err(|e| format!("EVTX RecordBatch construction error: {}", e))?;
+                    let batch = builders.finish_batch(&schema)?;
 
                     writer
                         .write(&batch)
@@ -634,28 +1060,7 @@ fn ingest_evtx_file_inner(
     }
 
     if batch_rows > 0 {
-        let batch = RecordBatch::try_new(
-            schema.clone(),
-            vec![
-                Arc::new(b_record_id.finish()) as ArrayRef,
-                Arc::new(b_time.finish()) as ArrayRef,
-                Arc::new(b_event_id.finish()) as ArrayRef,
-                Arc::new(b_provider.finish()) as ArrayRef,
-                Arc::new(b_level.finish()) as ArrayRef,
-                Arc::new(b_channel.finish()) as ArrayRef,
-                Arc::new(b_computer.finish()) as ArrayRef,
-                Arc::new(b_user_id.finish()) as ArrayRef,
-                Arc::new(b_payload.finish()) as ArrayRef,
-                Arc::new(b_level_name.finish()) as ArrayRef,
-                Arc::new(b_param1.finish()) as ArrayRef,
-                Arc::new(b_param2.finish()) as ArrayRef,
-                Arc::new(b_param3.finish()) as ArrayRef,
-                Arc::new(b_binary.finish()) as ArrayRef,
-                Arc::new(b_event_data.finish()) as ArrayRef,
-                Arc::new(b_raw_event.finish()) as ArrayRef,
-            ],
-        )
-        .map_err(|e| format!("EVTX RecordBatch construction error: {}", e))?;
+        let batch = builders.finish_batch(&schema)?;
 
         writer
             .write(&batch)
@@ -700,4 +1105,175 @@ fn ingest_evtx_file_inner(
         duration_ms: t0.elapsed().as_millis() as i64,
         corrupted_records: corrupted,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Array, Int32Array, Int64Array, StringArray, TimestampMicrosecondArray};
+    use serde_json::json;
+
+    fn opt_str_at(arr: &StringArray, row: usize) -> Option<&str> {
+        if arr.is_null(row) {
+            None
+        } else {
+            Some(arr.value(row))
+        }
+    }
+
+    #[test]
+    fn test_append_evtx_value_to_builders_exact_parity_with_extract_rich() {
+        let fixtures = vec![
+            // 1. Security EVTX with TargetUserSid fallback & Data array
+            json!({
+                "Event": {
+                    "System": {
+                        "EventID": 4624,
+                        "Provider": { "#attributes": { "Name": "Microsoft-Windows-Security-Auditing" } },
+                        "Level": 0,
+                        "Channel": "Security",
+                        "Computer": "DC01.corp.local",
+                        "Security": { "#attributes": { "UserID": "" } }
+                    },
+                    "EventData": {
+                        "Data": [
+                            { "#attributes": { "Name": "SubjectUserSid" }, "#text": "S-1-5-18" },
+                            { "#attributes": { "Name": "TargetUserSid" }, "#text": "S-1-5-21-1001" },
+                            { "#attributes": { "Name": "TargetUserName" }, "#text": "alice" },
+                            { "#attributes": { "Name": "LogonType" }, "#text": 3 },
+                            { "#attributes": { "Name": "IpAddress" }, "#text": "10.0.0.5" }
+                        ]
+                    }
+                }
+            }),
+            // 2. System EVTX with System.Security.UserID, Binary, unnamed Data array, explicit param2
+            json!({
+                "Event": {
+                    "System": {
+                        "EventID": { "#text": 7036, "#attributes": { "Qualifiers": 16384 } },
+                        "Provider": { "Name": "Service Control Manager" },
+                        "Level": "4",
+                        "Channel": { "#text": "System" },
+                        "Computer": { "#text": "WS-01" },
+                        "Security": { "UserID": "S-1-5-19" }
+                    },
+                    "EventData": {
+                        "Data": [
+                            "Windows Update",
+                            "running",
+                            { "#attributes": { "Name": "param2" }, "#text": "override_p2" }
+                        ],
+                        "Binary": "770075006100"
+                    }
+                }
+            }),
+            // 3. Application EVTX with single Data object + duplicate key overwrite + escaped chars
+            json!({
+                "Event": {
+                    "System": {
+                        "EventID": "1000",
+                        "Provider": "Application Error",
+                        "Level": { "#text": "2" },
+                        "Channel": "Application",
+                        "Computer": "APP-02"
+                    },
+                    "EventData": {
+                        "Data": { "#attributes": { "Name": "FaultingApp" }, "#text": "app\"v1\\bin\n" },
+                        "TargetUserName": "old_user",
+                        "TargetUserName": "svc_app",
+                        "param1": "p1_explicit",
+                        "param3": "p3_explicit"
+                    }
+                }
+            }),
+            // 4. UserData nested structure + scalar Data + missing System fields
+            json!({
+                "Event": {
+                    "System": {
+                        "Level": 3
+                    },
+                    "UserData": {
+                        "#attributes": { "xmlns": "http://schemas.microsoft.com/win/2004/08/events" },
+                        "LogFileCleared": {
+                            "SubjectUserName": "admin_user",
+                            "SubjectDomainName": "CORP",
+                            "Channel": "Security"
+                        },
+                        "DirectFlag": true
+                    }
+                }
+            }),
+            // 5. Minimal / empty Event without EventData or UserData
+            json!({
+                "Event": {
+                    "System": {}
+                }
+            }),
+        ];
+
+        let schema = create_evtx_arrow_schema();
+        for include_raw in [false, true] {
+            let mut builders = EvtxArrowBuilders::with_capacity(fixtures.len());
+            let mut scratch = EvtxScratch::default();
+
+            for (idx, val) in fixtures.iter().enumerate() {
+                append_evtx_value_to_builders(
+                    val,
+                    1000 + idx as u64,
+                    1_700_000_000_000_000 + idx as i64,
+                    include_raw,
+                    &mut builders,
+                    &mut scratch,
+                );
+            }
+
+            let batch = builders.finish_batch(&schema).expect("finish parity batch");
+            assert_eq!(batch.num_rows(), fixtures.len());
+
+            let col_rec = batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+            let col_ts = batch.column(1).as_any().downcast_ref::<TimestampMicrosecondArray>().unwrap();
+            let col_eid = batch.column(2).as_any().downcast_ref::<Int32Array>().unwrap();
+            let col_prov = batch.column(3).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_lvl = batch.column(4).as_any().downcast_ref::<Int32Array>().unwrap();
+            let col_ch = batch.column(5).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_comp = batch.column(6).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_uid = batch.column(7).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_payload = batch.column(8).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_lvl_name = batch.column(9).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_p1 = batch.column(10).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_p2 = batch.column(11).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_p3 = batch.column(12).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_bin = batch.column(13).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_ed = batch.column(14).as_any().downcast_ref::<StringArray>().unwrap();
+            let col_raw = batch.column(15).as_any().downcast_ref::<StringArray>().unwrap();
+
+            for (row, val) in fixtures.iter().enumerate() {
+                let expected = extract_rich_evtx_fields(val, include_raw);
+                assert_eq!(col_rec.value(row), 1000 + row as i64);
+                assert_eq!(col_ts.value(row), 1_700_000_000_000_000 + row as i64);
+                assert_eq!(
+                    if col_eid.is_null(row) { None } else { Some(col_eid.value(row)) },
+                    expected.event_id,
+                    "row {} event_id", row
+                );
+                assert_eq!(opt_str_at(col_prov, row), expected.provider.as_deref(), "row {} provider", row);
+                assert_eq!(
+                    if col_lvl.is_null(row) { None } else { Some(col_lvl.value(row)) },
+                    expected.level,
+                    "row {} level", row
+                );
+                assert_eq!(opt_str_at(col_ch, row), expected.channel.as_deref(), "row {} channel", row);
+                assert_eq!(opt_str_at(col_comp, row), expected.computer.as_deref(), "row {} computer", row);
+                assert_eq!(opt_str_at(col_uid, row), expected.user_id.as_deref(), "row {} user_id", row);
+                assert_eq!(opt_str_at(col_payload, row), expected.payload_json.as_deref(), "row {} payload_json", row);
+                assert_eq!(opt_str_at(col_lvl_name, row), expected.level_name.as_deref(), "row {} level_name", row);
+                assert_eq!(opt_str_at(col_p1, row), expected.param1.as_deref(), "row {} param1", row);
+                assert_eq!(opt_str_at(col_p2, row), expected.param2.as_deref(), "row {} param2", row);
+                assert_eq!(opt_str_at(col_p3, row), expected.param3.as_deref(), "row {} param3", row);
+                assert_eq!(opt_str_at(col_bin, row), expected.binary.as_deref(), "row {} binary", row);
+                assert_eq!(opt_str_at(col_ed, row), expected.event_data.as_deref(), "row {} event_data", row);
+                assert_eq!(opt_str_at(col_raw, row), expected.raw_event.as_deref(), "row {} raw_event", row);
+            }
+        }
+    }
 }

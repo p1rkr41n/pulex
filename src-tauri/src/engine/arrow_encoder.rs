@@ -9,6 +9,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use duckdb::Connection;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::ipc::Response;
 
@@ -22,8 +23,12 @@ pub const MAX_INTERACTIVE_IPC_CELLS: usize = 2_000_000;
 pub struct ArrowIpcEncoder;
 
 impl ArrowIpcEncoder {
-    /// Enrich an Arrow Schema with `toadSchema` and `application` metadata.
-    fn enrich_schema(schema: &SchemaRef, toad_schema_json: Option<&str>) -> SchemaRef {
+    /// Enrich an Arrow Schema with `toadSchema`, `application`, and optional extra metadata.
+    fn enrich_schema(
+        schema: &SchemaRef,
+        toad_schema_json: Option<&str>,
+        extra_metadata: Option<&HashMap<String, String>>,
+    ) -> SchemaRef {
         let mut meta = schema.metadata().clone();
         let schema_json = match toad_schema_json {
             Some(s) => s.to_string(),
@@ -31,6 +36,11 @@ impl ArrowIpcEncoder {
         };
         meta.insert("toadSchema".to_string(), schema_json);
         meta.insert("application".to_string(), "Pulex-Tauri-v2".to_string());
+        if let Some(extra) = extra_metadata {
+            for (k, v) in extra {
+                meta.insert(k.clone(), v.clone());
+            }
+        }
         Arc::new(schema.as_ref().clone().with_metadata(meta))
     }
 
@@ -51,7 +61,7 @@ impl ArrowIpcEncoder {
         toad_schema_json: Option<&str>,
     ) -> Result<Vec<u8>, String> {
         // 1. Enrich schema metadata with toadSchema and application branding
-        let enriched_schema = Self::enrich_schema(schema, toad_schema_json);
+        let enriched_schema = Self::enrich_schema(schema, toad_schema_json, None);
 
         // 2. Pre-allocate buffer for high-throughput serialization
         let estimated_size = batches
@@ -102,26 +112,81 @@ impl ArrowIpcEncoder {
     where
         I: IntoIterator<Item = RecordBatch>,
     {
-        let enriched_schema = Self::enrich_schema(schema, toad_schema_json);
-        let mut buffer = Vec::with_capacity(4096);
+        Self::encode_iter_to_vec_capped_with_meta(
+            batches,
+            schema,
+            toad_schema_json,
+            max_bytes,
+            max_cells,
+            None,
+        )
+    }
+
+    /// Stream RecordBatches incrementally to an Arrow IPC byte buffer with optional extra
+    /// Arrow Schema metadata (e.g. `pulexViewMeta`) while enforcing `max_bytes` and `max_cells`.
+    /// Pulls the first `RecordBatch` before allocating `Vec` so empty streams allocate minimal
+    /// capacity and non-empty streams pre-size from the first batch within `max_bytes`.
+    pub fn encode_iter_to_vec_capped_with_meta<I>(
+        batches: I,
+        schema: &SchemaRef,
+        toad_schema_json: Option<&str>,
+        max_bytes: usize,
+        max_cells: usize,
+        extra_metadata: Option<HashMap<String, String>>,
+    ) -> Result<Vec<u8>, String>
+    where
+        I: IntoIterator<Item = RecordBatch>,
+    {
+        const CAP_ERR: &str =
+            "Result payload exceeded 64 MB / 2M cells laptop safety cap. Reduce visible columns or page size.";
+
+        let enriched_schema =
+            Self::enrich_schema(schema, toad_schema_json, extra_metadata.as_ref());
+        let mut iter = batches.into_iter();
+
+        let Some(first) = iter.next() else {
+            let mut buffer = Vec::with_capacity(4096);
+            {
+                let mut writer = StreamWriter::try_new(&mut buffer, &enriched_schema)
+                    .map_err(|e| format!("StreamWriter init error: {}", e))?;
+                writer
+                    .finish()
+                    .map_err(|e| format!("Finish stream error: {}", e))?;
+            }
+            if buffer.len() >= 4 {
+                debug_assert_eq!(
+                    &buffer[0..4],
+                    &[0xFF, 0xFF, 0xFF, 0xFF],
+                    "Arrow IPC stream must begin with 0xFFFFFFFF continuation marker"
+                );
+            }
+            return Ok(buffer);
+        };
+
+        let mut accumulated_bytes: usize = first.get_array_memory_size();
+        let mut accumulated_cells: usize = first.num_rows().saturating_mul(first.num_columns());
+        if accumulated_bytes > max_bytes || accumulated_cells > max_cells {
+            return Err(CAP_ERR.to_string());
+        }
+
+        let initial_cap = accumulated_bytes.min(max_bytes).saturating_add(4096);
+        let mut buffer = Vec::with_capacity(initial_cap);
 
         {
             let mut writer = StreamWriter::try_new(&mut buffer, &enriched_schema)
                 .map_err(|e| format!("StreamWriter init error: {}", e))?;
 
-            let mut accumulated_bytes: usize = 0;
-            let mut accumulated_cells: usize = 0;
+            writer
+                .write(&first)
+                .map_err(|e| format!("Write batch error: {}", e))?;
 
-            for batch in batches {
+            for batch in iter {
                 accumulated_bytes = accumulated_bytes.saturating_add(batch.get_array_memory_size());
                 accumulated_cells = accumulated_cells
                     .saturating_add(batch.num_rows().saturating_mul(batch.num_columns()));
 
                 if accumulated_bytes > max_bytes || accumulated_cells > max_cells {
-                    return Err(
-                        "Result payload exceeded 64 MB / 2M cells laptop safety cap. Reduce visible columns or page size."
-                            .to_string(),
-                    );
+                    return Err(CAP_ERR.to_string());
                 }
 
                 writer
@@ -304,5 +369,71 @@ mod tests {
         assert_eq!(decoded_batches.len(), 2);
         let total_rows: usize = decoded_batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(total_rows, 10);
+    }
+
+    #[test]
+    fn test_encode_iter_to_vec_capped_with_meta_roundtrips_extra_metadata() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("msg", DataType::Utf8, false),
+        ]));
+        let batch = make_batch(&schema, 3, 12);
+        let view_meta_json = r#"{"totalRowCount":1234,"isPartialCache":false}"#;
+        let mut extra = HashMap::new();
+        extra.insert("pulexViewMeta".to_string(), view_meta_json.to_string());
+
+        let bytes = ArrowIpcEncoder::encode_iter_to_vec_capped_with_meta(
+            vec![batch],
+            &schema,
+            None,
+            MAX_INTERACTIVE_IPC_BYTES,
+            MAX_INTERACTIVE_IPC_CELLS,
+            Some(extra),
+        )
+        .expect("encode with extra metadata should succeed");
+
+        assert_eq!(&bytes[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+
+        let reader = StreamReader::try_new(Cursor::new(bytes), None)
+            .expect("StreamReader should parse IPC stream with extra metadata");
+        let decoded_schema = reader.schema();
+        assert_eq!(
+            decoded_schema.metadata().get("application").map(String::as_str),
+            Some("Pulex-Tauri-v2")
+        );
+        assert!(decoded_schema.metadata().contains_key("toadSchema"));
+        assert_eq!(
+            decoded_schema.metadata().get("pulexViewMeta").map(String::as_str),
+            Some(view_meta_json)
+        );
+        let rows: usize = reader.map(|r| r.unwrap().num_rows()).sum();
+        assert_eq!(rows, 3);
+    }
+
+    #[test]
+    fn test_encode_iter_to_vec_capped_aborts_on_first_batch_breach() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("msg", DataType::Utf8, false),
+        ]));
+        let iter = PanicOnThirdBatchIter {
+            schema: schema.clone(),
+            step: 0,
+            rows_per_batch: 6,
+            payload_len: 8,
+        };
+        // First batch alone has 12 cells > cap 10 -> must abort immediately without pulling batch 2/3.
+        let err = ArrowIpcEncoder::encode_iter_to_vec_capped(
+            iter,
+            &schema,
+            None,
+            MAX_INTERACTIVE_IPC_BYTES,
+            10,
+        )
+        .expect_err("first batch exceeding max_cells should abort");
+        assert_eq!(
+            err,
+            "Result payload exceeded 64 MB / 2M cells laptop safety cap. Reduce visible columns or page size."
+        );
     }
 }

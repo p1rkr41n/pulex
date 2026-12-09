@@ -4,8 +4,14 @@
 //! Bridges frontend Reltab and Viewer IPC commands to the native DuckDB engine,
 //! Binary Guard, Streaming Transcoder, Derived View Registry, and Arrow IPC streamer.
 
+use crate::engine::json_scanner::{scan_json_schema_with_state, ScanJsonSchemaRequest};
 use crate::engine::query_compiler::{QueryExpCompiler, QueryRep};
-use crate::engine::stats_cache::{ColumnStatsDto, ColumnStatsMap};
+use crate::engine::stats_cache::{
+    query_distinct_values_on_conn, ColumnStatsDto, ColumnStatsMap, GetDistinctValuesRequest,
+    GetDistinctValuesResponse, DISTINCT_DEFAULT_LIMIT, DISTINCT_MAX_LIMIT,
+};
+use crate::engine::view_builder::{create_derived_view_with_state, DerivedViewRequest};
+use crate::engine::view_planner::{fetch_view_page_with_state, FetchViewPageRequest};
 use crate::ingest::binary_guard::{inspect_file, FileFormatCategory};
 use crate::ingest::csv_streamer::{
     effective_extension, ingest_csv_file_with_options, CsvIngestOptions,
@@ -105,7 +111,7 @@ fn find_live_parquet_for_view(state: &AppState, table_name: &str) -> Option<Path
 }
 
 /// Re-bind a stale DuckDB `tbl_<hash>` view to a live Parquet cache file on disk if found.
-async fn try_rebind_stale_table_view(state: &AppState, table_name: &str) -> Option<PathBuf> {
+pub(crate) async fn try_rebind_stale_table_view(state: &AppState, table_name: &str) -> Option<PathBuf> {
     let live_pq = find_live_parquet_for_view(state, table_name)?;
     let safe_pq = live_pq
         .to_string_lossy()
@@ -205,13 +211,7 @@ pub async fn handle_schema(
         .or_else(|| payload.get("table_name"))
         .and_then(|v| v.as_str())
     {
-        if let Some(derived) = state.get_derived_view(tbl).await {
-            let pool = state.get_duckdb_pool().await;
-            let ddl = derived.sql_ddl.clone();
-            let _ = pool
-                .eval_ui_conn(move |conn| conn.execute_batch(&ddl).map_err(|e| e.to_string()))
-                .await;
-        }
+        let _ = ensure_table_or_derived_chain_exists(state, tbl).await;
         tbl.to_string()
     } else if let Some(sql) = payload
         .get("sql")
@@ -365,11 +365,10 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
 
     // Check if raw_target is actually a registered derived view name
     if let Some(derived) = state.get_derived_view(file_path).await {
-        let pool = state.get_duckdb_pool().await;
-        let ddl = derived.sql_ddl.clone();
         let vname = derived.view_name.clone();
-        pool.eval_ui_conn(move |conn| conn.execute_batch(&ddl).map_err(|e| e.to_string()))
-            .await?;
+        ensure_table_or_derived_chain_exists(state, &vname).await?;
+        let pool = state.get_duckdb_pool().await;
+        pool.stats_cache().invalidate_table(&vname).await;
         state.remove_view_parquet_path(&vname).await;
         return Ok(json!(vname));
     }
@@ -394,6 +393,8 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
                 let pool = state.get_duckdb_pool().await;
                 pool.eval_ui_conn(move |conn| conn.execute_batch(&ddl).map_err(|e| e.to_string()))
                     .await?;
+                pool.stats_cache().invalidate_table(&view_name).await;
+                pool.stats_cache().invalidate_table("main_table").await;
                 state
                     .register_view_parquet_path(view_name.clone(), pq.to_path_buf())
                     .await;
@@ -466,6 +467,8 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
             conn.execute_batch(&ddl).map_err(|e| e.to_string())
         })
         .await?;
+        pool.stats_cache().invalidate_table(&view_name).await;
+        pool.stats_cache().invalidate_table("main_table").await;
         state.remove_view_parquet_path(&view_name).await;
         state.remove_view_parquet_path("main_table").await;
         return Ok(json!(view_name));
@@ -505,6 +508,8 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
             conn.execute_batch(&ddl).map_err(|e| e.to_string())
         })
         .await?;
+        pool.stats_cache().invalidate_table(&view_name).await;
+        pool.stats_cache().invalidate_table("main_table").await;
         state.remove_view_parquet_path(&view_name).await;
         state.remove_view_parquet_path("main_table").await;
         return Ok(json!(view_name));
@@ -516,6 +521,11 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
         .or_else(|| payload.get("force_reopen"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+
+    if force_reopen {
+        pool.stats_cache().invalidate_table(&view_name).await;
+        pool.stats_cache().invalidate_table("main_table").await;
+    }
 
     let mut cached_parquet_path: Option<PathBuf> = None;
     if temp_dir.exists() {
@@ -699,6 +709,9 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
     })
     .await?;
 
+    pool.stats_cache().invalidate_table(&view_name).await;
+    pool.stats_cache().invalidate_table("main_table").await;
+
     let backing_pq = cached_parquet_path.clone().or_else(|| {
         if format_cat == FileFormatCategory::Parquet || ext == "parquet" {
             Some(path_obj.to_path_buf())
@@ -721,17 +734,198 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
     Ok(json!(view_name))
 }
 
-/// Re-materialize any persisted derived view referenced by a QueryRep before compilation/execution
-async fn ensure_referenced_view_exists(state: &AppState, rep: &QueryRep) {
-    if let QueryRep::Table { table_name } = rep {
-        if let Some(derived) = state.get_derived_view(table_name).await {
+fn ensure_table_or_derived_chain_exists_rec<'a>(
+    state: &'a AppState,
+    name: &'a str,
+    visited: &'a mut std::collections::HashSet<String>,
+    visiting: &'a mut std::collections::HashSet<String>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(async move {
+        if visited.contains(name) {
+            return Ok(());
+        }
+        if !visiting.insert(name.to_string()) {
+            return Err(format!("Cycle detected in derived view chain at '{}'", name));
+        }
+
+        let res = if let Some(derived) = state.get_derived_view(name).await {
+            ensure_table_or_derived_chain_exists_rec(
+                state,
+                &derived.base_table,
+                visited,
+                visiting,
+            )
+            .await?;
             let pool = state.get_duckdb_pool().await;
             let ddl = derived.sql_ddl;
-            let _ = pool
-                .eval_ui_conn(move |conn| conn.execute_batch(&ddl).map_err(|e| e.to_string()))
-                .await;
+            pool.eval_ui_conn(move |conn| conn.execute_batch(&ddl).map_err(|e| e.to_string()))
+                .await
+        } else {
+            let pool = state.get_duckdb_pool().await;
+            let check_name = name.to_string();
+            let exists_in_db = pool
+                .eval_ui_conn(move |conn| {
+                    let mut stmt = conn
+                        .prepare("SELECT 1 FROM information_schema.tables WHERE table_name = ? LIMIT 1")
+                        .map_err(|e| e.to_string())?;
+                    Ok(stmt.exists([check_name]).unwrap_or(false))
+                })
+                .await
+                .unwrap_or(false);
+
+            if let Some(pq_path) = state.get_view_parquet_path(name).await {
+                if pq_path.exists() {
+                    if !exists_in_db {
+                        let safe_pq = pq_path
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .replace('\'', "''");
+                        let is_evtx = pool
+                            .eval_ui_conn({
+                                let sp = safe_pq.clone();
+                                move |conn| Ok(is_evtx_parquet_schema(conn, &sp))
+                            })
+                            .await
+                            .unwrap_or(false);
+                        let source_expr = if is_evtx {
+                            build_evtx_parquet_projection(&safe_pq)
+                        } else {
+                            format!("read_parquet('{}')", safe_pq)
+                        };
+                        let ddl = format!(
+                            "CREATE OR REPLACE VIEW \"{v}\" AS SELECT * FROM {src};",
+                            v = name.replace('"', "\"\""),
+                            src = source_expr
+                        );
+                        pool.eval_ui_conn(move |conn| {
+                            conn.execute_batch(&ddl).map_err(|e| e.to_string())
+                        })
+                        .await?;
+                    }
+                } else {
+                    state.remove_view_parquet_path(name).await;
+                    let _ = try_rebind_stale_table_view(state, name).await;
+                }
+            } else if !exists_in_db {
+                let _ = try_rebind_stale_table_view(state, name).await;
+            }
+            Ok(())
+        };
+
+        visiting.remove(name);
+        if res.is_ok() {
+            visited.insert(name.to_string());
+        }
+        res
+    })
+}
+
+/// Recursively materialize `name` and any ancestor `derived_views` / stale Parquet rebind
+/// on the UI DuckDB connection, with cycle detection.
+pub async fn ensure_table_or_derived_chain_exists(
+    state: &AppState,
+    name: &str,
+) -> Result<(), String> {
+    let mut visited = std::collections::HashSet::new();
+    let mut visiting = std::collections::HashSet::new();
+    ensure_table_or_derived_chain_exists_rec(state, name, &mut visited, &mut visiting).await
+}
+
+/// Re-materialize any persisted derived view chain referenced by a QueryRep before compilation/execution
+async fn ensure_referenced_view_exists(state: &AppState, rep: &QueryRep) {
+    let mut tables = Vec::new();
+    collect_referenced_tables(rep, &mut tables);
+    for tbl in tables {
+        let _ = ensure_table_or_derived_chain_exists(state, &tbl).await;
+    }
+}
+
+/// Native Rust JSON schema scanner handler (`pulex:scan_json_schema`)
+pub async fn handle_scan_json_schema(state: &AppState, payload: Value) -> Result<Value, String> {
+    let req: ScanJsonSchemaRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid scan_json_schema payload: {}", e))?;
+    let resp = scan_json_schema_with_state(state, req).await?;
+    serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust derived view builder handler (`pulex:create_derived_view`)
+pub async fn handle_create_derived_view(state: &AppState, payload: Value) -> Result<Value, String> {
+    let req: DerivedViewRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid create_derived_view payload: {}", e))?;
+    let resp = create_derived_view_with_state(state, req).await?;
+    serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust 1-shot Query & Pivot Planner handler (`pulex:fetch_view_page`)
+pub async fn handle_fetch_view_page(
+    _app: AppHandle,
+    state: &AppState,
+    payload: Value,
+) -> Result<Response, String> {
+    let req: FetchViewPageRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid fetch_view_page payload: {}", e))?;
+    fetch_view_page_with_state(state, req).await
+}
+
+/// Bounded distinct-values handler (`pulex:get_distinct_values`)
+pub async fn handle_get_distinct_values(state: &AppState, payload: Value) -> Result<Value, String> {
+    let resp = get_distinct_values_with_state(state, payload).await?;
+    serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Core distinct-values implementation testable without `AppHandle`.
+pub async fn get_distinct_values_with_state(
+    state: &AppState,
+    payload: Value,
+) -> Result<GetDistinctValuesResponse, String> {
+    let req: GetDistinctValuesRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid get_distinct_values payload: {}", e))?;
+    if req.table_name.trim().is_empty() {
+        return Err("Missing required 'tableName' in get_distinct_values".to_string());
+    }
+    if req.column_id.trim().is_empty() {
+        return Err("Missing required 'columnId' in get_distinct_values".to_string());
+    }
+
+    let out_limit = req
+        .limit
+        .unwrap_or(DISTINCT_DEFAULT_LIMIT)
+        .clamp(1, DISTINCT_MAX_LIMIT);
+
+    ensure_table_or_derived_chain_exists(state, &req.table_name).await?;
+
+    let pool = state.get_duckdb_pool().await;
+    if let Some((cached_vals, cached_complete)) = pool
+        .stats_cache()
+        .get_distinct(&req.table_name, &req.column_id)
+        .await
+    {
+        if cached_complete || cached_vals.len() >= out_limit {
+            let sliced: Vec<String> = cached_vals.iter().take(out_limit).cloned().collect();
+            let is_complete = cached_complete && cached_vals.len() <= out_limit;
+            return Ok(GetDistinctValuesResponse {
+                values: sliced,
+                is_complete,
+                from_cache: true,
+            });
         }
     }
+
+    let tbl = req.table_name.clone();
+    let col = req.column_id.clone();
+    let (values, is_complete) = pool
+        .eval_ui_conn(move |conn| query_distinct_values_on_conn(conn, &tbl, &col, out_limit))
+        .await?;
+
+    pool.stats_cache()
+        .insert_distinct(&req.table_name, &req.column_id, values.clone(), is_complete)
+        .await;
+
+    Ok(GetDistinctValuesResponse {
+        values,
+        is_complete,
+        from_cache: false,
+    })
 }
 
 /// Register a derived SQL view (e.g. Regex Column Split `_rx1`) in memory, disk, and live DuckDB session
@@ -993,7 +1187,7 @@ enum WorkerViewSource {
     },
 }
 
-fn collect_referenced_tables(rep: &QueryRep, out: &mut Vec<String>) {
+pub(crate) fn collect_referenced_tables(rep: &QueryRep, out: &mut Vec<String>) {
     match rep {
         QueryRep::Table { table_name } => {
             if !out.contains(table_name) {
@@ -1759,6 +1953,73 @@ mod tests {
             state.get_view_parquet_path("tbl_17f24271").await,
             Some(new_pq)
         );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_get_distinct_values_caching_and_invalidation_on_rebind() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_distinct_rebind_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let pq_path = tmp_dir.join("events.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        {
+            let conn = duckdb::Connection::open_in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "COPY (SELECT 'err' AS level UNION ALL SELECT 'warn' UNION ALL SELECT NULL) TO '{}' (FORMAT PARQUET);",
+                pq_str
+            ))
+            .unwrap();
+        }
+
+        let state = AppState::new(tmp_dir.clone(), crate::portable::ToadConfig::default());
+        let tbl_val = get_table_name_with_state(
+            &state,
+            json!({ "filePath": pq_path.to_string_lossy().to_string() }),
+        )
+        .await
+        .unwrap();
+        let view_name = tbl_val.as_str().unwrap().to_string();
+
+        let r1 = get_distinct_values_with_state(
+            &state,
+            json!({ "table_name": view_name, "column_id": "level" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.values, vec!["err", "warn"]);
+        assert!(r1.is_complete);
+        assert!(!r1.from_cache);
+
+        let r2 = get_distinct_values_with_state(
+            &state,
+            json!({ "tableName": view_name, "columnId": "level" }),
+        )
+        .await
+        .unwrap();
+        assert!(r2.from_cache);
+        assert_eq!(r2.values, vec!["err", "warn"]);
+
+        // Rebinding with forceReopen must invalidate distinct cache for view_name
+        let _ = get_table_name_with_state(
+            &state,
+            json!({ "filePath": pq_path.to_string_lossy().to_string(), "forceReopen": true }),
+        )
+        .await
+        .unwrap();
+
+        let r3 = get_distinct_values_with_state(
+            &state,
+            json!({ "tableName": view_name, "columnId": "level" }),
+        )
+        .await
+        .unwrap();
+        assert!(!r3.from_cache);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

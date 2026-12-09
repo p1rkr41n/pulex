@@ -313,6 +313,13 @@ pub async fn handle_delete_project(
     let stale_views = state
         .remove_view_parquet_paths_for_project(&project_temp_dir)
         .await;
+    {
+        let pool = state.get_duckdb_pool().await;
+        for v in &stale_views {
+            pool.stats_cache().invalidate_table(v).await;
+        }
+        pool.stats_cache().invalidate_table("main_table").await;
+    }
     drop_stale_duckdb_views(state, Some(stale_views)).await;
 
     Ok(DeleteProjectResponse {
@@ -338,6 +345,10 @@ pub async fn handle_delete_all_projects(
     };
 
     state.clear_all_view_parquet_paths().await;
+    {
+        let pool = state.get_duckdb_pool().await;
+        pool.stats_cache().clear().await;
+    }
     drop_stale_duckdb_views(state, None).await;
 
     Ok(DeleteAllProjectsResponse {
@@ -451,6 +462,13 @@ pub async fn handle_purge_cache(
     let stale_views = state
         .remove_view_parquet_paths_for_project(&project_temp_dir)
         .await;
+    {
+        let pool = state.get_duckdb_pool().await;
+        for v in &stale_views {
+            pool.stats_cache().invalidate_table(v).await;
+        }
+        pool.stats_cache().invalidate_table("main_table").await;
+    }
     drop_stale_duckdb_views(state, Some(stale_views)).await;
 
     Ok(PurgeCacheResponse {
@@ -495,6 +513,13 @@ pub async fn handle_remove_file(
     if let Some(pq) = removed_parquet {
         let stale_views = state.remove_view_parquet_paths_for_file(&pq).await;
         if !stale_views.is_empty() {
+            {
+                let pool = state.get_duckdb_pool().await;
+                for v in &stale_views {
+                    pool.stats_cache().invalidate_table(v).await;
+                }
+                pool.stats_cache().invalidate_table("main_table").await;
+            }
             drop_stale_duckdb_views(state, Some(stale_views)).await;
         }
     }

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Dedicated Production Packaging Script for Pulex v3.0.0 (Tauri v2 Edition)
     Standard: HelloKittyXamKinLung Indie Release Pipeline
@@ -53,7 +53,8 @@ if (-not $SkipFrontendBuild) {
     & node .\node_modules\vite\bin\vite.js build
     if ($LASTEXITCODE -ne 0) { throw "Vite production build failed" }
     $ErrorActionPreference = $prevEAP
-} else {
+}
+else {
     Write-Output "[STEP 1/6] Using pre-built Frontend Production Bundle in dist/..."
 }
 
@@ -73,7 +74,8 @@ if (-not $SkipBackendBuild) {
         if (Test-Path $errLog) { Get-Content $errLog -Tail 40 | Write-Output }
         throw "ERROR: cargo build --release --locked failed with exit code $($proc.ExitCode)!"
     }
-} else {
+}
+else {
     Write-Output "[STEP 2/6] Using pre-built Native Rust Core in target/release/pulex.exe..."
 }
 

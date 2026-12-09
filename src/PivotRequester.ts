@@ -17,6 +17,7 @@ import * as paging from "./paging";
 import * as util from "./util";
 import { ViewState } from "./ViewState";
 import { Timer, TimerUpdater } from "./Timer";
+import { getHostBridge } from "host-bridge";
 import _ from "lodash";
 
 // Configurable maximum row count eligible for automatic `ORDER BY timeCol DESC` on open.
@@ -126,33 +127,57 @@ const mkDataView = (
   pageSize: number = 1000,
   isPartialCache: boolean = false
 ): PagedDataView => {
+  const nPivots = viewParams.vpivots.length;
+  const flatNoRoot = nPivots === 0 && !viewParams.showRoot;
+
+  // Lazy columnar Arrow path: zero upfront JS row materialization
+  if ((tableData as any).arrowTable) {
+    return new PagedDataView(
+      tableData.schema,
+      rowCount,
+      offset,
+      tableData,
+      currentPage,
+      pageSize,
+      isPartialCache,
+      {
+        nPivots,
+        showRoot: viewParams.showRoot,
+        openPaths: viewParams.openPaths,
+      }
+    );
+  }
+
   const getPath = (dataRow: DataRow, depth: number) => {
-    let path: Array<string | null> = [];
+    const path: Array<string | null> = [];
 
     for (let i = 0; i < depth; i++) {
-      let pathElem = rowMap["_path" + i] as string | null;
+      const pathElem = dataRow["_path" + i] as string | null;
       path.push(pathElem);
     }
 
     return path;
   };
 
-  var nPivots = viewParams.vpivots.length;
-  var rowData = [];
-  var parentIdStack = [];
+  const rowData: DataRow[] = [];
+  const parentIdStack: number[] = [];
 
-  for (var i = 0; i < tableData.rowData.length; i++) {
-    // ?? shouldn't we just be constructing the rowMap once and re-use it for every row??
-    var rowMap: DataRow = tableData.rowData[i] as DataRow;
-    var depth: number = rowMap._depth;
-    var path = getPath(rowMap, depth);
-    rowMap._isOpen = viewParams.openPaths.isOpen(path);
-    // console.log('mkDataView: row: ', i, ', depth: ', depth, ' path: ', path, ', isOpen: ', rowMap._isOpen)
-    rowMap._isLeaf = depth > nPivots;
+  for (let i = 0; i < tableData.rowData.length; i++) {
+    const rowMap: DataRow = tableData.rowData[i] as DataRow;
+    const depth = Number(rowMap._depth ?? 0);
+    rowMap._depth = depth;
     rowMap._id = i;
-    parentIdStack[depth] = i;
-    var parentId = depth > 0 ? parentIdStack[depth - 1] : null;
-    rowMap._parentId = parentId;
+    if (flatNoRoot) {
+      rowMap._isLeaf = true;
+      rowMap._isOpen = false;
+      rowMap._parentId = null;
+    } else {
+      const path = getPath(rowMap, depth);
+      rowMap._isOpen = viewParams.openPaths.isOpen(path);
+      rowMap._isLeaf = depth > nPivots;
+      parentIdStack[depth] = i;
+      rowMap._parentId = depth > 0 ? (parentIdStack[depth - 1] ?? null) : null;
+    }
     rowData.push(rowMap);
   }
 
@@ -281,6 +306,278 @@ export function findBestTimeColumn(baseSchema: reltab.Schema): string | null {
   return null;
 }
 
+interface PulexViewMeta {
+  baseRowCount: number;
+  filterRowCount: number;
+  totalRowCount: number;
+  effectiveSortKey: [string, boolean][];
+  projectedCols: string[];
+  offset: number;
+  limit: number;
+  currentPage: number;
+  pageSize: number;
+  isPartialCache: boolean;
+}
+
+function buildEffectiveFilterExp(
+  baseSchema: reltab.Schema,
+  viewParams: ViewParams
+): reltab.FilterExp {
+  const baseFilter = viewParams.filterExp || new reltab.FilterExp();
+  const omni = (viewParams.omniSearch || "").trim();
+  if (!omni) {
+    return baseFilter;
+  }
+  const searchableCols = (baseSchema?.columns || []).filter(
+    (c) => !c.startsWith("_") && c !== "Rec"
+  );
+  if (searchableCols.length === 0) {
+    return baseFilter;
+  }
+  const omniRel = new reltab.OmniSearchRelExp(viewParams.omniSearch, searchableCols);
+  if (baseFilter.opArgs.length === 0) {
+    return new reltab.FilterExp("AND", [omniRel]);
+  }
+  if (baseFilter.op === "AND") {
+    return new reltab.FilterExp("AND", [...baseFilter.opArgs, omniRel]);
+  }
+  return new reltab.FilterExp("AND", [baseFilter, omniRel]);
+}
+
+function canUseTauriViewPlanner(
+  dbc: DataSourceConnection | null | undefined
+): boolean {
+  if (!dbc) return false;
+  const bridge = getHostBridge();
+  if (
+    !bridge ||
+    bridge.engineName !== "tauri" ||
+    typeof bridge.invokeBinary !== "function"
+  ) {
+    return false;
+  }
+  const RemoteCtor = (reltab as any).RemoteDataSourceConnection;
+  const isRemoteDbc =
+    typeof RemoteCtor === "function"
+      ? dbc instanceof RemoteCtor
+      : Boolean((dbc as any).sourceId && (dbc as any).tconn);
+  if (!isRemoteDbc) return false;
+  const hasTauriRuntime =
+    (typeof window !== "undefined" &&
+      Boolean((window as any).__TAURI__?.core?.invoke)) ||
+    typeof (globalThis as any).__tauriMockInvoke === "function";
+  return hasTauriRuntime;
+}
+
+function propagateDisplayNames(
+  baseSchema: reltab.Schema | null | undefined,
+  tableRep: reltab.TableRep
+): reltab.TableRep {
+  if (!baseSchema || !tableRep.schema) return tableRep;
+  let nextSchema = tableRep.schema;
+  for (const cid of tableRep.schema.columns) {
+    const baseDn = baseSchema.displayName(cid);
+    if (baseDn && baseDn !== cid) {
+      nextSchema = nextSchema.withDisplayName(cid, baseDn);
+    }
+  }
+  if (nextSchema === tableRep.schema) return tableRep;
+  if (typeof (tableRep as any).withSchema === "function") {
+    return (tableRep as any).withSchema(nextSchema);
+  }
+  const nextRep = new reltab.TableRep(nextSchema, tableRep.rowData);
+  if ((tableRep as any).arrowTable) {
+    (nextRep as any).arrowTable = (tableRep as any).arrowTable;
+  }
+  if ((tableRep as any).arrowByteLength != null) {
+    (nextRep as any).arrowByteLength = (tableRep as any).arrowByteLength;
+  }
+  return nextRep;
+}
+
+function buildReconstructedQueryView(
+  rt: DataSourceConnection,
+  baseQuery: reltab.QueryExp,
+  baseSchema: reltab.Schema,
+  viewParams: ViewParams,
+  showRecordCount: boolean,
+  effectiveSortKey: [string, boolean][],
+  projectedCols: string[],
+  baseRowCount: number,
+  filterRowCount: number,
+  totalRowCount: number,
+  histoMap: ColumnHistogramMap | null
+): QueryView {
+  const effectiveFilterExp = buildEffectiveFilterExp(baseSchema, viewParams);
+  const filterQuery =
+    effectiveFilterExp.opArgs.length > 0
+      ? baseQuery.filter(effectiveFilterExp)
+      : baseQuery;
+
+  let query: reltab.QueryExp;
+  if (viewParams.vpivots.length > 0 || viewParams.showRoot) {
+    const prunedSchema = buildPrunedSchema(baseSchema, projectedCols);
+    const aggMap: any = {};
+    for (const cid of prunedSchema.columns) {
+      aggMap[cid] = viewParams.getAggFn(prunedSchema, cid);
+    }
+    const ptree = aggtree.vpivot(
+      rt,
+      filterQuery,
+      prunedSchema,
+      viewParams.vpivots,
+      viewParams.pivotLeafColumn,
+      viewParams.showRoot,
+      effectiveSortKey,
+      aggMap,
+      showRecordCount
+    );
+    query = ptree.getSortedTreeQuery(viewParams.openPaths);
+  } else {
+    let flatQuery = filterQuery;
+    if (showRecordCount && projectedCols.includes("Rec")) {
+      flatQuery = flatQuery.extend("Rec", reltab.constVal(1));
+    }
+    if (projectedCols.length > 0) {
+      flatQuery = flatQuery.project(projectedCols);
+    }
+    if (effectiveSortKey.length > 0) {
+      flatQuery = flatQuery.sort(effectiveSortKey);
+    }
+    query = flatQuery;
+  }
+
+  const fullRowQuery =
+    viewParams.vpivots.length === 0
+      ? effectiveSortKey.length > 0
+        ? filterQuery.sort(effectiveSortKey)
+        : filterQuery
+      : null;
+
+  return new QueryView({
+    baseQuery,
+    query,
+    fullRowQuery,
+    histoMap,
+    baseRowCount,
+    filterRowCount,
+    rowCount: totalRowCount,
+  });
+}
+
+async function fetchViewPageViaTauri(
+  rt: DataSourceConnection,
+  baseQuery: reltab.QueryExp,
+  baseSchema: reltab.Schema,
+  viewParams: ViewParams,
+  showRecordCount: boolean,
+  currentPage: number,
+  pageSize: number,
+  prevQueryView: QueryView | null | undefined,
+  onViewQuery?: (
+    query: reltab.QueryExp,
+    offset?: number,
+    limit?: number
+  ) => void,
+  onViewRowCountResolved?: (
+    query: reltab.QueryExp,
+    rowCount: number,
+    type: "filtered" | "unfiltered" | "view"
+  ) => void
+): Promise<{
+  queryView: QueryView;
+  dataView: PagedDataView;
+  meta: PulexViewMeta;
+} | null> {
+  const bridge = getHostBridge();
+  const req = {
+    baseQuery: JSON.parse(JSON.stringify(baseQuery, reltab.safeJsonReplacer)),
+    displayColumns: viewParams.displayColumns || [],
+    filterExp:
+      viewParams.filterExp && viewParams.filterExp.opArgs.length > 0
+        ? JSON.parse(
+            JSON.stringify(viewParams.filterExp, reltab.safeJsonReplacer)
+          )
+        : null,
+    omniSearch: viewParams.omniSearch || "",
+    sortKey: viewParams.sortKey || [],
+    vpivots: viewParams.vpivots || [],
+    pivotLeafColumn: viewParams.pivotLeafColumn ?? null,
+    showRoot: Boolean(viewParams.showRoot),
+    showRecordCount: Boolean(showRecordCount),
+    openPaths: Array.from(viewParams.openPaths.iter()),
+    aggMap: viewParams.aggMap || {},
+    currentPage: currentPage || 1,
+    pageSize: pageSize || 1000,
+    autoSortMaxRows: autoSortMaxRowsThreshold,
+  };
+
+  const u8 = await bridge.invokeBinary("pulex:fetch_view_page", req);
+  if (!u8 || u8.byteLength === 0) {
+    return null;
+  }
+
+  let tableRep = reltab.arrowIPCToTableRep(u8);
+  const rawMeta = (tableRep as any).arrowTable?.schema?.metadata;
+  const metaStr =
+    rawMeta instanceof Map
+      ? rawMeta.get("pulexViewMeta")
+      : rawMeta?.pulexViewMeta;
+  if (!metaStr) {
+    return null;
+  }
+  const meta: PulexViewMeta = JSON.parse(metaStr);
+  tableRep = propagateDisplayNames(baseSchema, tableRep);
+
+  let histoMap: ColumnHistogramMap | null = null;
+  if (
+    viewParams.showColumnHistograms &&
+    (prevQueryView == null ||
+      prevQueryView.baseQuery !== baseQuery ||
+      prevQueryView.histoMap == null)
+  ) {
+    const statsMap = await rt.getColumnStatsMap(baseQuery);
+    histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
+  } else if (prevQueryView != null) {
+    histoMap = prevQueryView.histoMap;
+  }
+
+  const queryView = buildReconstructedQueryView(
+    rt,
+    baseQuery,
+    baseSchema,
+    viewParams,
+    showRecordCount,
+    meta.effectiveSortKey || [],
+    meta.projectedCols || [],
+    meta.baseRowCount,
+    meta.filterRowCount,
+    meta.totalRowCount,
+    histoMap
+  );
+
+  onViewRowCountResolved?.(baseQuery, meta.baseRowCount, "unfiltered");
+  if (meta.filterRowCount !== meta.baseRowCount) {
+    onViewRowCountResolved?.(queryView.query, meta.filterRowCount, "filtered");
+  }
+  if (viewParams.vpivots.length > 0 || viewParams.showRoot) {
+    onViewRowCountResolved?.(queryView.query, meta.totalRowCount, "view");
+  }
+  onViewQuery?.(queryView.query, meta.offset, meta.limit);
+
+  const dataView = mkDataView(
+    viewParams,
+    meta.totalRowCount,
+    meta.offset,
+    tableRep,
+    meta.currentPage,
+    meta.pageSize,
+    meta.isPartialCache
+  );
+
+  return { queryView, dataView, meta };
+}
+
 /**
  * Use the current ViewParams to construct a QueryExp to send to
  * reltab using aggtree.
@@ -305,7 +602,7 @@ const requestQueryView = async (
     type: "filtered" | "unfiltered" | "view"
   ) => void
 ): Promise<QueryView> => {
-  const effectiveFilterExp = viewParams.filterExp;
+  const effectiveFilterExp = buildEffectiveFilterExp(baseSchema, viewParams);
 
   onViewRowCount?.(baseQuery, "unfiltered");
   const baseRowCount = await rt.rowCount(baseQuery);
@@ -613,17 +910,41 @@ export class PivotRequester {
     const requestDsPath = viewState.dsPath;
     const requestBaseQuery = viewState.baseQuery;
 
-    const dreq = requestDataView(
-      viewState.dbc,
-      viewParams,
-      queryView,
-      offset,
-      limit,
-      this.onViewQuery,
-      safePage,
-      pSize,
-      isPartialCache
-    );
+    const dreq: Promise<PagedDataView> = (async () => {
+      if (canUseTauriViewPlanner(viewState.dbc) && viewState.baseSchema) {
+        const tauriRes = await fetchViewPageViaTauri(
+          viewState.dbc,
+          viewState.baseQuery,
+          viewState.baseSchema,
+          viewParams,
+          appState.showRecordCount,
+          safePage,
+          pSize,
+          queryView,
+          this.onViewQuery,
+          this.onViewRowCountResolved
+        );
+        if (tauriRes) {
+          this.pendingOffset = tauriRes.meta.offset;
+          this.pendingLimit = tauriRes.meta.limit;
+          this.pendingPage = tauriRes.meta.currentPage;
+          this.pendingIsPartialCache = tauriRes.meta.isPartialCache;
+          this.pageSize = tauriRes.meta.pageSize;
+          return tauriRes.dataView;
+        }
+      }
+      return requestDataView(
+        viewState.dbc,
+        viewParams,
+        queryView,
+        offset,
+        limit,
+        this.onViewQuery,
+        safePage,
+        pSize,
+        isPartialCache
+      );
+    })();
     this.pendingDataRequest = dreq;
     dreq.then((dataView) => {
       if (this.pendingDataRequest !== dreq) {
@@ -651,15 +972,21 @@ export class PivotRequester {
               }
             }
             if (nextSchema !== dataView.schema) {
-              syncedDataView = new PagedDataView(
-                nextSchema,
-                dataView.totalRowCount,
-                dataView.offset,
-                dataView.rawData,
-                safePage,
-                pSize,
-                dataView.isPartialCache
-              );
+              syncedDataView =
+                typeof (dataView as any).withSchema === "function"
+                  ? (dataView as any).withSchema(nextSchema)
+                  : new PagedDataView(
+                      nextSchema,
+                      dataView.totalRowCount,
+                      dataView.offset,
+                      dataView.rawData,
+                      safePage,
+                      pSize,
+                      dataView.isPartialCache
+                    );
+              if (syncedDataView.currentPage !== safePage) {
+                syncedDataView = syncedDataView.withPage(safePage);
+              }
             }
           }
           return (vs.update("loadingTimer", (lt) => lt.stop()) as ViewState)
@@ -783,6 +1110,7 @@ export class PivotRequester {
         if (!prevVP || !nextVP) return false;
         return (
           prevVP.filterExp === nextVP.filterExp &&
+          prevVP.omniSearch === nextVP.omniSearch &&
           prevVP.sortKey === nextVP.sortKey &&
           prevVP.vpivots === nextVP.vpivots &&
           prevVP.pivotLeafColumn === nextVP.pivotLeafColumn &&
@@ -815,6 +1143,297 @@ export class PivotRequester {
       this.pendingOffset = 0;
       this.pendingLimit = 0;
       this.pendingIsPartialCache = false;
+
+      // Fast path for preloaded RAM first-page buffer when Tauri 1-shot planner is active
+      if (canUseTauriViewPlanner(viewState.dbc) && viewState.baseSchema) {
+        const curDv0 = viewState.dataView;
+        const curPage0 = viewState.currentPage || 1;
+        const pSize0 = viewState.pageSize || this.pageSize || 1000;
+        const curDv0Count = curDv0 ? curDv0.getItemCount() : 0;
+        if (
+          queryView == null &&
+          curPage0 === 1 &&
+          curDv0 != null &&
+          curDv0Count > 0 &&
+          curDv0.offset === 0 &&
+          curDv0.currentPage === 1 &&
+          curDv0.pageSize === pSize0 &&
+          !viewParams.showColumnHistograms &&
+          viewParams.vpivots.length === 0 &&
+          !viewParams.showRoot &&
+          viewParams.filterExp.opArgs.length === 0 &&
+          (!viewParams.omniSearch || viewParams.omniSearch.trim() === "")
+        ) {
+          const effSort0 = computeEffectiveSortKey(
+            viewState.baseSchema,
+            viewParams,
+            curDv0.totalRowCount
+          );
+          if (effSort0.length === 0) {
+            const allProj0 = computeProjectedColumns(
+              viewState.baseSchema,
+              viewParams,
+              effSort0
+            );
+            const INTERNAL_OR_REC = new Set(["Rec", "_depth", "_pivot", "_isRoot"]);
+            const norm = (cols: string[]) =>
+              cols.filter(
+                (c) => !INTERNAL_OR_REC.has(c) && !/^_sortVal_\d+$/.test(c)
+              );
+            const dvCols0 = curDv0.schema?.columns ? norm(curDv0.schema.columns) : [];
+            const prunedCols0 = norm(allProj0);
+            const colsMatch0 =
+              dvCols0.length > 0 &&
+              dvCols0.length === prunedCols0.length &&
+              dvCols0.every((c, i) => c === prunedCols0[i]);
+            const maxRows0 = Math.max(
+              100,
+              Math.floor(ADAPTIVE_CELL_BUDGET / Math.max(1, allProj0.length))
+            );
+            const expectedLimit0 = Math.min(curDv0.totalRowCount, pSize0, maxRows0);
+            if (colsMatch0 && curDv0Count >= expectedLimit0) {
+              const reusedQv = buildReconstructedQueryView(
+                viewState.dbc,
+                viewState.baseQuery,
+                viewState.baseSchema,
+                viewParams,
+                appState.showRecordCount,
+                effSort0,
+                allProj0,
+                curDv0.totalRowCount,
+                curDv0.totalRowCount,
+                curDv0.totalRowCount,
+                null
+              );
+              this.currentQueryView = reusedQv;
+              this.pendingQueryRequest = null;
+              this.pendingDataRequest = null;
+              this.pendingOffset = curDv0.offset;
+              this.pendingLimit = curDv0Count;
+              this.pendingPage = 1;
+              this.pendingIsPartialCache = Boolean(curDv0.isPartialCache);
+              this.pageSize = pSize0;
+              this.setLoadingCallback(false);
+              this.isInternalStateUpdate = true;
+              try {
+                oneref.update(
+                  stateRef,
+                  vsUpdate((vs: ViewState) => {
+                    const [viewportTop, viewportBottom] = paging.clampViewport(
+                      reusedQv.rowCount,
+                      vs.viewportTop,
+                      vs.viewportBottom
+                    );
+                    return (vs.update("loadingTimer", (lt) => lt.stop()) as ViewState)
+                      .set("viewportTop", viewportTop)
+                      .set("viewportBottom", viewportBottom)
+                      .set("queryView", reusedQv)
+                      .set("queryError", null) as ViewState;
+                  })
+                );
+              } finally {
+                this.isInternalStateUpdate = false;
+              }
+              return;
+            }
+          }
+        }
+
+        // 1-shot Tauri binary IPC path (`pulex:fetch_view_page`)
+        let tauriHandled = false;
+        const pSize = viewState.pageSize || this.pageSize || 1000;
+        const curPage = viewState.currentPage || 1;
+        const oneShotPromise = fetchViewPageViaTauri(
+          viewState.dbc,
+          viewState.baseQuery,
+          viewState.baseSchema,
+          this.pendingViewParams,
+          appState.showRecordCount,
+          curPage,
+          pSize,
+          queryView,
+          this.onViewQuery,
+          this.onViewRowCountResolved
+        );
+        const singleQReq: Promise<QueryView> = oneShotPromise.then((tauriRes) => {
+          if (this.pendingQueryRequest !== singleQReq) {
+            return null as any;
+          }
+          if (tauriRes) {
+            tauriHandled = true;
+            this.pendingQueryRequest = null;
+            const curState: AppState = mutableGet(stateRef);
+            if (
+              curState.viewState &&
+              ((requestDsPath &&
+                JSON.stringify(curState.viewState.dsPath) !==
+                  JSON.stringify(requestDsPath)) ||
+                (requestBaseQuery &&
+                  curState.viewState.baseQuery !== requestBaseQuery))
+            ) {
+              console.warn(
+                "PivotRequester: Ignoring stale QueryView because active view changed."
+              );
+              return null as any;
+            }
+            this.currentQueryView = tauriRes.queryView;
+            this.pendingDataRequest = null;
+            this.pendingOffset = tauriRes.meta.offset;
+            this.pendingLimit = tauriRes.meta.limit;
+            this.pendingPage = tauriRes.meta.currentPage;
+            this.pendingIsPartialCache = tauriRes.meta.isPartialCache;
+            this.pageSize = tauriRes.meta.pageSize;
+            this.setLoadingCallback(false);
+            this.isInternalStateUpdate = true;
+            try {
+              oneref.update(
+                stateRef,
+                vsUpdate((vs: ViewState) => {
+                  const [viewportTop, viewportBottom] = paging.clampViewport(
+                    tauriRes.queryView.rowCount,
+                    vs.viewportTop,
+                    vs.viewportBottom
+                  );
+                  return (vs.update("loadingTimer", (lt) => lt.stop()) as ViewState)
+                    .set("viewportTop", viewportTop)
+                    .set("viewportBottom", viewportBottom)
+                    .set("queryView", tauriRes.queryView)
+                    .set("dataView", tauriRes.dataView)
+                    .set("queryError", null) as ViewState;
+                })
+              );
+            } finally {
+              this.isInternalStateUpdate = false;
+            }
+            return tauriRes.queryView;
+          }
+          // Fallback to legacy multi-call path when mock bridge returns empty
+          return requestQueryView(
+            viewState.dbc,
+            viewState.baseQuery,
+            viewState.baseSchema,
+            this.pendingViewParams!,
+            appState.showRecordCount,
+            queryView,
+            this.onViewRowCount,
+            this.onViewRowCountResolved
+          );
+        });
+
+        this.pendingQueryRequest = singleQReq;
+        this.pendingDataRequest = singleQReq
+          .then((resolvedQv) => {
+            if (tauriHandled || !resolvedQv) {
+              return null as any;
+            }
+            if (this.pendingQueryRequest !== singleQReq) {
+              return null as any;
+            }
+            this.pendingQueryRequest = null;
+            this.currentQueryView = resolvedQv;
+            this.isInternalStateUpdate = true;
+            try {
+              oneref.update(
+                stateRef,
+                vsUpdate((vs: ViewState) => {
+                  const [viewportTop, viewportBottom] = paging.clampViewport(
+                    resolvedQv.rowCount,
+                    vs.viewportTop,
+                    vs.viewportBottom
+                  );
+                  return vs
+                    .set("viewportTop", viewportTop)
+                    .set("viewportBottom", viewportBottom)
+                    .set("queryView", resolvedQv)
+                    .set("queryError", null) as ViewState;
+                })
+              );
+            } finally {
+              this.isInternalStateUpdate = false;
+            }
+            return this.sendDataRequest(stateRef, resolvedQv);
+          })
+          .catch((err) => {
+            if (this.pendingQueryRequest !== singleQReq) {
+              return;
+            }
+            this.pendingQueryRequest = null;
+            const errMsg = err?.message || String(err);
+            const curState: AppState = mutableGet(stateRef);
+            const curVs = curState.viewState;
+            const isStale =
+              !curVs ||
+              (requestDsPath &&
+                JSON.stringify(curVs.dsPath) !== JSON.stringify(requestDsPath)) ||
+              (requestBaseQuery && curVs.baseQuery !== requestBaseQuery);
+            if (isStale) {
+              console.warn(
+                "PivotRequester: Ignoring stale QueryView error because active view changed."
+              );
+              return;
+            }
+            console.error(
+              "PivotRequester: caught error updating view: ",
+              errMsg,
+              err?.stack
+            );
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("toad-query-error", {
+                  detail: { message: errMsg },
+                })
+              );
+              window.dispatchEvent(
+                new CustomEvent("tad-query-error", {
+                  detail: { message: errMsg },
+                })
+              );
+            }
+            this.setLoadingCallback(false);
+            this.isInternalStateUpdate = true;
+            try {
+              oneref.update(
+                stateRef,
+                vsUpdate((vs: ViewState) => {
+                  if (
+                    (requestDsPath &&
+                      JSON.stringify(vs.dsPath) !== JSON.stringify(requestDsPath)) ||
+                    (requestBaseQuery && vs.baseQuery !== requestBaseQuery)
+                  ) {
+                    return vs;
+                  }
+                  return (vs.update("loadingTimer", (lt) => lt.stop()) as ViewState).set(
+                    "queryError",
+                    errMsg
+                  ) as ViewState;
+                })
+              );
+            } finally {
+              this.isInternalStateUpdate = false;
+            }
+            if (this.errorCallback) {
+              this.errorCallback(err instanceof Error ? err : new Error(errMsg));
+            }
+          });
+
+        const ltUpdater = util.pathUpdater<AppState, Timer>(stateRef, [
+          "viewState",
+          "loadingTimer",
+        ]);
+        const nextAppState = appState
+          .updateIn(["viewState", "loadingTimer"], (lt) =>
+            (lt as Timer).run(200, ltUpdater as unknown as TimerUpdater)
+          )
+          .setIn(["viewState", "queryError"], null) as AppState;
+        this.isInternalStateUpdate = true;
+        try {
+          oneref.update(stateRef, (_) => nextAppState);
+        } finally {
+          this.isInternalStateUpdate = false;
+        }
+        return;
+      }
+
       // NOTE!  Very important to pass queryView (latest from appState) and not
       // this.currentQueryView, which may be stale.
       // TODO:  The sequencing and control flow here is really subtle; we should rework this to make
@@ -891,21 +1510,23 @@ export class PivotRequester {
             maxRowsByBudget
           );
 
+          const dvItemCount = dv ? dv.getItemCount() : 0;
           const canReusePreloadedBuffer =
             curVs != null &&
             curVs.baseQuery === requestBaseQuery &&
             curVs.queryView == null &&
             curPage === 1 &&
             dv != null &&
-            dv.rawData &&
-            dv.rawData.length > 0 &&
+            dvItemCount > 0 &&
             dv.offset === 0 &&
             dv.currentPage === 1 &&
             dv.pageSize === pSize &&
-            dv.rawData.length >= expectedLimit &&
+            dvItemCount >= expectedLimit &&
             (!vp ||
               (vp.vpivots.length === 0 &&
+                !vp.showRoot &&
                 vp.filterExp.opArgs.length === 0 &&
+                (!vp.omniSearch || vp.omniSearch.trim() === "") &&
                 (!effectiveSortKey || effectiveSortKey.length === 0))) &&
             colsMatch;
 
@@ -914,7 +1535,7 @@ export class PivotRequester {
           if (canReusePreloadedBuffer) {
             this.pendingDataRequest = null;
             this.pendingOffset = dv.offset;
-            this.pendingLimit = dv.rawData.length;
+            this.pendingLimit = dvItemCount;
             this.pendingPage = 1;
             this.pendingIsPartialCache = Boolean(dv.isPartialCache);
             this.pageSize = pSize;

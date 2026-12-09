@@ -54,6 +54,21 @@ export interface JsonScanOptions {
   maxDepth?: number;
 }
 
+export interface ScanProgress {
+  scanned: number;
+  total: number;
+  discoveredCount: number;
+  percent: number;
+}
+
+export interface ScanResult {
+  fields: DiscoveredLeafField[];
+  totalScanned: number;
+  validRowCount: number;
+  newFieldsCount: number;
+  aborted?: boolean;
+}
+
 export interface JsonSqlGenerationResult {
   /** Complete CREATE VIEW SQL DDL statement */
   readonly createViewSql: string;

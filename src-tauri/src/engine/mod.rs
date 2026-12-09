@@ -13,9 +13,12 @@
 pub mod arrow_encoder;
 pub mod duckdb_pool;
 pub mod fast_count;
+pub mod json_scanner;
 pub mod query_compiler;
 pub mod schema_mapper;
 pub mod stats_cache;
+pub mod view_builder;
+pub mod view_planner;
 
 pub use arrow_encoder::ArrowIpcEncoder;
 pub use duckdb_pool::DuckDbEnginePool;

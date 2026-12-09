@@ -466,12 +466,12 @@ impl QueryExpCompiler {
                             select_items.push(format!("SUM({}) AS {}", Self::quote_ident(c), Self::quote_ident(c)));
                         }
                         AggColSpec::Tuple(fn_name, c) => {
-                            let agg_expr = Self::compile_agg_fn(fn_name, c);
+                            let agg_expr = Self::compile_agg_fn(fn_name, c)?;
                             select_items.push(format!("{} AS {}", agg_expr, Self::quote_ident(c)));
                         }
                         AggColSpec::Object { fn_name, col, as_name } => {
                             let out_name = as_name.as_deref().unwrap_or(col);
-                            let agg_expr = Self::compile_agg_fn(fn_name, col);
+                            let agg_expr = Self::compile_agg_fn(fn_name, col)?;
                             select_items.push(format!("{} AS {}", agg_expr, Self::quote_ident(out_name)));
                         }
                     }
@@ -625,27 +625,36 @@ impl QueryExpCompiler {
         }
     }
 
-    fn compile_agg_fn(fn_name: &str, col: &str) -> String {
+    fn compile_agg_fn(fn_name: &str, col: &str) -> Result<String, String> {
         let q_col = Self::quote_ident(col);
-        match fn_name.to_lowercase().as_str() {
-            "uniq" => format!(
+        match fn_name.trim().to_ascii_lowercase().as_str() {
+            "uniq" => Ok(format!(
                 "CASE WHEN MIN({col}) = MAX({col}) THEN MIN({col}) ELSE NULL END",
                 col = q_col
-            ),
-            "null" | "nullstr" => "NULL".to_string(),
+            )),
+            "null" | "nullstr" => Ok("NULL".to_string()),
             "count" => {
                 if col == "*" {
-                    "COUNT(*)".to_string()
+                    Ok("COUNT(*)".to_string())
                 } else {
-                    format!("COUNT({})", q_col)
+                    Ok(format!("COUNT({})", q_col))
                 }
             }
-            "sum" => format!("SUM({})", q_col),
-            "avg" => format!("AVG({})", q_col),
-            "min" => format!("MIN({})", q_col),
-            "max" => format!("MAX({})", q_col),
-            "approx_unique" | "distinct" => format!("APPROX_COUNT_DISTINCT({})", q_col),
-            other => format!("{}({})", other.to_uppercase(), q_col),
+            "count_distinct" => Ok(format!("COUNT(DISTINCT {})", q_col)),
+            "approx_unique" | "distinct" | "approx_count_distinct" => {
+                Ok(format!("APPROX_COUNT_DISTINCT({})", q_col))
+            }
+            "sum" => Ok(format!("SUM({})", q_col)),
+            "avg" => Ok(format!("AVG({})", q_col)),
+            "min" => Ok(format!("MIN({})", q_col)),
+            "max" => Ok(format!("MAX({})", q_col)),
+            "first" => Ok(format!("FIRST({})", q_col)),
+            "last" => Ok(format!("LAST({})", q_col)),
+            "any_value" => Ok(format!("ANY_VALUE({})", q_col)),
+            "median" => Ok(format!("MEDIAN({})", q_col)),
+            "stddev" => Ok(format!("STDDEV({})", q_col)),
+            "variance" => Ok(format!("VARIANCE({})", q_col)),
+            other => Err(format!("Unsupported aggregate function: {}", other)),
         }
     }
 
@@ -1092,5 +1101,51 @@ mod tests {
                 (1, "first-keep".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn test_group_by_rejects_injected_agg_fn_and_allows_allowlist() {
+        let injected = QueryRep::GroupBy {
+            cols: vec!["cat".to_string()],
+            aggs: vec![AggColSpec::Tuple(
+                "COUNT(*)) FROM events; DROP TABLE events; --".to_string(),
+                "qty".to_string(),
+            )],
+            from: Box::new(QueryRep::Table {
+                table_name: "events".to_string(),
+            }),
+        };
+        let err = QueryExpCompiler::compile(&injected, None, None)
+            .expect_err("malicious aggregate function must be rejected");
+        assert!(err.contains("Unsupported aggregate function"), "got: {}", err);
+
+        for safe_fn in [
+            "count",
+            "count_distinct",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "first",
+            "last",
+            "any_value",
+            "median",
+            "stddev",
+            "variance",
+            "approx_count_distinct",
+        ] {
+            let valid = QueryRep::GroupBy {
+                cols: vec!["cat".to_string()],
+                aggs: vec![AggColSpec::Tuple(safe_fn.to_string(), "qty".to_string())],
+                from: Box::new(QueryRep::Table {
+                    table_name: "events".to_string(),
+                }),
+            };
+            assert!(
+                QueryExpCompiler::compile(&valid, None, None).is_ok(),
+                "allowlisted agg '{}' must compile",
+                safe_fn
+            );
+        }
     }
 }

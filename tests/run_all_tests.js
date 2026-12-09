@@ -51,6 +51,11 @@ const SUITES = [
     file: "test_wide_table_protection.js",
     description: "Verifies PagedDataView partial cache clamping, computeProjectedColumns, and MultipleLoadingManager LRU byte cap",
   },
+  {
+    name: "Optimization, Lazy Arrow & Bundle Gate Suite",
+    file: "test_qa_optimization_gates.js",
+    description: "Verifies Phase 1 pruning, Phase 5 lazy Arrow decoding & 256-row LRU, dist/ bundle & font gates, and English-only policy",
+  },
 ];
 
 function main() {

@@ -602,6 +602,7 @@ async fn adv_test_appstate_update_config_atomicity_on_io_failure() {
         parquet_ledger: state.parquet_ledger.clone(),
         ingest_queue: state.ingest_queue.clone(),
         derived_views: state.derived_views.clone(),
+        view_parquet_paths: state.view_parquet_paths.clone(),
     };
 
     // 3. Attempt update: closure attempts to mutate page_size to 9999 and threads to 64
@@ -652,6 +653,7 @@ async fn adv_test_appstate_update_config_atomicity_on_readonly_file() {
         parquet_ledger: Arc::new(tokio::sync::RwLock::new(Default::default())),
         ingest_queue: Arc::new(tokio::sync::RwLock::new(Default::default())),
         derived_views: Arc::new(tokio::sync::RwLock::new(Default::default())),
+        view_parquet_paths: Arc::new(tokio::sync::RwLock::new(Default::default())),
     };
 
     let res = state
@@ -687,6 +689,7 @@ async fn adv_test_appstate_update_config_dirty_read_isolation() {
         parquet_ledger: Arc::new(tokio::sync::RwLock::new(Default::default())),
         ingest_queue: Arc::new(tokio::sync::RwLock::new(Default::default())),
         derived_views: Arc::new(tokio::sync::RwLock::new(Default::default())),
+        view_parquet_paths: Arc::new(tokio::sync::RwLock::new(Default::default())),
     });
 
     let mut reader_handles = Vec::new();

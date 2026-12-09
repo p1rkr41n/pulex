@@ -573,6 +573,35 @@ impl DuckDbEnginePool {
         self.active_queries.load(Ordering::Relaxed).max(1)
     }
 
+    /// Snapshot the current monotonic UI query generation counter.
+    pub fn current_ui_query_gen(&self) -> u64 {
+        self.ui_query_gen.load(Ordering::SeqCst)
+    }
+
+    /// Advance the UI query generation counter and interrupt any active UI query
+    /// so superseded work aborts promptly.
+    pub fn begin_ui_query_gen(&self) -> u64 {
+        let my_gen = self.ui_query_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.ui_query_active.load(Ordering::SeqCst) {
+            self.ui_interrupt.interrupt();
+        }
+        my_gen
+    }
+
+    /// Returns `true` if a newer UI query or engine restart has superseded `expected_gen`.
+    pub fn is_ui_query_superseded(&self, expected_gen: u64) -> bool {
+        self.ui_query_gen.load(Ordering::SeqCst) != expected_gen
+    }
+
+    /// Returns `Err("Query cancelled: superseded by a newer query.")` when superseded.
+    pub fn check_ui_query_superseded(&self, expected_gen: u64) -> Result<(), String> {
+        if self.is_ui_query_superseded(expected_gen) {
+            Err("Query cancelled: superseded by a newer query.".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Acquire a global background worker semaphore permit.
     pub async fn acquire_worker_permit(&self) -> Result<OwnedSemaphorePermit, String> {
         self.worker_semaphore
@@ -648,11 +677,44 @@ impl DuckDbEnginePool {
         sql: String,
         timeout_ms: u64,
     ) -> Result<Response, String> {
+        self.eval_query_arrow_cancellable_with_meta(sql, timeout_ms, None, None)
+            .await
+    }
+
+    /// Execute SQL query on the shared UI database with supersede interruption, watchdog timeout,
+    /// optional custom `toadSchema` JSON, and extra Arrow schema metadata.
+    pub async fn eval_query_arrow_cancellable_with_meta(
+        &self,
+        sql: String,
+        timeout_ms: u64,
+        toad_schema_json: Option<String>,
+        extra_metadata: Option<std::collections::HashMap<String, String>>,
+    ) -> Result<Response, String> {
+        self.eval_query_arrow_cancellable_with_meta_gen(
+            sql,
+            timeout_ms,
+            toad_schema_json,
+            extra_metadata,
+            None,
+        )
+        .await
+    }
+
+    /// Execute SQL query under an explicit pre-allocated UI query generation (for multi-step
+    /// planning in `view_planner.rs`) or allocate a fresh generation if `expected_gen` is `None`.
+    pub async fn eval_query_arrow_cancellable_with_meta_gen(
+        &self,
+        sql: String,
+        timeout_ms: u64,
+        toad_schema_json: Option<String>,
+        extra_metadata: Option<std::collections::HashMap<String, String>>,
+        expected_gen: Option<u64>,
+    ) -> Result<Response, String> {
         let effective_timeout_ms = if timeout_ms == 0 { 30_000 } else { timeout_ms };
-        let my_gen = self.ui_query_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if self.ui_query_active.load(Ordering::SeqCst) {
-            self.ui_interrupt.interrupt();
-        }
+        let my_gen = match expected_gen {
+            Some(g) => g,
+            None => self.begin_ui_query_gen(),
+        };
 
         let guard = self.ui_conn.clone().lock_owned().await;
         if self.ui_query_gen.load(Ordering::SeqCst) != my_gen {
@@ -768,12 +830,13 @@ impl DuckDbEnginePool {
                 out: arrow_guard.0,
                 error: None,
             };
-            let bytes = ArrowIpcEncoder::encode_iter_to_vec_capped(
+            let bytes = ArrowIpcEncoder::encode_iter_to_vec_capped_with_meta(
                 &mut batch_iter,
                 &schema,
-                None,
+                toad_schema_json.as_deref(),
                 MAX_INTERACTIVE_IPC_BYTES,
                 MAX_INTERACTIVE_IPC_CELLS,
+                extra_metadata,
             )?;
             if task_timed_out.load(Ordering::SeqCst) {
                 return Err(format_timeout_error(effective_timeout_ms));
@@ -830,12 +893,21 @@ impl DuckDbEnginePool {
     /// Retrieve schema DTO for a given table or query
     pub async fn eval_schema(&self, table_or_query: String) -> Result<SchemaDto, String> {
         self.eval_ui_conn(move |conn| {
-            let probe_sql = if table_or_query.trim_start().to_uppercase().starts_with("SELECT")
-                || table_or_query.trim_start().to_uppercase().starts_with("WITH")
-            {
+            let trimmed = table_or_query.trim();
+            let trimmed_upper = trimmed.to_ascii_uppercase();
+            let is_subquery = trimmed_upper.starts_with("SELECT ")
+                || trimmed_upper.starts_with("SELECT\t")
+                || trimmed_upper.starts_with("SELECT\n")
+                || trimmed_upper.starts_with("SELECT\r")
+                || trimmed_upper.starts_with("WITH ")
+                || trimmed_upper.starts_with("WITH\t")
+                || trimmed_upper.starts_with("WITH\n")
+                || trimmed_upper.starts_with("WITH\r")
+                || (trimmed_upper.starts_with('(') && trimmed_upper.contains("SELECT"));
+            let probe_sql = if is_subquery {
                 format!(
                     "SELECT * FROM ({}) AS _schema_probe LIMIT 0",
-                    table_or_query.trim().trim_end_matches(';')
+                    trimmed.trim_end_matches(';')
                 )
             } else {
                 format!(
@@ -1213,6 +1285,44 @@ mod tests {
             ),
             Ok(_) => panic!("Expected slow query to be cancelled when superseded"),
         }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_eval_schema_distinguishes_table_names_from_subqueries() {
+        let temp_dir = std::env::temp_dir().join("pulex_eval_schema_subquery");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let pool = DuckDbEnginePool::new(temp_dir.clone(), 0, "auto".to_string())
+            .expect("Pool init should succeed");
+
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"select_events\" (id INTEGER, msg VARCHAR);
+                 CREATE TABLE \"with_notes\" (note VARCHAR);",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("create tables with select_/with_ prefixes");
+
+        let s_tbl = pool
+            .eval_schema("select_events".to_string())
+            .await
+            .expect("table named select_events should resolve");
+        assert_eq!(s_tbl.columns, vec!["id".to_string(), "msg".to_string()]);
+
+        let s_tbl2 = pool
+            .eval_schema("with_notes".to_string())
+            .await
+            .expect("table named with_notes should resolve");
+        assert_eq!(s_tbl2.columns, vec!["note".to_string()]);
+
+        let s_concat = pool
+            .eval_schema("(SELECT 1 AS a) UNION ALL (SELECT 2 AS a)".to_string())
+            .await
+            .expect("parenthesized UNION ALL query should resolve");
+        assert_eq!(s_concat.columns, vec!["a".to_string()]);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

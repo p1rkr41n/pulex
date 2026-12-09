@@ -34,11 +34,60 @@ export const MAX_FIRST_PAGE_CACHE_BYTES = 48 * 1024 * 1024;
 export const MAX_SINGLE_CACHE_ENTRY_BYTES = 16 * 1024 * 1024;
 export const MAX_FIRST_PAGE_CACHE_ENTRIES = 12;
 
+function sumArrowDataBytes(data: any): number {
+  if (!data) return 0;
+  let total = 0;
+  const buffers = data.buffers;
+  if (buffers) {
+    const bufList = Array.isArray(buffers) ? buffers : Object.values(buffers);
+    for (let i = 0; i < bufList.length; i++) {
+      const b: any = bufList[i];
+      if (b && typeof b.byteLength === "number") {
+        total += b.byteLength;
+      }
+    }
+  }
+  const children = data.children;
+  if (Array.isArray(children)) {
+    for (let i = 0; i < children.length; i++) {
+      total += sumArrowDataBytes(children[i]);
+    }
+  }
+  return total;
+}
+
 export function estimateTableRepBytes(tableRep: reltab.TableRep): number {
-  if (!tableRep || !tableRep.rowData || tableRep.rowData.length === 0) {
+  if (!tableRep) {
     return 0;
   }
-  const rowCount = tableRep.rowData.length;
+  const rowCount =
+    typeof (tableRep as any).getLength === "function"
+      ? (tableRep as any).getLength()
+      : tableRep.rowData
+      ? tableRep.rowData.length
+      : 0;
+  if (rowCount === 0) {
+    return 0;
+  }
+
+  const arrowByteLength = (tableRep as any).arrowByteLength;
+  if (typeof arrowByteLength === "number" && arrowByteLength > 0) {
+    return arrowByteLength;
+  }
+
+  const arrowTable = (tableRep as any).arrowTable;
+  if (arrowTable) {
+    let bytes = (tableRep.schema?.columns?.length || 0) * 64;
+    const batches = Array.isArray(arrowTable.batches) ? arrowTable.batches : [];
+    for (let i = 0; i < batches.length; i++) {
+      bytes += sumArrowDataBytes(batches[i]?.data);
+    }
+    return Math.max(1, bytes);
+  }
+
+  if (!tableRep.rowData) {
+    return 0;
+  }
   const cols =
     tableRep.schema && tableRep.schema.columns && tableRep.schema.columns.length > 0
       ? tableRep.schema.columns

@@ -1,8 +1,4 @@
-import * as reltab from "reltab";
 import * as log from "loglevel";
-import * as path from "path";
-import { StateRef, mutableGet } from "oneref";
-import { AppState } from "./AppState";
 import { getHostBridge } from "host-bridge";
 import { MultipleLoadingManager } from "./MultipleLoadingManager";
 
@@ -16,22 +12,6 @@ function getBridge(): any {
 
 function isTauriBridge(bridge: any): boolean {
   return Boolean(bridge && (bridge.engineName === "tauri" || bridge.runtime === "tauri"));
-}
-
-let _reltabDuckDB: any = null;
-function getReltabDuckDB(): any {
-  if (!_reltabDuckDB) {
-    try {
-      const dynamicRequire =
-        typeof (globalThis as any).require === "function"
-          ? (globalThis as any).require
-          : null;
-      if (dynamicRequire) {
-        _reltabDuckDB = dynamicRequire("reltab-duckdb");
-      }
-    } catch { }
-  }
-  return _reltabDuckDB;
 }
 
 export interface ProjectWorkspaceProject {
@@ -65,7 +45,7 @@ export type WorkspaceChangeListener = () => void;
  * ProjectWorkspaceManager:
  * Ring 3 (UI State / Core Logic): Manages multi-project workspace lifecycle
  * - Manages project catalog (Active, Custom, orphan_prj).
- * - Automatically synchronizes with Parquet State Ledger via IPC / host-bridge or direct fallback.
+ * - Automatically synchronizes with Parquet State Ledger via IPC / host-bridge.
  * - Supports operations: Create new project, Add file(s), Add folder, Delete project (Cascade Cleanup).
  * - 500ms debounce auto-recovery creating Untitled-1 when project catalog is empty.
  */
@@ -171,18 +151,8 @@ export class ProjectWorkspaceManager {
           return { projects: res.projects, activeProjectId: this.activeProjectId };
         }
       } catch (err) {
-        log.warn("[ProjectWorkspace] Bridge invoke failed, falling back to direct ledger:", err);
+        log.warn("[ProjectWorkspace] Bridge invoke failed, using empty default workspace:", err);
       }
-    }
-
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      await ledger.initLedger();
-      const projects = ledger.getProjects();
-      this.activeProjectId = ledger.getActiveProjectId();
-      this.cachedProjects = projects;
-      return { projects, activeProjectId: this.activeProjectId };
     }
 
     const fallbackId = Math.random().toString(36).slice(2, 7);
@@ -215,38 +185,6 @@ export class ProjectWorkspaceManager {
       }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const files = ledger.getProjectFiles(projectId);
-      return files.map((f: any) => {
-        let folderRoot: string | undefined;
-        let folderName: string | undefined;
-        let relPath: string | undefined;
-        if (f.extra_json) {
-          try {
-            const ex = JSON.parse(f.extra_json);
-            folderRoot = ex.folderRoot;
-            folderName = ex.folderName;
-            relPath = ex.relPath;
-          } catch { }
-        }
-        return {
-          filePath: f.source_path,
-          fileName: path.basename(f.source_path || "") || "Unnamed File",
-          projectId: f.project_id || projectId,
-          projectName: f.project_name || "Untitled-1",
-          fileSizeBytes: f.source_size,
-          rowCount: f.row_count,
-          status: f.status,
-          parquetPath: f.parquet_path,
-          folderRoot,
-          folderName,
-          relPath,
-        };
-      });
-    }
-
     return [];
   }
 
@@ -270,16 +208,6 @@ export class ProjectWorkspaceManager {
       }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const id = await ledger.createProject(projectName, projectId);
-      this.expandedMap.set(id, true);
-      this.activeProjectId = id;
-      this.notify();
-      return id;
-    }
-
     return Math.random().toString(36).slice(2, 7);
   }
 
@@ -294,13 +222,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const res = await ledger.renameProject(projectId, newName.trim());
-      this.notify();
-      return !!res;
-    }
     return false;
   }
 
@@ -342,25 +263,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      result = await ledger.deleteProjectCascade(projectId);
-      this.expandedMap.delete(projectId);
-      this.notify();
-      setTimeout(async () => {
-        const ws = await this.getWorkspace();
-        const nonOrphan = (ws.projects || []).filter(
-          (p: any) => !p.isOrphan && p.status !== "DELETED"
-        );
-        if (nonOrphan.length === 0) {
-          await this.createProject("Untitled-1");
-        }
-        this.notify();
-      }, 550);
-      return result;
-    }
-
     return result;
   }
 
@@ -385,17 +287,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      result = await ledger.deleteAllProjectsCascade();
-      this.expandedMap.clear();
-      this.cachedProjects = [];
-      this.activeProjectId = "";
-      this.notify();
-      return result;
-    }
-
     return result;
   }
 
@@ -409,13 +300,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const res = await ledger.performStartupReconciliation();
-      this.notify();
-      return res;
-    }
     return null;
   }
 
@@ -427,12 +311,6 @@ export class ProjectWorkspaceManager {
       try {
         return await bridge.invoke("project:getCacheSize", { projectId });
       } catch { }
-    }
-
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      return ledger.getProjectCacheSize(projectId);
     }
 
     return { fileCount: 0, totalBytes: 0, formattedSize: "0 MB" };
@@ -453,15 +331,6 @@ export class ProjectWorkspaceManager {
         this.notify();
         return;
       } catch { }
-    }
-
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      for (const f of filePaths) {
-        await ledger.addFileToProject(projectId, f);
-      }
-      this.notify();
     }
   }
 
@@ -489,14 +358,6 @@ export class ProjectWorkspaceManager {
       }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const entries = await ledger.addFolderToProject(projectId, folderPath);
-      this.notify();
-      return entries.map((e: any) => e.source_path);
-    }
-
     return [];
   }
 
@@ -510,13 +371,6 @@ export class ProjectWorkspaceManager {
         return;
       } catch { }
     }
-
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      await ledger.moveOrphanFilesToProject(target);
-      this.notify();
-    }
   }
 
   public async setActiveProject(projectId: string): Promise<void> {
@@ -527,10 +381,6 @@ export class ProjectWorkspaceManager {
       try {
         await bridge.invoke("project:setActive", { projectId });
       } catch { }
-    }
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      duckdb.ToadParquetLedger.getInstance().setActiveProjectId(projectId);
     }
     this.notify();
   }
@@ -560,13 +410,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const res = await ledger.purgeProjectCache(projectId);
-      this.notify();
-      return res;
-    }
     return { purgedFiles: 0, freedBytes: 0 };
   }
 
@@ -587,13 +430,6 @@ export class ProjectWorkspaceManager {
       } catch { }
     }
 
-    const duckdb = getReltabDuckDB();
-    if (duckdb && duckdb.ToadParquetLedger) {
-      const ledger = duckdb.ToadParquetLedger.getInstance();
-      const res = await ledger.removeFileFromProject(projectId, filePath);
-      this.notify();
-      return res;
-    }
     return { freedBytes: 0 };
   }
 }

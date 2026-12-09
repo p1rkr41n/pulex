@@ -1,4 +1,5 @@
 import * as reltab from "reltab";
+import { getHostBridge } from "host-bridge";
 
 export interface DistinctCacheEntry {
   values: string[];
@@ -7,83 +8,82 @@ export interface DistinctCacheEntry {
   promise?: Promise<string[]>;
 }
 
-// In-memory cache keyed by `${tableName}::${columnId}`
-const distinctCache = new Map<string, DistinctCacheEntry>();
+interface GetDistinctValuesResponse {
+  values: string[];
+  isComplete: boolean;
+  fromCache: boolean;
+}
+
+const MAX_MIRROR_ENTRIES = 64;
+
+// Small bounded mirror map for synchronous getCachedDistinctValues callers
+const distinctMirror = new Map<string, string[]>();
+// In-flight deduplication map keyed by `${tableName}::${columnId}`
+const inFlightRequests = new Map<string, Promise<string[]>>();
+
+function setMirrorEntry(key: string, values: string[]): void {
+  if (distinctMirror.has(key)) {
+    distinctMirror.delete(key);
+  } else if (distinctMirror.size >= MAX_MIRROR_ENTRIES) {
+    const oldestKey = distinctMirror.keys().next().value;
+    if (oldestKey !== undefined) {
+      distinctMirror.delete(oldestKey);
+    }
+  }
+  distinctMirror.set(key, values);
+}
 
 /**
- * Loads distinct column values fast using DuckDB's parallel engine with LIMIT 500:
- * - Quotes column and table names safely
- * - Avoids expensive OFFSET loops that block DuckDB connections
- * - Caches results and notifies listeners via onUpdate callback
+ * Loads distinct column values via Rust `pulex:get_distinct_values` (bounded 30K sample / 300 distinct,
+ * LRU-cached in `StatsCache`), with in-flight deduplication and bounded frontend mirror cache.
  */
 export async function getOrLoadDistinctValues(
-  dbc: reltab.DataSourceConnection,
+  _dbc: reltab.DataSourceConnection,
   tableName: string,
   columnId: string,
   onUpdate?: (values: string[]) => void
 ): Promise<string[]> {
   const cacheKey = `${tableName}::${columnId}`;
-  let entry = distinctCache.get(cacheKey);
-
-  if (entry) {
-    if (entry.isComplete) {
-      if (onUpdate) onUpdate(entry.values);
-      return entry.values;
-    }
-    if (entry.promise) {
-      if (onUpdate) {
-        entry.promise.then((vals) => {
-          onUpdate(vals);
-        });
-      }
-      return entry.values;
-    }
+  const cached = distinctMirror.get(cacheKey);
+  if (cached) {
+    // Refresh LRU order
+    distinctMirror.delete(cacheKey);
+    distinctMirror.set(cacheKey, cached);
+    if (onUpdate) onUpdate(cached);
+    return cached;
   }
 
-  const safeCol = columnId.replace(/"/g, '""');
-  const safeTable = tableName.replace(/"/g, '""');
+  const existingPromise = inFlightRequests.get(cacheKey);
+  if (existingPromise) {
+    const vals = await existingPromise;
+    if (onUpdate) onUpdate(vals);
+    return vals;
+  }
 
-  const query = `
-    SELECT DISTINCT "${safeCol}"::VARCHAR as val
-    FROM (SELECT "${safeCol}" FROM "${safeTable}" LIMIT 30000) _sample
-    WHERE "${safeCol}" IS NOT NULL
-    ORDER BY val ASC
-    LIMIT 300
-  `;
-
-  entry = {
-    values: [],
-    isComplete: false,
-    inProgress: true,
-  };
-  distinctCache.set(cacheKey, entry);
-
-  const fetchPromise = (async () => {
+  const fetchPromise = (async (): Promise<string[]> => {
     try {
-      const rows = await dbc.runSqlQuery(query);
-      const vals: string[] = [];
-      if (rows && rows.length > 0) {
-        for (const r of rows) {
-          if (r.val !== null && r.val !== undefined) {
-            vals.push(String(r.val));
-          }
+      const bridge = getHostBridge();
+      const res = await bridge.invoke<GetDistinctValuesResponse>(
+        "pulex:get_distinct_values",
+        {
+          tableName,
+          columnId,
         }
-      }
-      entry!.values = vals;
-      entry!.isComplete = true;
+      );
+      const vals = Array.isArray(res?.values) ? res.values : [];
+      setMirrorEntry(cacheKey, vals);
       if (onUpdate) onUpdate(vals);
       return vals;
     } catch (err) {
       console.warn(`[DistinctCache] Error scanning column "${columnId}":`, err);
-      entry!.isComplete = true;
       return [];
     } finally {
-      entry!.inProgress = false;
+      inFlightRequests.delete(cacheKey);
     }
   })();
 
-  entry.promise = fetchPromise;
-  return entry.values;
+  inFlightRequests.set(cacheKey, fetchPromise);
+  return await fetchPromise;
 }
 
 export function getCachedDistinctValues(
@@ -91,6 +91,5 @@ export function getCachedDistinctValues(
   columnId: string
 ): string[] | null {
   const cacheKey = `${tableName}::${columnId}`;
-  const entry = distinctCache.get(cacheKey);
-  return entry ? entry.values : null;
+  return distinctMirror.get(cacheKey) ?? null;
 }

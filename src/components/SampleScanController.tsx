@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ScanProgress } from "../workers/SampleScanWorker";
+import { ScanProgress } from "../types/NestedJsonContracts";
 
 export interface SampleScanControllerProps {
   selectedCol: string;

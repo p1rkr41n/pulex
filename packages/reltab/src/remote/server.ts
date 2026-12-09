@@ -38,7 +38,6 @@ import {
   EngineQueryReq,
   EngineQueryResp,
   encodeTableRepBinary,
-  encodeLegacyTableRepBinary,
   postHybridResponse,
   postHybridError,
 } from "./hybridProtocol";
@@ -496,18 +495,15 @@ export async function handleEngineQueryReq(
 ): Promise<EngineQueryResp> {
   const { id, cmd, payload } = req;
   const preferArrow = req.binary === true;
-  const useLegacyFrame = !preferArrow;
   try {
     const result = await dispatchEngineCommand(cmd, payload, {
       binary: preferArrow,
     });
     if (port) {
-      postHybridResponse(port, id, result, useLegacyFrame);
+      postHybridResponse(port, id, result);
     }
     if (result instanceof TableRep) {
-      const { buffer, metadata } = useLegacyFrame
-        ? encodeLegacyTableRepBinary(result)
-        : encodeTableRepBinary(result);
+      const { buffer, metadata } = encodeTableRepBinary(result);
       return { id, ok: true, binary: true, metadata, buffer };
     }
     if (

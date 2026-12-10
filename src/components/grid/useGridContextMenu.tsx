@@ -1,10 +1,10 @@
 import * as React from "react";
-import { useState, useEffect } from "react";
-import { Menu, MenuItem, MenuDivider } from "@blueprintjs/core";
+import { useState, useEffect, useMemo } from "react";
 import { PagedDataView } from "../../PagedDataView";
 import { SimpleClipboard } from "../SimpleClipboard";
 import type { DataGridProps } from "../DataGrid";
 import type { GridState } from "./useGridColumnLayout";
+import { TuiContextMenuShell, TuiContextMenuItem } from "../TuiContextMenuShell";
 
 export interface GridContextMenuState {
   x: number;
@@ -110,6 +110,80 @@ export function useGridContextMenu(
     }
   }, [contextMenu]);
 
+  // Keyboard Context Menu trigger: Shift+F10 or ContextMenu key on focused grid cell
+  useEffect(() => {
+    const grid = gridState?.grid;
+    const containerId = gridState?.containerId;
+    if (!grid || typeof window === "undefined") return;
+
+    const handleGridShortcut = (e: KeyboardEvent) => {
+      const isContextTrigger =
+        e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+      if (!isContextTrigger) return;
+
+      const containerEl = containerId
+        ? document.getElementById(containerId)
+        : null;
+      const activeEl = document.activeElement;
+      if (
+        containerEl &&
+        activeEl &&
+        activeEl !== document.body &&
+        !containerEl.contains(activeEl)
+      ) {
+        return;
+      }
+
+      const activeCell = grid.getActiveCell?.();
+      const columns = grid.getColumns?.() || [];
+      if (!columns || columns.length === 0) return;
+
+      const rowIdx = activeCell?.row ?? 0;
+      let cellIdx = activeCell?.cell ?? 0;
+      let col = columns[cellIdx];
+      if (
+        !col ||
+        col.id === "_expand" ||
+        col.id === "_id" ||
+        col.id === "_parentId"
+      ) {
+        const firstDataIdx = columns.findIndex(
+          (c: any) =>
+            c && c.id !== "_expand" && c.id !== "_id" && c.id !== "_parentId"
+        );
+        if (firstDataIdx < 0) return;
+        cellIdx = firstDataIdx;
+        col = columns[firstDataIdx];
+      }
+
+      const item = grid.getDataItem?.(rowIdx);
+      if (!item) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      let x = 160;
+      let y = 160;
+      const cellNode = grid.getCellNode?.(rowIdx, cellIdx) as
+        | HTMLElement
+        | undefined;
+      if (cellNode && typeof cellNode.getBoundingClientRect === "function") {
+        const rect = cellNode.getBoundingClientRect();
+        x = Math.round(rect.left + Math.min(24, rect.width / 2));
+        y = Math.round(rect.bottom + 2);
+      }
+      setContextMenu({
+        x,
+        y,
+        colId: col.id,
+        val: item[col.id],
+      });
+    };
+
+    window.addEventListener("keydown", handleGridShortcut);
+    return () => window.removeEventListener("keydown", handleGridShortcut);
+  }, [gridState]);
+
   return {
     contextMenu,
     setContextMenu,
@@ -138,31 +212,95 @@ export const GridContextMenu: React.FunctionComponent<GridContextMenuProps> = ({
   onTimeBracket,
   onOpenParseDialog,
 }) => {
+  const items: TuiContextMenuItem[] = useMemo(() => {
+    if (!contextMenu) return [];
+    const out: TuiContextMenuItem[] = [
+      {
+        id: "filter-in",
+        icon: "filter",
+        label: "Filter for this value (=)",
+        onSelect: () => onFilterIn?.(contextMenu.colId, contextMenu.val),
+      },
+      {
+        id: "filter-out",
+        icon: "filter-remove",
+        label: "Exclude this value (<>)",
+        onSelect: () => onFilterOut?.(contextMenu.colId, contextMenu.val),
+      },
+    ];
+
+    if (isTimestampCol(dataView, contextMenu.colId)) {
+      out.push(
+        {
+          id: "time-5m",
+          icon: "time",
+          label: "Time bracket (±5 mins)",
+          dividerBefore: true,
+          onSelect: () => onTimeBracket?.(contextMenu.colId, contextMenu.val, 5),
+        },
+        {
+          id: "time-15m",
+          icon: "time",
+          label: "Time bracket (±15 mins)",
+          onSelect: () => onTimeBracket?.(contextMenu.colId, contextMenu.val, 15),
+        },
+        {
+          id: "time-60m",
+          icon: "time",
+          label: "Time bracket (±1 hour)",
+          onSelect: () => onTimeBracket?.(contextMenu.colId, contextMenu.val, 60),
+        }
+      );
+    }
+
+    out.push(
+      {
+        id: "parse-extract",
+        icon: "derive-column",
+        label: `Parse / Extract "${contextMenu.colId}"...`,
+        dividerBefore: true,
+        onSelect: () => onOpenParseDialog?.(contextMenu.colId),
+      },
+      {
+        id: "copy-cell",
+        icon: "clipboard",
+        label: "Copy cell value",
+        onSelect: () => {
+          const copyText =
+            contextMenu.val == null ? "" : String(contextMenu.val);
+          if (clipboard) {
+            clipboard.writeText(copyText);
+          } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+            navigator.clipboard.writeText(copyText);
+          }
+        },
+      }
+    );
+
+    return out;
+  }, [
+    contextMenu,
+    dataView,
+    clipboard,
+    onFilterIn,
+    onFilterOut,
+    onTimeBracket,
+    onOpenParseDialog,
+  ]);
+
   if (!contextMenu) {
     return null;
   }
 
   return (
-    <div
+    <TuiContextMenuShell
+      isOpen={true}
+      x={contextMenu.x}
+      y={contextMenu.y}
+      ariaLabel="Grid cell actions"
       className="toad-grid-context-menu"
-      style={{
-        position: "fixed",
-        left: Math.min(contextMenu.x, window.innerWidth - 240),
-        top: Math.min(contextMenu.y, window.innerHeight - 260),
-        zIndex: 99999,
-        boxShadow: "0 6px 20px rgba(0, 0, 0, 0.28)",
-        borderRadius: "4px",
-        overflow: "hidden",
-        background: "var(--md-sys-color-surface-container, #fff)",
-        border:
-          "1px solid var(--md-sys-color-outline-variant, rgba(0, 0, 0, 0.1))",
-        minWidth: "210px",
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <Menu className="bp4-elevation-3" style={{ background: "transparent" }}>
-        <li
-          className="bp4-menu-header"
+      header={
+        <div
           style={{
             padding: "6px 10px",
             fontSize: "11px",
@@ -170,93 +308,19 @@ export const GridContextMenu: React.FunctionComponent<GridContextMenuProps> = ({
             borderBottom:
               "1px solid var(--md-sys-color-outline-variant, #ebf1f5)",
             background: "var(--md-sys-color-surface-container-low, #f5f8fa)",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
           }}
         >
-          <h6
-            className="bp4-heading"
-            style={{
-              margin: 0,
-              fontSize: "11px",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            <strong>{contextMenu.colId}</strong>:{" "}
-            <span style={{ color: "var(--md-sys-color-on-surface, #182026)" }}>
-              {String(contextMenu.val ?? "NULL").slice(0, 26)}
-            </span>
-          </h6>
-        </li>
-        <MenuItem
-          icon="filter"
-          text="Filter for this value (=)"
-          onClick={() => {
-            onFilterIn?.(contextMenu.colId, contextMenu.val);
-            onClose();
-          }}
-        />
-        <MenuItem
-          icon="filter-remove"
-          text="Exclude this value (<>)"
-          onClick={() => {
-            onFilterOut?.(contextMenu.colId, contextMenu.val);
-            onClose();
-          }}
-        />
-        {isTimestampCol(dataView, contextMenu.colId) && (
-          <>
-            <MenuDivider />
-            <MenuItem
-              icon="time"
-              text="Time bracket (±5 mins)"
-              onClick={() => {
-                onTimeBracket?.(contextMenu.colId, contextMenu.val, 5);
-                onClose();
-              }}
-            />
-            <MenuItem
-              icon="time"
-              text="Time bracket (±15 mins)"
-              onClick={() => {
-                onTimeBracket?.(contextMenu.colId, contextMenu.val, 15);
-                onClose();
-              }}
-            />
-            <MenuItem
-              icon="time"
-              text="Time bracket (±1 hour)"
-              onClick={() => {
-                onTimeBracket?.(contextMenu.colId, contextMenu.val, 60);
-                onClose();
-              }}
-            />
-          </>
-        )}
-        <MenuDivider />
-        <MenuItem
-          icon="derive-column"
-          text={`Parse / Extract "${contextMenu.colId}"...`}
-          onClick={() => {
-            onOpenParseDialog?.(contextMenu.colId);
-            onClose();
-          }}
-        />
-        <MenuItem
-          icon="clipboard"
-          text="Copy cell value"
-          onClick={() => {
-            const copyText =
-              contextMenu.val == null ? "" : String(contextMenu.val);
-            if (clipboard) {
-              clipboard.writeText(copyText);
-            } else if (navigator.clipboard) {
-              navigator.clipboard.writeText(copyText);
-            }
-            onClose();
-          }}
-        />
-      </Menu>
-    </div>
+          <strong>{contextMenu.colId}</strong>:{" "}
+          <span style={{ color: "var(--md-sys-color-on-surface, #182026)" }}>
+            {String(contextMenu.val ?? "NULL").slice(0, 26)}
+          </span>
+        </div>
+      }
+      items={items}
+      onClose={onClose}
+    />
   );
 };

@@ -657,7 +657,7 @@ async function runOptimizationGateTests() {
     try {
       globalThis.__tauriMockInvoke = async (cmd, args) => {
         seenCalls.push({ cmd, args });
-        if (cmd === "toad:eval_query" || cmd === "pulex:fetch_view_page") {
+        if (cmd === "toad:eval_query" || cmd === "pulex:fetch_view_page" || cmd === "pulex:open_table_view") {
           const tbl = arrow.tableFromArrays({ id: new Int32Array([7, 8]) });
           return arrow.tableToIPC(tbl, "stream");
         }
@@ -670,22 +670,19 @@ async function runOptimizationGateTests() {
       const adapter = new TauriHostAdapter();
       assert.strictEqual(adapter.engineName, "tauri");
 
-      const jsonRes = await adapter.invoke("DataSourceConnection.rowCount", {
-        req: { tableName: "qa_events" },
-      });
+      const jsonRes = await adapter.invoke("toad:ingest_pause", {});
       assert.strictEqual(jsonRes.ok, true);
-      assert.strictEqual(jsonRes.echoedCmd, "toad:row_count");
-      assert.strictEqual(jsonRes.table, "qa_events");
+      assert.strictEqual(jsonRes.echoedCmd, "toad:ingest_pause");
 
-      const binRes = await adapter.invokeBinary("DataSourceConnection.evalQuery", {
-        tableName: "qa_events",
+      const openBin = await adapter.invokeBinary("pulex:open_table_view", {
+        dsPath: { sourceId: { providerName: "localfs", resourceId: "qa_events.csv" }, path: ["."] },
       });
-      assert.ok(binRes instanceof Uint8Array);
-      assert.strictEqual(reltab.isArrowIPC(binRes), true);
-      const rep = reltab.arrowIPCToTableRep(binRes);
+      assert.ok(openBin instanceof Uint8Array);
+      assert.strictEqual(reltab.isArrowIPC(openBin), true);
+      const rep = reltab.arrowIPCToTableRep(openBin);
       assert.strictEqual(rep.rowData.length, 2);
       assert.strictEqual(rep.getRow(0).id, 7);
-      assert.strictEqual(seenCalls[1].cmd, "toad:eval_query");
+      assert.strictEqual(seenCalls[1].cmd, "pulex:open_table_view");
 
       const vpBin = await adapter.invokeBinary("pulex:fetch_view_page", {
         baseQuery: { operator: "table", tableName: "qa_events" },
@@ -977,16 +974,10 @@ async function runOptimizationGateTests() {
         const tblWithMeta = new arrow.Table(schemaWithMeta, arrowTbl.batches);
         const ipcBytes = arrow.tableToIPC(tblWithMeta, "stream");
 
-        let evalQueryCalls = 0;
+        let fetchViewPageCalls = 0;
         const mockDbc = Object.create(reltab.RemoteDataSourceConnection.prototype);
         mockDbc.sourceId = { providerName: "localfs", resourceId: "qa.csv" };
         mockDbc.tconn = {};
-        mockDbc.evalQuery = async () => {
-          evalQueryCalls++;
-          return reltab.arrowIPCToTableRep(ipcBytes);
-        };
-        mockDbc.rowCount = async () => 2;
-        mockDbc.getColumnStatsMap = async () => ({});
 
         const baseQuery = reltab.tableQuery("qa_tbl");
         const vp = new ViewParams({ displayColumns: ["col_a", "col_b"] });
@@ -1007,6 +998,7 @@ async function runOptimizationGateTests() {
         // Path A: 1-shot fetchViewPageViaTauri -> propagateDisplayNames
         globalThis.__tauriMockInvoke = async (cmd) => {
           if (cmd === "pulex:fetch_view_page") {
+            fetchViewPageCalls++;
             return ipcBytes;
           }
           return {};
@@ -1016,6 +1008,7 @@ async function runOptimizationGateTests() {
         await pr.pendingQueryRequest;
 
         const dv1 = oneref.mutableGet(stateRef).viewState.dataView;
+        assert.strictEqual(fetchViewPageCalls, 1);
         assert.ok(dv1 && dv1.tableRep, "Path A dataView.tableRep must exist");
         assert.ok(dv1.tableRep.arrowTable, "Path A must preserve dv.tableRep.arrowTable");
         assert.strictEqual(dv1.tableRep.arrowByteLength, ipcBytes.byteLength);
@@ -1024,8 +1017,7 @@ async function runOptimizationGateTests() {
         assert.strictEqual(dv1.getItem(0).col_a, "alpha");
         assert.strictEqual(dv1.getItem(0).col_b, 42);
 
-        // Path B: sendDataRequest fallback with Arrow-backed TableRep & displayName !== cid
-        delete globalThis.__tauriMockInvoke;
+        // Path B: sendDataRequest via pulex:fetch_view_page with Arrow-backed TableRep & displayName !== cid
         const qv = new QueryView({
           baseQuery,
           query: baseQuery.project(["col_a", "col_b"]),
@@ -1039,7 +1031,7 @@ async function runOptimizationGateTests() {
         await new Promise((r) => setTimeout(r, 0));
 
         const dv2 = oneref.mutableGet(stateRef).viewState.dataView;
-        assert.strictEqual(evalQueryCalls, 1);
+        assert.strictEqual(fetchViewPageCalls, 2);
         assert.ok(dv2 && dv2.tableRep, "Path B dataView.tableRep must exist");
         assert.ok(dv2.tableRep.arrowTable, "Path B must preserve dv.tableRep.arrowTable");
         assert.strictEqual(dv2.tableRep.arrowByteLength, ipcBytes.byteLength);
@@ -1055,7 +1047,7 @@ async function runOptimizationGateTests() {
           )
         );
         const dv3 = oneref.mutableGet(stateRef).viewState.dataView;
-        assert.strictEqual(evalQueryCalls, 1, "isOnlyDisplayOrderChange must not trigger evalQuery");
+        assert.strictEqual(fetchViewPageCalls, 2, "isOnlyDisplayOrderChange must not trigger pulex:fetch_view_page");
         assert.ok(dv3.tableRep.arrowTable, "isOnlyDisplayOrderChange must preserve arrowTable");
         assert.strictEqual(dv3.getItem(0).col_b, 42);
       } finally {

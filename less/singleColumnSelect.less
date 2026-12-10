@@ -1,12 +1,20 @@
 .pivot-leaf-select {
   margin-top: 8px;
   margin-left: 4px;
-  font-size: 10pt;
+  font-size: 12px;
 }
 
 .scs-select {
   width: 160px;
+  min-height: 24px;
   margin-left: 8px;
+  border: 1px solid var(--pulex-control-border, #64748b);
+  border-radius: 3px;
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring-transform);
+    outline-offset: 1px;
+  }
 }
 
 .bp4-dark, .toad-dark {
@@ -16,7 +24,7 @@
     .scs-select {
       background-color: var(--md-sys-color-surface-container, #25262c);
       color: var(--md-sys-color-on-surface, #e3e3e8);
-      border: 1px solid var(--md-sys-color-outline-variant, #3c3e47);
+      border: 1px solid var(--pulex-control-border, #8b92a5);
       border-radius: 3px;
     }
   }

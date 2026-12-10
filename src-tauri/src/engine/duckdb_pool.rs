@@ -26,6 +26,7 @@ use crate::engine::fast_count::FastCounter;
 use crate::engine::schema_mapper::{SchemaDto, SchemaMapper};
 use crate::engine::stats_cache::StatsCache;
 use crate::ingest::io_monitor::{get_available_disk_bytes, get_total_system_ram_bytes};
+use crate::ingest::scheduler::CancellationToken;
 
 /// Compute UI DuckDB `PRAGMA max_memory` limit.
 /// Explicit non-empty, non-"auto" values are preserved; "auto" or empty allocates
@@ -132,8 +133,8 @@ fn cleanup_spill_dirs(temp_dir: &Path) {
 }
 
 /// Thread-safe handle to interrupt an active FFI DuckDB connection.
-#[derive(Clone, Default)]
-struct InterruptHandle(Arc<std::sync::Mutex<Option<ffi::duckdb_connection>>>);
+#[derive(Clone, Default, Debug)]
+pub struct InterruptHandle(Arc<std::sync::Mutex<Option<ffi::duckdb_connection>>>);
 
 // SAFETY: `ffi::duckdb_connection` is an opaque C handle; `duckdb_interrupt` is thread-safe
 // in DuckDB's C API, and access to the pointer is synchronized by `std::sync::Mutex` and
@@ -142,19 +143,19 @@ unsafe impl Send for InterruptHandle {}
 unsafe impl Sync for InterruptHandle {}
 
 impl InterruptHandle {
-    fn set(&self, con: ffi::duckdb_connection) {
+    pub(crate) fn set(&self, con: ffi::duckdb_connection) {
         if let Ok(mut guard) = self.0.lock() {
             *guard = Some(con);
         }
     }
 
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         if let Ok(mut guard) = self.0.lock() {
             *guard = None;
         }
     }
 
-    fn interrupt(&self) {
+    pub fn interrupt(&self) {
         if let Ok(guard) = self.0.lock() {
             if let Some(con) = *guard {
                 if !con.is_null() {
@@ -680,6 +681,11 @@ impl DuckDbEnginePool {
         self.active_queries.load(Ordering::Relaxed).max(1)
     }
 
+    /// Clone the thread-safe interrupt handle for the UI DuckDB query connection.
+    pub fn ui_interrupt_handle(&self) -> InterruptHandle {
+        self.ui_interrupt.clone()
+    }
+
     /// Snapshot the current monotonic UI query generation counter.
     pub fn current_ui_query_gen(&self) -> u64 {
         self.ui_query_gen.load(Ordering::SeqCst)
@@ -821,6 +827,110 @@ impl DuckDbEnginePool {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => {
                 if timed_out.load(Ordering::SeqCst) {
+                    Err(format_timeout_error(effective_timeout_ms))
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Execute a blocking closure against the dedicated UI DuckDB FFI connection with both
+    /// a watchdog timeout and a cooperative `CancellationToken`.
+    /// Does NOT set `ui_query_active`, so concurrent interactive UI queries calling `begin_ui_query_gen()`
+    /// never supersede/abort an in-flight long-running operation such as a large export.
+    pub async fn eval_ui_conn_cancellable_with_token<F, T>(
+        &self,
+        timeout_ms: u64,
+        cancel_token: CancellationToken,
+        query_fn: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(ffi::duckdb_connection) -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+    {
+        if cancel_token.is_cancelled() {
+            return Err("Export cancelled by user.".to_string());
+        }
+
+        let effective_timeout_ms = if timeout_ms == 0 { 30_000 } else { timeout_ms };
+        let wait_token = cancel_token.clone();
+        let guard = tokio::select! {
+            g = self.ui_conn.clone().lock_owned() => g,
+            _ = async move {
+                while !wait_token.is_cancelled() {
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+            } => {
+                return Err("Export cancelled by user.".to_string());
+            }
+        };
+
+        if cancel_token.is_cancelled() {
+            return Err("Export cancelled by user.".to_string());
+        }
+
+        let _active_guard = ActiveQueryGuard::new(self.active_queries.clone(), None);
+
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let wd_timed_out = timed_out.clone();
+        let wd_cancelled = cancelled.clone();
+        let wd_finished = finished.clone();
+        let wd_interrupt = self.ui_interrupt.clone();
+        let wd_token = cancel_token.clone();
+
+        let watchdog = WatchdogAbortGuard(Some(tokio::spawn(async move {
+            let start = std::time::Instant::now();
+            let deadline = std::time::Duration::from_millis(effective_timeout_ms);
+            while !wd_finished.load(Ordering::SeqCst) {
+                if wd_token.is_cancelled() {
+                    wd_cancelled.store(true, Ordering::SeqCst);
+                    wd_interrupt.interrupt();
+                    break;
+                }
+                if start.elapsed() >= deadline {
+                    wd_timed_out.store(true, Ordering::SeqCst);
+                    wd_interrupt.interrupt();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })));
+
+        let task_timed_out = timed_out.clone();
+        let task_cancelled = cancelled.clone();
+        let task_token = cancel_token.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            if task_token.is_cancelled() {
+                return Err("Export cancelled by user.".to_string());
+            }
+            let handle = guard
+                .as_ref()
+                .ok_or_else(|| "DuckDB UI connection is closed".to_string())?;
+            let out = query_fn(handle.query_con);
+            if task_cancelled.load(Ordering::SeqCst) || task_token.is_cancelled() {
+                return Err("Export cancelled by user.".to_string());
+            }
+            if out.is_err() && task_timed_out.load(Ordering::SeqCst) {
+                return Err(format_timeout_error(effective_timeout_ms));
+            }
+            out
+        })
+        .await
+        .map_err(|e| format!("Tokio join error during cancellable DuckDB operation: {}", e));
+
+        finished.store(true, Ordering::SeqCst);
+        drop(watchdog);
+        match res {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => {
+                if cancelled.load(Ordering::SeqCst) || cancel_token.is_cancelled() {
+                    Err("Export cancelled by user.".to_string())
+                } else if timed_out.load(Ordering::SeqCst) {
                     Err(format_timeout_error(effective_timeout_ms))
                 } else {
                     Err(e)
@@ -1538,6 +1648,51 @@ mod tests {
             .expect("concurrent begin_ui_query_gen must not abort eval_ui_conn_cancellable");
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].num_rows(), 1);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_eval_ui_conn_cancellable_with_token_cuts_query_promptly() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_m3_ui_token_cancel_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let pool = Arc::new(
+            DuckDbEnginePool::new(temp_dir.clone(), 0, "auto".to_string())
+                .expect("Pool init should succeed"),
+        );
+
+        let token = CancellationToken::new();
+        let cancel_clone = token.clone();
+        let slow_sql =
+            "SELECT sum(a.range + b.range) AS s FROM range(10000000) a, range(1000) b".to_string();
+
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            cancel_clone.cancel();
+        });
+
+        let started = std::time::Instant::now();
+        let res = pool
+            .eval_ui_conn_cancellable_with_token(30_000, token, move |con| {
+                query_arrow_batches_ffi(con, &slow_sql)
+            })
+            .await;
+        let _ = killer.await;
+
+        assert!(res.is_err(), "Expected token cancellation to abort slow query");
+        let err = res.unwrap_err();
+        assert!(
+            err.to_ascii_lowercase().contains("cancelled"),
+            "Expected cancellation message, got: {}",
+            err
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "Token cancellation must cut query well before 30s timeout"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

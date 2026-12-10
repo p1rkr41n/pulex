@@ -1091,7 +1091,7 @@ async function runSettingsMenuTests() {
         assert.strictEqual(ctrlF.preventDefaultCalled, true);
         assert.strictEqual(filterToggled, 1);
 
-        // Ctrl+T (and repeat guard), Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown, Ctrl+PageUp, Ctrl+1..9, Ctrl+W
+        // Ctrl+T (and repeat guard), Ctrl+Shift+D (Duplicate), Ctrl+W + Ctrl+Shift+T (Reopen Closed Tab), Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown, Ctrl+PageUp, Ctrl+1..9
         const ctrlT = makeKeyEvent({ key: "T", ctrlKey: true });
         assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlT, stateRef), true);
         assert.strictEqual(ctrlT.preventDefaultCalled, true);
@@ -1104,11 +1104,11 @@ async function runSettingsMenuTests() {
         await new Promise((r) => setTimeout(r, 10));
         assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1, "e.repeat on Ctrl+T must suppress duplicate tab creation");
 
-        const ctrlShiftT = makeKeyEvent({ key: "T", ctrlKey: true, shiftKey: true });
-        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftT, stateRef), true);
-        assert.strictEqual(ctrlShiftT.preventDefaultCalled, true);
+        const ctrlShiftD = makeKeyEvent({ key: "D", ctrlKey: true, shiftKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftD, stateRef), true);
+        assert.strictEqual(ctrlShiftD.preventDefaultCalled, true);
         await new Promise((r) => setTimeout(r, 10));
-        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2);
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2, "Ctrl+Shift+D must duplicate active tab");
 
         const firstTabId = oneref.mutableGet(stateRef).tabs.get(0).tabId;
         const secondTabId = oneref.mutableGet(stateRef).tabs.get(1).tabId;
@@ -1156,7 +1156,16 @@ async function runSettingsMenuTests() {
         await new Promise((r) => setTimeout(r, 10));
         assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
 
-        // Close remaining empty tab so legacy viewState check below exercises stateRef cleanly
+        // Ctrl+Shift+T reopens the closed tab
+        const ctrlShiftT = makeKeyEvent({ key: "T", ctrlKey: true, shiftKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftT, stateRef), true);
+        assert.strictEqual(ctrlShiftT.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2, "Ctrl+Shift+T must reopen last closed tab");
+
+        // Close both tabs cleanly
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "w", ctrlKey: true }), stateRef), true);
+        await new Promise((r) => setTimeout(r, 10));
         const ctrlW2 = makeKeyEvent({ key: "w", ctrlKey: true });
         assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlW2, stateRef), true);
         await new Promise((r) => setTimeout(r, 10));
@@ -1526,9 +1535,9 @@ async function runSettingsMenuTests() {
       assert.ok(tabpanel);
       assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
       assert.strictEqual(tabpanel.getAttribute("aria-labelledby"), "pulex-settings-tab-file");
-      assert.ok(tabpanel.textContent.includes("New Tab"));
-      assert.ok(tabpanel.textContent.includes("Duplicate Active Tab"));
-      assert.ok(tabpanel.textContent.includes("Close Active Tab"));
+      assert.ok(tabpanel.textContent.includes("New tab"));
+      assert.ok(tabpanel.textContent.includes("Duplicate active tab"));
+      assert.ok(tabpanel.textContent.includes("Close active tab"));
       assert.strictEqual(tabpanel.textContent.includes("New Pulex Window"), false);
 
       // Bottom row: 3 icon-only quick-action buttons (.pulex-settings-actions-left: Theme + Triggers; right: Quit)
@@ -1557,8 +1566,8 @@ async function runSettingsMenuTests() {
       assert.strictEqual(actionBtns[1].textContent.trim(), "", "Triggers quick-action button must be icon-only");
       assert.strictEqual(actionBtns[2].textContent.trim(), "", "Quit quick-action button must be icon-only");
       assert.ok(
-        actionBtns[0].getAttribute("aria-label") === "Switch to Dark Mode" ||
-          actionBtns[0].getAttribute("aria-label") === "Switch to Light Mode"
+        actionBtns[0].getAttribute("aria-label") === "Switch to dark mode" ||
+          actionBtns[0].getAttribute("aria-label") === "Switch to light mode"
       );
       assert.strictEqual(actionBtns[0].getAttribute("title"), actionBtns[0].getAttribute("aria-label"));
 
@@ -1622,31 +1631,32 @@ async function runSettingsMenuTests() {
           );
           let tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
-          assert.ok(findMenuItem("New Tab") && tabpanel.textContent.includes("Ctrl+T"));
-          assert.ok(findMenuItem("Duplicate Active Tab") && tabpanel.textContent.includes("Ctrl+Shift+T"));
-          assert.ok(findMenuItem("Close Active Tab") && tabpanel.textContent.includes("Ctrl+W"));
-          assert.strictEqual(findMenuItem("New Tab").classList.contains("bp4-disabled"), false);
-          assert.strictEqual(findMenuItem("Duplicate Active Tab").classList.contains("bp4-disabled"), true);
-          assert.strictEqual(findMenuItem("Close Active Tab").classList.contains("bp4-disabled"), true);
-          assert.ok(findMenuItem("Add Files to Active Project...") && tabpanel.textContent.includes("Ctrl+O"));
-          assert.ok(findMenuItem("Add Folder to Active Project...") && tabpanel.textContent.includes("Ctrl+Shift+O"));
-          assert.ok(findMenuItem("Reload Current File") && tabpanel.textContent.includes("Ctrl+R / F5"));
-          assert.ok(findMenuItem("Save As...") && tabpanel.textContent.includes("Ctrl+Shift+S"));
+          assert.ok(findMenuItem("New tab") && tabpanel.textContent.includes("Ctrl+T"));
+          assert.ok(findMenuItem("Duplicate active tab") && tabpanel.textContent.includes("Ctrl+Shift+D"));
+          assert.ok(findMenuItem("Reopen closed tab") && tabpanel.textContent.includes("Ctrl+Shift+T"));
+          assert.ok(findMenuItem("Close active tab") && tabpanel.textContent.includes("Ctrl+W"));
+          assert.strictEqual(findMenuItem("New tab").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findMenuItem("Duplicate active tab").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findMenuItem("Close active tab").classList.contains("bp4-disabled"), true);
+          assert.ok(findMenuItem("Add files to active project...") && tabpanel.textContent.includes("Ctrl+O"));
+          assert.ok(findMenuItem("Add folder to active project...") && tabpanel.textContent.includes("Ctrl+Shift+O"));
+          assert.ok(findMenuItem("Reload current file") && tabpanel.textContent.includes("Ctrl+R / F5"));
+          assert.ok(findMenuItem("Save as...") && tabpanel.textContent.includes("Ctrl+Shift+S"));
           assert.ok(findMenuItem("Export..."));
-          assert.strictEqual(findMenuItem("Reload Current File").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findMenuItem("Reload current file").classList.contains("bp4-disabled"), true);
           assert.strictEqual(findMenuItem("Export...").classList.contains("bp4-disabled"), true);
 
           // Bottom-left Theme quick-action button toggles Light -> Dark -> Light
           const getThemeBtn = () => container.querySelector(".pulex-settings-theme-btn");
-          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Dark Mode");
-          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to Dark Mode");
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to dark mode");
+          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to dark mode");
           click(getThemeBtn());
           assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), true);
-          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Light Mode");
-          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to Light Mode");
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to light mode");
+          assert.strictEqual(getThemeBtn().getAttribute("title"), "Switch to light mode");
           click(getThemeBtn());
           assert.strictEqual(doc.documentElement.classList.contains("bp4-dark"), false);
-          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to Dark Mode");
+          assert.strictEqual(getThemeBtn().getAttribute("aria-label"), "Switch to dark mode");
 
           // Bottom-right Quit quick-action button invokes toad:quit_app
           const quitBtn = container.querySelector(".pulex-settings-quit-btn");
@@ -1664,19 +1674,22 @@ async function runSettingsMenuTests() {
           );
           tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-view");
-          assert.ok(findMenuItem("Zoom In") && tabpanel.textContent.includes("Ctrl+="));
-          assert.ok(findMenuItem("Zoom Out") && tabpanel.textContent.includes("Ctrl+-"));
-          assert.ok(findMenuItem("Zoom Reset (100%)") && tabpanel.textContent.includes("Ctrl+0"));
-          assert.ok(findMenuItem("Toggle Workspace Sidebar") && tabpanel.textContent.includes("Ctrl+B"));
-          assert.ok(findMenuItem("Show Hidden Columns") && tabpanel.textContent.includes("Ctrl+Shift+H"));
-          assert.strictEqual(findMenuItem("Zoom Reset (100%)").classList.contains("bp4-disabled"), true);
-          assert.strictEqual(findMenuItem("Show Hidden Columns").classList.contains("bp4-disabled"), true);
+          assert.ok(findMenuItem("Zoom in") && tabpanel.textContent.includes("Ctrl+="));
+          assert.ok(findMenuItem("Zoom out") && tabpanel.textContent.includes("Ctrl+-"));
+          assert.ok(findMenuItem("Zoom reset (100%)") && tabpanel.textContent.includes("Ctrl+0"));
+          assert.ok(findMenuItem("Toggle workspace sidebar") && tabpanel.textContent.includes("Ctrl+B"));
+          assert.ok(findMenuItem("Show hidden columns") && tabpanel.textContent.includes("Ctrl+Shift+H"));
+          assert.ok(tabpanel.textContent.includes("Single-key shortcuts"), "View tab must expose Single-key shortcuts AAA toggle");
+          assert.ok(tabpanel.textContent.includes("Interface density"), "View tab must expose Interface density AAA toggle");
+          assert.ok(tabpanel.textContent.includes("Reduce motion"), "View tab must expose Reduce motion AAA toggle");
+          assert.strictEqual(findMenuItem("Zoom reset (100%)").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findMenuItem("Show hidden columns").classList.contains("bp4-disabled"), true);
 
-          // Clicking Zoom In updates Zoom Reset (110%) to enabled, then clicking Zoom Reset returns to 100%
-          click(findMenuItem("Zoom In"));
+          // Clicking Zoom in updates Zoom reset (110%) to enabled, then clicking Zoom reset returns to 100%
+          click(findMenuItem("Zoom in"));
           await new Promise((r) => setTimeout(r, 10));
-          const reset110 = findMenuItem("Zoom Reset (110%)");
-          assert.ok(reset110, "View tab must update Zoom Reset label dynamically to 110%");
+          const reset110 = findMenuItem("Zoom reset (110%)");
+          assert.ok(reset110, "View tab must update Zoom reset label dynamically to 110%");
           assert.strictEqual(reset110.classList.contains("bp4-disabled"), false);
           click(reset110);
           await new Promise((r) => setTimeout(r, 10));
@@ -1692,9 +1705,9 @@ async function runSettingsMenuTests() {
           );
           tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-help");
-          assert.ok(findMenuItem("Quick Start Guide"));
-          assert.ok(findMenuItem("Open Sample Dataset"));
-          assert.ok(findMenuItem("Send Feedback / Bug Reports"));
+          assert.ok(findMenuItem("Quick start guide"));
+          assert.ok(findMenuItem("Open sample dataset"));
+          assert.ok(findMenuItem("Send feedback / bug reports"));
           const aboutItem = findMenuItem("About Pulex");
           assert.ok(aboutItem);
           click(aboutItem);
@@ -1717,11 +1730,11 @@ async function runSettingsMenuTests() {
             })
           );
           click(container.querySelector('[data-settings-tab="file"]'));
-          assert.strictEqual(findMenuItem("Reload Current File").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findMenuItem("Reload current file").classList.contains("bp4-disabled"), false);
           assert.strictEqual(findMenuItem("Export...").classList.contains("bp4-disabled"), false);
 
           click(container.querySelector('[data-settings-tab="view"]'));
-          assert.strictEqual(findMenuItem("Show Hidden Columns").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findMenuItem("Show hidden columns").classList.contains("bp4-disabled"), false);
         });
       }
     );
@@ -2314,33 +2327,18 @@ async function runSettingsMenuTests() {
       assert.strictEqual(oneref.mutableGet(stateRef).activity, "None");
       assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, false);
 
-      // Footer: Parse toggle syncs active state & toggles Parse <-> None
+      // Bottom bar (Footer / BottomHintsBar) must NOT duplicate .parse-toggle-btn
       render(
         React.createElement(Footer, {
           appState: oneref.mutableGet(stateRef),
           stateRef,
         })
       );
-      let footerParseBtn = container.querySelector(".parse-toggle-btn.regex-toggle-btn");
-      assert.ok(footerParseBtn, "Footer must render .parse-toggle-btn.regex-toggle-btn");
-      assert.strictEqual(footerParseBtn.classList.contains("bp4-active"), false);
-      click(footerParseBtn);
-      await new Promise((r) => setTimeout(r, 10));
-      assert.strictEqual(oneref.mutableGet(stateRef).activity, "Parse");
-      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, true);
-
-      render(
-        React.createElement(Footer, {
-          appState: oneref.mutableGet(stateRef),
-          stateRef,
-        })
+      assert.strictEqual(
+        container.querySelector(".parse-toggle-btn") === null,
+        true,
+        "Footer/BottomHintsBar must NOT duplicate .parse-toggle-btn (ActivityBar is the single entry point)"
       );
-      footerParseBtn = container.querySelector(".parse-toggle-btn.regex-toggle-btn");
-      assert.strictEqual(footerParseBtn.classList.contains("bp4-active"), true);
-      click(footerParseBtn);
-      await new Promise((r) => setTimeout(r, 10));
-      assert.strictEqual(oneref.mutableGet(stateRef).activity, "None");
-      assert.strictEqual(oneref.mutableGet(stateRef).regexDialogOpen, false);
     });
   });
 
@@ -2391,9 +2389,9 @@ async function runSettingsMenuTests() {
         assert.strictEqual(shell.style.width, "460px");
         assert.strictEqual(shell.style.minWidth, "460px");
 
-        // Drag resizer far left -> clamps to minWidth={300}
-        const resizer = container.querySelector(".sidebar-resizer");
-        assert.ok(resizer, "Expanded Sidebar must render .sidebar-resizer");
+        // Drag resizer (PanelSplitter) far left -> clamps to minWidth={300}
+        const resizer = container.querySelector('.pulex-panel-splitter, .sidebar-resizer, [role="separator"]');
+        assert.ok(resizer, "Expanded Sidebar must render PanelSplitter / resizer");
         mouseDown(resizer, { clientX: 460 });
         dispatchWindowEvent("mousemove", { clientX: 100 });
         assert.strictEqual(shell.style.width, "300px", "Sidebar drag width must clamp at minWidth={300}");

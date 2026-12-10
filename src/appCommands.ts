@@ -1,12 +1,18 @@
 import { Intent } from "@blueprintjs/core";
 import { getHostBridge } from "host-bridge";
 import * as Immutable from "immutable";
-import { mutableGet, StateRef } from "oneref";
+import { mutableGet, update, StateRef } from "oneref";
 import { DataSourcePath } from "reltab";
 import * as actions from "./actions";
+import { reopenLastClosedTab } from "./actions/tabHistory";
 import { AppState } from "./AppState";
 import { getAppToaster } from "./appToaster";
-import { handleTuiKeyDown, TuiKeyCallbacks } from "./keyboardNav";
+import {
+  cycleFocusZone,
+  handleTuiKeyDown,
+  moveActiveTabRelative,
+  TuiKeyCallbacks,
+} from "./keyboardNav";
 import { ProjectWorkspaceManager } from "./ProjectWorkspaceManager";
 import { AppStateWithTabs, TabEntry } from "./tabManager";
 import { ViewParams } from "./ViewParams";
@@ -178,6 +184,189 @@ export function subscribeAboutDialog(listener: AboutDialogListener): () => void 
   return () => {
     aboutDialogListeners.delete(listener);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Command Palette Store (Ctrl+K)
+// ---------------------------------------------------------------------------
+
+export type CommandPaletteListener = (open: boolean) => void;
+
+let commandPaletteOpen = false;
+const commandPaletteListeners = new Set<CommandPaletteListener>();
+
+export function isCommandPaletteOpen(): boolean {
+  return commandPaletteOpen;
+}
+
+function notifyCommandPaletteListeners(): void {
+  for (const listener of commandPaletteListeners) {
+    try {
+      listener(commandPaletteOpen);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      typeof CustomEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("pulex:command-palette", {
+          detail: { open: commandPaletteOpen },
+        })
+      );
+    }
+  } catch {
+    // Ignore CustomEvent errors in headless shims
+  }
+}
+
+export function openCommandPalette(stateRef?: StateRef<AppState>): void {
+  if (!commandPaletteOpen) {
+    commandPaletteOpen = true;
+    notifyCommandPaletteListeners();
+  }
+  if (stateRef) {
+    try {
+      update(stateRef, (st: AppState): AppState =>
+        st.commandPaletteOpen ? st : (st.set("commandPaletteOpen", true) as AppState)
+      );
+    } catch {
+      // Ignore in partial test states
+    }
+  }
+}
+
+export function closeCommandPalette(stateRef?: StateRef<AppState>): void {
+  if (commandPaletteOpen) {
+    commandPaletteOpen = false;
+    notifyCommandPaletteListeners();
+  }
+  if (stateRef) {
+    try {
+      update(stateRef, (st: AppState): AppState =>
+        !st.commandPaletteOpen ? st : (st.set("commandPaletteOpen", false) as AppState)
+      );
+    } catch {
+      // Ignore in partial test states
+    }
+  }
+}
+
+export function toggleCommandPalette(stateRef?: StateRef<AppState>): void {
+  if (commandPaletteOpen) {
+    closeCommandPalette(stateRef);
+  } else {
+    openCommandPalette(stateRef);
+  }
+}
+
+export function subscribeCommandPalette(
+  listener: CommandPaletteListener
+): () => void {
+  commandPaletteListeners.add(listener);
+  return () => {
+    commandPaletteListeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Level 2 Quit Guard Store (dirtyTabs > 0)
+// ---------------------------------------------------------------------------
+
+export interface QuitConfirmState {
+  isOpen: boolean;
+  dirtyCount: number;
+  message: string;
+  stateRef: StateRef<AppState> | null;
+}
+
+export type QuitConfirmListener = (state: QuitConfirmState) => void;
+
+let quitConfirmState: QuitConfirmState = {
+  isOpen: false,
+  dirtyCount: 0,
+  message: "",
+  stateRef: null,
+};
+const quitConfirmListeners = new Set<QuitConfirmListener>();
+
+function notifyQuitConfirmListeners(): void {
+  const snapshot = { ...quitConfirmState };
+  for (const listener of quitConfirmListeners) {
+    try {
+      listener(snapshot);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      typeof CustomEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("pulex:quit-guard", { detail: snapshot })
+      );
+    }
+  } catch {
+    // Ignore CustomEvent errors in headless shims
+  }
+}
+
+export function getQuitConfirmState(): QuitConfirmState {
+  return { ...quitConfirmState };
+}
+
+export function closeQuitConfirm(): void {
+  if (!quitConfirmState.isOpen) return;
+  quitConfirmState = {
+    isOpen: false,
+    dirtyCount: 0,
+    message: "",
+    stateRef: null,
+  };
+  notifyQuitConfirmListeners();
+}
+
+export function subscribeQuitConfirm(
+  listener: QuitConfirmListener
+): () => void {
+  quitConfirmListeners.add(listener);
+  return () => {
+    quitConfirmListeners.delete(listener);
+  };
+}
+
+export function countDirtyTabs(st: AppState | null | undefined): number {
+  if (!st) return 0;
+  const tabs = readTabsFromState(st);
+  if (!tabs.isEmpty()) {
+    let dirty = 0;
+    tabs.forEach((t) => {
+      if (t && t.isDirty) dirty++;
+    });
+    return dirty;
+  }
+  if (
+    st.viewState &&
+    st.viewState.viewParams &&
+    st.viewState.initialViewParams &&
+    st.viewState.viewParams !== st.viewState.initialViewParams
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+export async function confirmQuitAnyway(): Promise<void> {
+  const sr = quitConfirmState.stateRef;
+  closeQuitConfirm();
+  await quitApp(sr ?? undefined, { force: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +604,19 @@ export async function closeActiveTab(
   await tabActions.closeTab(activeTabId, stateRef);
 }
 
+export async function reopenClosedTab(
+  stateRef: StateRef<AppState>
+): Promise<string | null> {
+  return await reopenLastClosedTab(stateRef);
+}
+
+export function moveActiveTab(
+  stateRef: StateRef<AppState>,
+  direction: "left" | "right"
+): boolean {
+  return moveActiveTabRelative(stateRef, direction);
+}
+
 export async function nextTab(stateRef: StateRef<AppState>): Promise<void> {
   const st = mutableGet(stateRef);
   const tabs = readTabsFromState(st);
@@ -621,7 +823,46 @@ export async function openFeedback(): Promise<void> {
   }
 }
 
-export async function quitApp(): Promise<void> {
+export async function quitApp(
+  stateRef?: StateRef<AppState>,
+  options?: { force?: boolean }
+): Promise<void> {
+  if (!options?.force && stateRef) {
+    let dirtyTabs = 0;
+    try {
+      dirtyTabs = countDirtyTabs(mutableGet(stateRef));
+    } catch {
+      dirtyTabs = 0;
+    }
+    if (dirtyTabs > 0) {
+      const message =
+        dirtyTabs === 1
+          ? "Quit Pulex with 1 unsaved view?"
+          : `Quit Pulex with ${dirtyTabs} unsaved views?`;
+      quitConfirmState = {
+        isOpen: true,
+        dirtyCount: dirtyTabs,
+        message,
+        stateRef,
+      };
+      notifyQuitConfirmListeners();
+      if (
+        quitConfirmListeners.size === 0 &&
+        typeof window !== "undefined" &&
+        typeof window.confirm === "function"
+      ) {
+        const proceed = window.confirm(
+          `${message}\n\nClick OK to quit anyway, or Cancel to stay and save your workspace.`
+        );
+        closeQuitConfirm();
+        if (proceed) {
+          await quitApp(stateRef, { force: true });
+        }
+      }
+      return;
+    }
+  }
+
   try {
     await getHostBridge().invoke("toad:quit_app", {});
   } catch (err) {
@@ -685,6 +926,15 @@ export function handleGlobalKeyDown(
     return true;
   }
 
+  // F6 / Shift+F6 -> Cycle focus across workspace zones (always active)
+  if (!hasMod && (key === "f6" || code === "F6")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      cycleFocusZone(stateRef, Boolean(e.shiftKey), tuiCallbacks);
+    }
+    return true;
+  }
+
   if (!hasMod) {
     return tuiCallbacks ? handleTuiKeyDown(e, stateRef, tuiCallbacks) : false;
   }
@@ -695,6 +945,15 @@ export function handleGlobalKeyDown(
     (key === "x" || key === "c" || key === "v" || key === "a" || key === "z")
   ) {
     return false;
+  }
+
+  // Ctrl/Cmd + K -> Toggle Command Palette
+  if (!e.shiftKey && (key === "k" || code === "KeyK")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      toggleCommandPalette(stateRef);
+    }
+    return true;
   }
 
   // Ctrl/Cmd + F -> Toggle filter panel
@@ -724,11 +983,38 @@ export function handleGlobalKeyDown(
     return true;
   }
 
-  // Ctrl/Cmd + Shift + T -> Duplicate Active Tab
+  // Ctrl/Cmd + Shift + T -> Reopen Closed Tab
   if (e.shiftKey && (key === "t" || code === "KeyT")) {
     e.preventDefault();
     if (!e.repeat) {
+      void reopenClosedTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + Shift + D -> Duplicate Active Tab
+  if (e.shiftKey && (key === "d" || code === "KeyD")) {
+    e.preventDefault();
+    if (!e.repeat) {
       void duplicateActiveTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + Shift + PageUp -> Move active tab left
+  if (e.shiftKey && (key === "pageup" || code === "PageUp")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      moveActiveTab(stateRef, "left");
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + Shift + PageDown -> Move active tab right
+  if (e.shiftKey && (key === "pagedown" || code === "PageDown")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      moveActiveTab(stateRef, "right");
     }
     return true;
   }

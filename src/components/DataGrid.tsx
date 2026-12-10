@@ -264,6 +264,7 @@ const createGrid = (
     const { node, column } = args;
     if (!node || !column || column.sortable === false || column.id === "_expand")
       return;
+    const colLabel = String(column.name || column.id || "column");
     let btn: any = (node as any).querySelector(".toad-header-sort-btn");
     if (!btn) {
       btn = document.createElement("button");
@@ -271,6 +272,8 @@ const createGrid = (
       btn.className = "toad-header-sort-btn";
       btn.innerHTML = "&#8645;";
       btn.title = "Click to sort";
+      btn.setAttribute("aria-label", `Sort by ${colLabel}`);
+      btn.setAttribute("aria-sort", "none");
       node.appendChild(btn);
     }
     const sortCols = grid.getSortColumns() || [];
@@ -280,10 +283,17 @@ const createGrid = (
       btn.title = sc.sortAsc
         ? "Sorted Ascending (click to toggle)"
         : "Sorted Descending (click to toggle)";
+      btn.setAttribute(
+        "aria-label",
+        `Sort by ${colLabel}, currently ${sc.sortAsc ? "ascending" : "descending"}`
+      );
+      btn.setAttribute("aria-sort", sc.sortAsc ? "ascending" : "descending");
       node.classList.add("slick-header-column-sorted");
     } else {
       btn.innerHTML = "&#8645;";
       btn.title = "Click to sort";
+      btn.setAttribute("aria-label", `Sort by ${colLabel}`);
+      btn.setAttribute("aria-sort", "none");
       node.classList.remove("slick-header-column-sorted");
     }
   });
@@ -649,6 +659,7 @@ export interface DataGridProps {
   initialScrollLeft?: number;
   initialActiveRow?: number | null;
   initialActiveCol?: number | null;
+  isStale?: boolean;
 }
 
 export const DataGrid: React.FunctionComponent<DataGridProps> = (
@@ -970,15 +981,74 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
 
   const { contextMenu, setContextMenu } = useGridContextMenu(gridState, props);
 
+  // Jump-to-column listener from Command Palette
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onJump = (ev: Event) => {
+      const ce = ev as CustomEvent<{ colId?: string }>;
+      const colId = ce?.detail?.colId;
+      const grid = gridState?.grid;
+      if (!colId || !grid) return;
+      const cols = grid.getColumns?.() || [];
+      const colIdx = cols.findIndex((c: any) => c && c.id === colId);
+      if (colIdx >= 0) {
+        const activeCell = grid.getActiveCell?.();
+        const row = activeCell?.row ?? 0;
+        grid.scrollCellIntoView?.(row, colIdx);
+        grid.setActiveCell?.(row, colIdx);
+      }
+    };
+    window.addEventListener("pulex:jump-to-column", onJump);
+    return () => window.removeEventListener("pulex:jump-to-column", onJump);
+  }, [gridState]);
+
+  // Sync APG treegrid aria-level / aria-expanded attributes on pivoted rows
+  useEffect(() => {
+    const el = containerElementRef.current;
+    const grid = gridState?.grid;
+    if (!el || !grid || typeof el.querySelectorAll !== "function") return;
+    const rows = Array.from(el.querySelectorAll(".slick-row")) as HTMLElement[];
+    for (const rowEl of rows) {
+      if (isPivoted) {
+        const rowAttr = rowEl.getAttribute("data-row");
+        const rowIdx = rowAttr != null ? Number(rowAttr) : NaN;
+        const item = !isNaN(rowIdx) ? grid.getDataItem?.(rowIdx) : null;
+        const depth =
+          typeof item?._depth === "number"
+            ? item._depth + 1
+            : typeof item?._level === "number"
+            ? item._level + 1
+            : 1;
+        rowEl.setAttribute("aria-level", String(depth));
+        if (item && (item._isParent || item._hasChildren || item._isOpen != null)) {
+          rowEl.setAttribute("aria-expanded", String(Boolean(item._isOpen)));
+        }
+      } else {
+        rowEl.removeAttribute("aria-level");
+        rowEl.removeAttribute("aria-expanded");
+      }
+    }
+  }, [gridState, dataView, isPivoted]);
+
   const isLoading = !dataView || !dataView.schema;
+  const rowCount = dataView?.totalRowCount ?? 0;
+  const colCount = dataView?.schema?.columns?.length ?? 0;
 
   return (
-    <div className="gridPaneOuter" style={{ position: "relative" }}>
+    <div
+      className={"gridPaneOuter" + (props.isStale ? " pulex-grid-stale" : "")}
+      style={{ position: "relative" }}
+    >
       <div className="gridPaneInner">
         <div
           ref={containerElementRef}
           id={containerIdRef.current}
           className="slickgrid-container full-height"
+          role={isPivoted ? "treegrid" : "grid"}
+          aria-label="Log events grid"
+          aria-rowcount={rowCount}
+          aria-colcount={colCount}
+          style={{ scrollMargin: "32px" }}
         />
       </div>
       {isLoading && (

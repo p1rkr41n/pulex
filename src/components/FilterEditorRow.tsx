@@ -77,8 +77,20 @@ const mkColValsLoader = (
     let vals: string[] = [];
     if (viewState.dbc && viewState.dsPath) {
       try {
-        const tblName = await viewState.dbc.getTableName(viewState.dsPath);
-        vals = await getOrLoadDistinctValues(viewState.dbc, tblName, columnId);
+        const baseRep = (viewState.baseQuery as any)?._rep;
+        const fallbackTbl =
+          baseRep?.operator === "table" && typeof baseRep.tableName === "string"
+            ? baseRep.tableName
+            : typeof (viewState.baseQuery as any)?.tableName === "string"
+              ? (viewState.baseQuery as any).tableName
+              : "";
+        const tblName =
+          typeof viewState.dbc.getTableName === "function"
+            ? await viewState.dbc.getTableName(viewState.dsPath)
+            : fallbackTbl;
+        if (tblName) {
+          vals = await getOrLoadDistinctValues(viewState.dbc, tblName, columnId);
+        }
       } catch { }
     }
     if (input && input.length > 0) {
@@ -249,6 +261,7 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
   const [inputText, setInputText] = useState("");
   const [showMenu, setShowMenu] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pillInputId = React.useId();
 
   const pills: Option[] = useMemo(() => {
     if (!value || !Array.isArray(value)) return [];
@@ -343,22 +356,29 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
         {pills.map((p, idx) => (
           <span key={`${p.value}-${idx}`} className="filter-pill-tag">
             <span className="filter-pill-tag-text">{String(p.label)}</span>
-            <span
+            <button
+              type="button"
               className="filter-pill-tag-remove"
+              aria-label={`Remove ${String(p.label)}`}
               onClick={(e) => {
                 e.stopPropagation();
                 removePill(idx);
               }}
-              title="Remove"
+              title={`Remove ${String(p.label)}`}
             >
               ×
-            </span>
+            </button>
           </span>
         ))}
+        <label htmlFor={pillInputId} className="sr-only">
+          Filter list values
+        </label>
         <input
+          id={pillInputId}
           ref={inputRef}
           type="text"
           className="filter-pill-inline-input"
+          aria-label="Filter list values"
           value={inputText}
           disabled={disabled}
           placeholder={pills.length === 0 ? placeholder : "+"}
@@ -425,6 +445,7 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
 }) => {
   const [showMenu, setShowMenu] = useState(false);
   const [inputText, setInputText] = useState(value);
+  const singleInputId = React.useId();
 
   useEffect(() => {
     setInputText(value);
@@ -447,9 +468,14 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
 
   return (
     <div className="filter-val-wrapper">
+      <label htmlFor={singleInputId} className="sr-only">
+        Filter value
+      </label>
       <input
+        id={singleInputId}
         className="bp4-input filter-editor-value"
         type="text"
+        aria-label="Filter value"
         placeholder={placeholder}
         disabled={disabled}
         value={inputText}
@@ -634,6 +660,7 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   const [distinctSuggestions, setDistinctSuggestions] = useState<string[]>([]);
   const dbc = appState.viewState?.dbc;
   const dsPath = appState.viewState?.dsPath;
+  const baseQuery = appState.viewState?.baseQuery;
   const isMountedRef = useRef<boolean>(true);
   const distinctReqSeqRef = useRef<number>(0);
   const loadedTargetRef = useRef<{
@@ -660,7 +687,7 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     loadedTargetRef.current = null;
     loadingTargetRef.current = null;
     setDistinctSuggestions([]);
-  }, [columnId, dbc, dsPath]);
+  }, [columnId, dbc, dsPath, baseQuery]);
 
   const loadDistinctSuggestions = useCallback(async () => {
     if (!columnId || !dbc || !dsPath) {
@@ -689,7 +716,21 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     loadingTargetRef.current = { columnId, dbc, dsPath };
 
     try {
-      const tblName = await dbc.getTableName(dsPath);
+      const baseRep = (baseQuery as any)?._rep;
+      const fallbackTbl =
+        baseRep?.operator === "table" && typeof baseRep.tableName === "string"
+          ? baseRep.tableName
+          : typeof (baseQuery as any)?.tableName === "string"
+            ? (baseQuery as any).tableName
+            : "";
+      const tblName =
+        typeof dbc.getTableName === "function"
+          ? await dbc.getTableName(dsPath)
+          : fallbackTbl;
+      if (!tblName) {
+        loadingTargetRef.current = null;
+        return;
+      }
       if (!isMountedRef.current || distinctReqSeqRef.current !== reqId) return;
       const vals = await getOrLoadDistinctValues(
         dbc,
@@ -713,7 +754,7 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
         loadingTargetRef.current = null;
       }
     }
-  }, [columnId, dbc, dsPath]);
+  }, [columnId, dbc, dsPath, baseQuery]);
 
   /* validate row and notify if valid */
   const handleUpdate = (
@@ -896,12 +937,29 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     }),
   };
 
+  const colSelectId = `pulex-filter-col-${rowId}`;
+  const opSelectId = `pulex-filter-op-${rowId}`;
+  const validationId = `pulex-filter-val-${rowId}`;
+  const rowValidationMsg =
+    columnId != null &&
+    op != null &&
+    reltab.opIsBinary(op) &&
+    (value == null ||
+      value === "" ||
+      (Array.isArray(value) && value.length === 0))
+      ? "Enter a value for this filter condition."
+      : null;
+
   const colSelect = (
     <div
       className="filter-row-col-select"
       style={{ width: "220px", minWidth: "170px", flex: "0 0 auto" }}
     >
+      <label htmlFor={colSelectId} className="sr-only">
+        Filter column
+      </label>
       <Select<ColumnSelectOption>
+        inputId={colSelectId}
         className="filter-col-search-select"
         classNamePrefix="filter-col-search"
         value={selectedColOpt}
@@ -990,7 +1048,12 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   const opVal = op === null ? "" : op;
   const opSelect = (
     <div className="bp4-select filter-row-op-select">
+      <label htmlFor={opSelectId} className="sr-only">
+        Filter operator
+      </label>
       <select
+        id={opSelectId}
+        aria-label="Filter operator"
         value={opVal}
         disabled={opDisabled}
         onChange={(event) => handleOpSelect(event)}
@@ -1078,11 +1141,24 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
         <span className="bp4-icon bp4-icon-drag-handle-vertical" />
       </div>
 
-      <div className="filter-editor-row-predicate">
+      <div
+        className="filter-editor-row-predicate"
+        aria-describedby={rowValidationMsg ? validationId : undefined}
+      >
         {colSelect}
         {opSelect}
         {valInput}
       </div>
+
+      {rowValidationMsg && (
+        <span
+          id={validationId}
+          className="pulex-inline-validation"
+          role="alert"
+        >
+          {rowValidationMsg}
+        </span>
+      )}
 
       <div className="filter-row-actions">
         <Button
@@ -1090,6 +1166,7 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
           icon="cross"
           small
           intent="danger"
+          aria-label="Delete condition"
           title="Delete condition"
           onClick={(e: any) => {
             e.stopPropagation();

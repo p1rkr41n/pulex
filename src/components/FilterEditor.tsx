@@ -4,6 +4,16 @@ import { AppState } from "../AppState";
 import { Button, Spinner, Intent } from "@blueprintjs/core";
 import { FilterEditorRow } from "./FilterEditorRow";
 import { KeyBadge } from "./KeyBadge";
+import { TuiContextMenuShell, TuiContextMenuItem } from "./TuiContextMenuShell";
+import { pushUndoToast } from "./BackgroundJobStack";
+import {
+  checkPresetSchemaCompatibility,
+  exportFilterPresetsJson,
+  getAllFilterPresets,
+  importFilterPresetsJson,
+  saveUserFilterPreset,
+  suggestPresetNameFromSql,
+} from "../utils/filterPresets";
 import { registerZoneActions } from "../keyboardNav";
 import { StateRef } from "oneref";
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
@@ -746,6 +756,25 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const queryStartRef = useRef<number>(performance.now());
   const [latency, setLatency] = useState<number>(1.2);
+  const [presetsMenuOpen, setPresetsMenuOpen] = useState<boolean>(false);
+  const [presetsMenuPos, setPresetsMenuPos] = useState<{ x: number; y: number }>({
+    x: 16,
+    y: 240,
+  });
+  const [presetsVersion, setPresetsVersion] = useState<number>(0);
+  const presetsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [savePresetOpen, setSavePresetOpen] = useState<boolean>(false);
+  const [savePresetName, setSavePresetName] = useState<string>("");
+  const [presetImportText, setPresetImportText] = useState<string>("");
+  const [importPresetOpen, setImportPresetOpen] = useState<boolean>(false);
+  const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
+  const [syntaxHelpOpen, setSyntaxHelpOpen] = useState<boolean>(false);
+  const [lastClearedFilter, setLastClearedFilter] = useState<{
+    rootGroup: FilterGroupNode;
+    rawSqlText: string;
+    viewMode: "tree" | "raw";
+    filterExp: FilterExp;
+  } | null>(null);
 
   const queryView = appState.viewState?.queryView;
   const totalRows = queryView?.baseRowCount ?? 0;
@@ -1005,8 +1034,51 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
     onDone();
   };
 
+  const handleUndoClear = useCallback(() => {
+    setLastClearedFilter((prev) => {
+      if (!prev) return null;
+      setRootGroup(prev.rootGroup);
+      setRawSqlText(prev.rawSqlText);
+      setViewMode(prev.viewMode);
+      onDraftSqlChange?.(prev.rawSqlText);
+      onQueryChange(prev.filterExp);
+      if (liveUpdate) {
+        onApply(prev.filterExp);
+      }
+      return null;
+    });
+  }, [liveUpdate, onApply, onDraftSqlChange, onQueryChange]);
+
   const handleClearAll = () => {
     queryStartRef.current = performance.now();
+    const hadConditions =
+      Boolean(rawSqlText.trim()) ||
+      Boolean(previewSql && previewSql.trim()) ||
+      rootGroup.children.some((c) => c.type === "group" || c.relExp != null);
+
+    if (hadConditions) {
+      const snapshot = {
+        rootGroup,
+        rawSqlText,
+        viewMode,
+        filterExp: currentFE,
+      };
+      setLastClearedFilter(snapshot);
+      pushUndoToast({
+        message: "Filter cleared",
+        actionLabel: "Undo",
+        onAction: () => {
+          setRootGroup(snapshot.rootGroup);
+          setRawSqlText(snapshot.rawSqlText);
+          setViewMode(snapshot.viewMode);
+          onDraftSqlChange?.(snapshot.rawSqlText);
+          onQueryChange(snapshot.filterExp);
+          setLastClearedFilter(null);
+        },
+        kind: "undo",
+      });
+    }
+
     if (viewMode === "raw") {
       setRawSqlText("");
       onDraftSqlChange?.("");
@@ -1131,10 +1203,38 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
     handleApply();
   };
 
-  // Keyboard navigation & Escape key listener
+  // Keyboard navigation, Ctrl+Z undo clear & Escape key listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        if (lastClearedFilter) {
+          const activeEl =
+            typeof document !== "undefined"
+              ? (document.activeElement as HTMLElement | null)
+              : null;
+          const tag = activeEl?.tagName?.toUpperCase() || "";
+          const isStandardEditable =
+            tag === "INPUT" ||
+            tag === "TEXTAREA" ||
+            Boolean(activeEl && (activeEl as any).isContentEditable);
+          const isEmptyRawTextarea =
+            viewMode === "raw" &&
+            rawSqlTextareaRef.current != null &&
+            activeEl === rawSqlTextareaRef.current &&
+            rawSqlText.trim() === "";
+          if (!isStandardEditable || isEmptyRawTextarea) {
+            e.preventDefault();
+            handleUndoClear();
+            return;
+          }
+        }
+      }
+
       if (e.key === "Escape") {
+        if (presetsMenuOpen) {
+          setPresetsMenuOpen(false);
+          return;
+        }
         if (selectedId) {
           setSelectedId(null);
         } else {
@@ -1167,7 +1267,161 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedId, viewMode, handleSequentialMove, onCancel]);
+  }, [
+    selectedId,
+    viewMode,
+    handleSequentialMove,
+    onCancel,
+    lastClearedFilter,
+    handleUndoClear,
+    presetsMenuOpen,
+    rawSqlText,
+  ]);
+
+  const rawSqlValidation = useMemo(() => {
+    if (viewMode !== "raw") return null;
+    const text = rawSqlText.trim();
+    if (!text) return null;
+    if (/^where\s+/i.test(text)) {
+      return 'Omit the leading "WHERE" keyword; enter only the predicate condition.';
+    }
+    let singleQuotes = 0;
+    let parenBalance = 0;
+    let inSingleQuote = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === "'") {
+        if (inSingleQuote && text[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        inSingleQuote = !inSingleQuote;
+        singleQuotes++;
+      } else if (!inSingleQuote) {
+        if (ch === "(") parenBalance++;
+        else if (ch === ")") parenBalance--;
+        if (parenBalance < 0) {
+          return "Unexpected closing parenthesis ')' in SQL predicate.";
+        }
+      }
+    }
+    if (singleQuotes % 2 !== 0) {
+      return "Unclosed string literal (missing closing single quote).";
+    }
+    if (parenBalance > 0) {
+      return "Unclosed parenthesis '(' in SQL predicate.";
+    }
+    return null;
+  }, [viewMode, rawSqlText]);
+
+  const presetMenuItems: TuiContextMenuItem[] = useMemo(() => {
+    const allPresets = getAllFilterPresets();
+    const items: TuiContextMenuItem[] = allPresets.map((preset) => {
+      const compat = checkPresetSchemaCompatibility(preset, schema);
+      const missingText =
+        !compat.compatible && compat.missingCols.length > 0
+          ? `Missing columns: ${compat.missingCols.join(", ")}`
+          : undefined;
+      return {
+        id: `preset-${preset.id}`,
+        label: preset.name,
+        disabled: !compat.compatible,
+        disabledReason: missingText,
+        className: !compat.compatible ? "pulex-preset-incompatible" : undefined,
+        title: missingText || preset.sql,
+        onSelect: () => {
+          if (!compat.compatible) return;
+          setViewMode("raw");
+          setRawSqlText(preset.sql);
+          onDraftSqlChange?.(preset.sql);
+          const fe = new FilterExp("AND", [new RawSqlRelExp(preset.sql)]);
+          onApply(fe);
+          setPresetsMenuOpen(false);
+        },
+      };
+    });
+
+    items.push({
+      id: "preset-save-current",
+      label: "+ Save current filter as preset...",
+      dividerBefore: true,
+      disabled: !(displaySql && displaySql.trim().length > 0),
+      disabledReason: !(displaySql && displaySql.trim().length > 0)
+        ? "Enter a filter predicate first"
+        : undefined,
+      onSelect: () => {
+        const sql = (displaySql || rawSqlText || "").trim();
+        setSavePresetName(suggestPresetNameFromSql(sql));
+        setSavePresetOpen(true);
+        setImportPresetOpen(false);
+        setPresetsMenuOpen(false);
+      },
+    });
+
+    items.push({
+      id: "preset-export-json",
+      label: "Export presets JSON",
+      onSelect: () => {
+        const json = exportFilterPresetsJson();
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(json).catch(() => {});
+          setPresetFeedback("Exported presets JSON to clipboard.");
+        }
+        setPresetsMenuOpen(false);
+      },
+    });
+
+    items.push({
+      id: "preset-import-json",
+      label: "Import presets JSON...",
+      onSelect: () => {
+        setImportPresetOpen(true);
+        setSavePresetOpen(false);
+        setPresetsMenuOpen(false);
+      },
+    });
+
+    return items;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schema, displaySql, rawSqlText, presetsVersion, onApply, onDraftSqlChange]);
+
+  const handleOpenPresetsMenu = () => {
+    if (!presetsMenuOpen && presetsBtnRef.current?.getBoundingClientRect) {
+      const rect = presetsBtnRef.current.getBoundingClientRect();
+      setPresetsMenuPos({
+        x: Math.max(8, Math.round(rect.left)),
+        y: Math.max(8, Math.round(rect.bottom + 4)),
+      });
+    }
+    setPresetsMenuOpen((v) => !v);
+  };
+
+  const handleSavePresetSubmit = () => {
+    const sql = (displaySql || rawSqlText || "").trim();
+    if (!sql) return;
+    const name = savePresetName.trim() || suggestPresetNameFromSql(sql);
+    saveUserFilterPreset({
+      name,
+      sql,
+    });
+    setPresetsVersion((v) => v + 1);
+    setSavePresetOpen(false);
+    setPresetFeedback(`Saved preset "${name}".`);
+  };
+
+  const handleImportPresetsSubmit = () => {
+    const res = importFilterPresetsJson(presetImportText);
+    if (res.imported.length > 0) {
+      setPresetsVersion((v) => v + 1);
+      setImportPresetOpen(false);
+      setPresetImportText("");
+      setPresetFeedback(`Imported ${res.imported.length} filter preset(s).`);
+    } else {
+      setPresetFeedback(
+        res.errors?.[0] || "No valid presets found in JSON."
+      );
+    }
+  };
 
   return (
     <form className="filter-editor" onSubmit={handleFormSubmit}>
@@ -1218,6 +1472,31 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             </span>
           </label>
 
+          <Button
+            type="button"
+            elementRef={presetsBtnRef}
+            className="bp4-minimal pulex-presets-btn"
+            small
+            aria-haspopup="menu"
+            aria-expanded={presetsMenuOpen}
+            title="Saved DFIR and custom filter presets"
+            onClick={handleOpenPresetsMenu}
+          >
+            ★ Presets ▾
+          </Button>
+
+          <Button
+            type="button"
+            className="bp4-minimal pulex-syntax-help-btn"
+            small
+            aria-expanded={syntaxHelpOpen}
+            aria-controls="pulex-syntax-help-disclosure"
+            title="Toggle DuckDB SQL WHERE syntax reference"
+            onClick={() => setSyntaxHelpOpen((v) => !v)}
+          >
+            ? Syntax help
+          </Button>
+
           {incompleteCount > 0 && viewMode === "tree" && (
             <span
               className="filter-incomplete-warning"
@@ -1260,8 +1539,19 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
           )}
         </div>
 
-        {/* Toolbar right: Clear, Apply, Close aligned right */}
+        {/* Toolbar right: Undo Clear, Clear, Apply, Close aligned right */}
         <div className="filter-toolbar-right">
+          {lastClearedFilter && (
+            <Button
+              type="button"
+              className="bp4-minimal pulex-undo-clear-btn"
+              icon="undo"
+              small
+              text="Undo clear"
+              title="Restore previously cleared filter (Ctrl+Z)"
+              onClick={handleUndoClear}
+            />
+          )}
           <Button
             type="button"
             className="bp4-minimal filter-btn-clear"
@@ -1290,7 +1580,12 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
                 "play"
               )
             }
-            disabled={liveUpdate || applyState === "applying"}
+            aria-disabled={liveUpdate || applyState === "applying"}
+            aria-describedby={
+              liveUpdate || applyState === "applying"
+                ? "pulex-filter-apply-validation"
+                : undefined
+            }
             title={
               liveUpdate
                 ? "Live update is enabled (table updates automatically)"
@@ -1298,7 +1593,12 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
                 ? "Executing DuckDB query..."
                 : "Apply filter to main table (Ctrl+Enter)"
             }
-            onClick={handleApply}
+            onClick={() => {
+              if (liveUpdate || applyState === "applying") {
+                return;
+              }
+              handleApply();
+            }}
           >
             <span>
               {applyState === "applied"
@@ -1309,6 +1609,17 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             </span>{" "}
             <KeyBadge keys="Ctrl+↵" group="transform" zone="filter" />
           </Button>
+          {(liveUpdate || applyState === "applying") && (
+            <span
+              id="pulex-filter-apply-validation"
+              className="pulex-inline-validation"
+              role="status"
+            >
+              {liveUpdate
+                ? "Live update active; changes apply automatically."
+                : "Executing DuckDB query..."}
+            </span>
+          )}
           <Button
             type="button"
             className="bp4-minimal filter-btn-close"
@@ -1319,8 +1630,110 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         </div>
       </div>
 
+      <TuiContextMenuShell
+        isOpen={presetsMenuOpen}
+        x={presetsMenuPos.x}
+        y={presetsMenuPos.y}
+        ariaLabel="Filter presets menu"
+        items={presetMenuItems}
+        onClose={() => setPresetsMenuOpen(false)}
+        restoreFocusRef={presetsBtnRef}
+        className="pulex-presets-menu"
+      />
+
+      {savePresetOpen && (
+        <div className="pulex-preset-save-inline">
+          <label htmlFor="pulex-preset-name-input">Preset name:</label>
+          <input
+            id="pulex-preset-name-input"
+            type="text"
+            className="bp4-input bp4-small"
+            value={savePresetName}
+            onChange={(e) => setSavePresetName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleSavePresetSubmit();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setSavePresetOpen(false);
+              }
+            }}
+          />
+          <Button
+            type="button"
+            small
+            intent={Intent.PRIMARY}
+            text="Save"
+            onClick={handleSavePresetSubmit}
+          />
+          <Button
+            type="button"
+            small
+            minimal
+            text="Cancel"
+            onClick={() => setSavePresetOpen(false)}
+          />
+        </div>
+      )}
+
+      {importPresetOpen && (
+        <div className="pulex-preset-save-inline">
+          <label htmlFor="pulex-preset-import-input">Paste presets JSON:</label>
+          <input
+            id="pulex-preset-import-input"
+            type="text"
+            className="bp4-input bp4-small"
+            placeholder='[{"name":"...","sql":"..."}]'
+            value={presetImportText}
+            onChange={(e) => setPresetImportText(e.target.value)}
+          />
+          <Button
+            type="button"
+            small
+            intent={Intent.PRIMARY}
+            text="Import"
+            onClick={handleImportPresetsSubmit}
+          />
+          <Button
+            type="button"
+            small
+            minimal
+            text="Cancel"
+            onClick={() => setImportPresetOpen(false)}
+          />
+        </div>
+      )}
+
+      {presetFeedback && (
+        <div className="pulex-preset-feedback" role="status" aria-live="polite">
+          <span>{presetFeedback}</span>
+          <Button
+            type="button"
+            small
+            minimal
+            icon="cross"
+            aria-label="Dismiss preset notice"
+            onClick={() => setPresetFeedback(null)}
+          />
+        </div>
+      )}
+
+      {syntaxHelpOpen && (
+        <div
+          id="pulex-syntax-help-disclosure"
+          className="pulex-syntax-help-disclosure"
+        >
+          <strong>SQL WHERE syntax guide:</strong>{" "}
+          <code>Channel = &apos;Security&apos; AND EventID IN (4624, 4625)</code>,{" "}
+          <code>CommandLine ILIKE &apos;%-enc%&apos;</code>,{" "}
+          <code>UtcTime &gt;= &apos;2024-01-01&apos;</code>. Omit the leading{" "}
+          <code>WHERE</code> keyword.
+        </div>
+      )}
+
       {queryError && (
-        <div className="filter-editor-error-banner">
+        <div className="filter-editor-error-banner" role="alert">
           <span>
             <strong>Query Error:</strong> {queryError}
           </span>
@@ -1328,6 +1741,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             type="button"
             className="bp4-minimal bp4-small"
             icon="cross"
+            aria-label="Dismiss query error"
             onClick={() => setQueryError(null)}
           />
         </div>
@@ -1336,9 +1750,17 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
       {/* Main View Area: Either Raw SQL textarea pane or Tree View scroll pane */}
       {viewMode === "raw" ? (
         <div className="filter-raw-sql-pane">
+          <label htmlFor="pulex-raw-sql-textarea" className="sr-only">
+            SQL WHERE predicate
+          </label>
           <textarea
+            id="pulex-raw-sql-textarea"
             ref={rawSqlTextareaRef}
             className="filter-raw-sql-textarea"
+            aria-invalid={rawSqlValidation ? true : undefined}
+            aria-describedby={
+              rawSqlValidation ? "pulex-raw-sql-validation" : undefined
+            }
             value={rawSqlText}
             placeholder="Enter raw SQL WHERE predicate (e.g. Channel = 'Microsoft-Windows-Sysmon/Operational' AND EventID IN (1, 3, 11))..."
             onChange={(e) => {
@@ -1352,6 +1774,15 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
               }
             }}
           />
+          {rawSqlValidation && (
+            <div
+              id="pulex-raw-sql-validation"
+              className="pulex-inline-validation"
+              role="alert"
+            >
+              {rawSqlValidation}
+            </div>
+          )}
         </div>
       ) : (
         <div className="filter-editor-scroll-pane">

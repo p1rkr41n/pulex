@@ -4,11 +4,14 @@
 //! - Thread-safe access via Arc<RwLock<...>> on Tokio async runtime.
 //! - Hosts configuration, portable environment paths, and engine stubs ready for M3-M5.
 
+use crate::engine::duckdb_pool::InterruptHandle;
 use crate::engine::DuckDbEnginePool;
+use crate::ingest::scheduler::CancellationToken;
 use crate::portable::{save_config, ToadConfig};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -74,6 +77,31 @@ pub fn persist_derived_views_atomic(
     Ok(())
 }
 
+/// Cancellation handle for an active background/async file export job
+#[derive(Clone, Debug)]
+pub struct ExportCancelHandle {
+    pub job_id: String,
+    pub token: CancellationToken,
+    pub interrupt: InterruptHandle,
+    pub in_flight: Arc<AtomicBool>,
+    pub event_emitted: Arc<AtomicBool>,
+    pub tmp_path: PathBuf,
+    pub target_path: PathBuf,
+    pub file_name: String,
+    pub format: String,
+    pub started_at_ms: u64,
+}
+
+impl ExportCancelHandle {
+    /// Cancel this export job cooperatively and interrupt DuckDB if currently executing on `query_con`.
+    pub fn cancel(&self) {
+        self.token.cancel();
+        if self.in_flight.load(Ordering::SeqCst) {
+            self.interrupt.interrupt();
+        }
+    }
+}
+
 /// Core thread-safe application state managed by Tauri runtime
 pub struct AppState {
     pub portable_dir: PathBuf,
@@ -84,6 +112,7 @@ pub struct AppState {
     pub ingest_queue: Arc<RwLock<IngestionScheduler>>,
     pub derived_views: Arc<RwLock<HashMap<String, DerivedViewSpec>>>,
     pub view_parquet_paths: Arc<RwLock<HashMap<String, PathBuf>>>,
+    pub active_export_tokens: Arc<RwLock<HashMap<String, ExportCancelHandle>>>,
 }
 
 impl AppState {
@@ -152,6 +181,7 @@ impl AppState {
             ingest_queue: Arc::new(RwLock::new(scheduler)),
             derived_views: Arc::new(RwLock::new(initial_derived)),
             view_parquet_paths: Arc::new(RwLock::new(HashMap::new())),
+            active_export_tokens: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -294,6 +324,78 @@ impl AppState {
             map.remove(k);
         }
         stale_views
+    }
+
+    /// Register an active export cancellation handle keyed by `job_id`.
+    pub async fn register_export_handle(&self, handle: ExportCancelHandle) {
+        let mut map = self.active_export_tokens.write().await;
+        map.insert(handle.job_id.clone(), handle);
+    }
+
+    /// Unregister an export cancellation handle once finished, failed, or cancelled.
+    pub async fn unregister_export_handle(&self, job_id: &str) -> Option<ExportCancelHandle> {
+        let mut map = self.active_export_tokens.write().await;
+        map.remove(job_id)
+    }
+
+    /// Collect matching active export handles (either specific `job_id`, or all active jobs if `None`).
+    pub async fn get_matching_export_handles(
+        &self,
+        job_id: Option<&str>,
+    ) -> Vec<ExportCancelHandle> {
+        let map = self.active_export_tokens.read().await;
+        match job_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => map.get(id).cloned().into_iter().collect(),
+            None => map.values().cloned().collect(),
+        }
+    }
+
+    /// Synchronously cancel all active exports, wait briefly (up to ~400ms) for in-flight
+    /// DuckDB `COPY` workers to release OS file handles, remove their `.tmp` artifacts, and
+    /// return the deduplicated parent directories of all active export targets.
+    pub fn sweep_active_exports_on_exit(&self) -> Vec<PathBuf> {
+        let mut handles = Vec::new();
+        for attempt in 0..10 {
+            if let Ok(mut map) = self.active_export_tokens.try_write() {
+                handles = map.drain().map(|(_, h)| h).collect();
+                break;
+            }
+            if attempt < 9 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        if handles.is_empty() {
+            return Vec::new();
+        }
+
+        let mut export_dirs_set: HashSet<PathBuf> = HashSet::new();
+        for handle in &handles {
+            if let Some(parent) = handle.tmp_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    export_dirs_set.insert(parent.to_path_buf());
+                }
+            }
+            if let Some(parent) = handle.target_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    export_dirs_set.insert(parent.to_path_buf());
+                }
+            }
+            handle.cancel();
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        for handle in &handles {
+            while handle.in_flight.load(Ordering::Acquire) {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = std::fs::remove_file(&handle.tmp_path);
+        }
+
+        export_dirs_set.into_iter().collect()
     }
 
     /// Retrieve or lazily initialize the DuckDB Engine Pool
@@ -573,5 +675,78 @@ mod tests {
         assert!(disk_map.is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_sweep_active_exports_on_exit_waits_for_inflight_release_and_returns_dirs() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "pulex_test_exit_sweep_{}",
+            std::process::id()
+        ));
+        let portable_dir = base_dir.join("portable");
+        let export_dir = base_dir.join("exports");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&portable_dir).unwrap();
+        std::fs::create_dir_all(&export_dir).unwrap();
+
+        let state = AppState::new(portable_dir, ToadConfig::default());
+        let target_path = export_dir.join("report.csv");
+        let tmp_path = export_dir.join("report.csv.pulex_export_1_j1.tmp");
+        std::fs::write(&target_path, "keep-me").unwrap();
+        let locked_file = std::fs::File::create(&tmp_path).unwrap();
+
+        let token = CancellationToken::new();
+        let in_flight = Arc::new(AtomicBool::new(true));
+        let handle = ExportCancelHandle {
+            job_id: "j1".to_string(),
+            token: token.clone(),
+            interrupt: InterruptHandle::default(),
+            in_flight: in_flight.clone(),
+            event_emitted: Arc::new(AtomicBool::new(false)),
+            tmp_path: tmp_path.clone(),
+            target_path: target_path.clone(),
+            file_name: "report.csv".to_string(),
+            format: "csv".to_string(),
+            started_at_ms: 1,
+        };
+
+        {
+            let mut map = state.active_export_tokens.blocking_write();
+            map.insert("j1".to_string(), handle);
+        }
+
+        // Simulate a blocking COPY worker holding the OS file handle until token cancels
+        let worker_token = token.clone();
+        let worker_in_flight = in_flight.clone();
+        let worker = std::thread::spawn(move || {
+            let _held = locked_file;
+            while !worker_token.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            drop(_held);
+            worker_in_flight.store(false, Ordering::Release);
+        });
+
+        let dirs = state.sweep_active_exports_on_exit();
+        let _ = worker.join();
+
+        assert!(token.is_cancelled(), "Exit sweep must cancel active export token");
+        assert!(
+            dirs.contains(&export_dir),
+            "Exit sweep must collect parent directory of active export target"
+        );
+        assert!(
+            !tmp_path.exists(),
+            "Exit sweep must wait for in_flight release and remove .tmp file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target_path).unwrap(),
+            "keep-me",
+            "Pre-existing target file must remain untouched"
+        );
+        assert!(state.active_export_tokens.blocking_read().is_empty());
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

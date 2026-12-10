@@ -32,6 +32,11 @@ export interface TuiKeymapSection {
 export type KeyBadgeMode = "smart" | "always" | "hidden";
 
 export const KEY_BADGE_MODE_STORAGE_KEY = "pulex-key-badges-mode";
+export const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = "pulex-single-key-shortcuts";
+export const INTERFACE_DENSITY_STORAGE_KEY = "pulex-interface-density";
+export const REDUCE_MOTION_STORAGE_KEY = "pulex-reduce-motion";
+
+export type InterfaceDensity = "compact" | "comfortable";
 
 export type ZoneActionHandler = (e: KeyboardEvent) => boolean | void;
 
@@ -105,6 +110,8 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
       { keys: "j k h l / Arrows", description: "Navigate rows, columns, or list items" },
       { keys: "gg / G", description: "Jump to first / last row on page" },
       { keys: "gt / gT / gx", description: "Next tab / prev tab / close active tab" },
+      { keys: "Ctrl+Shift+T / D", description: "Reopen closed tab / duplicate active tab" },
+      { keys: "Ctrl+Shift+PgUp/Dn", description: "Move active tab left or right" },
       { keys: "Enter", description: "Inspect active row or activate item" },
       { keys: "[ ] / { }", description: "Prev / next page, or first / last page" },
       { keys: "y / Y", description: "Copy active cell / copy row as JSON" },
@@ -118,7 +125,7 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
       { keys: "2 / Alt+2", description: "Open and focus Pivot & Columns sidebar" },
       { keys: "3 / Alt+3", description: "Open and focus Parse Columns sidebar" },
       { keys: "p / g p", description: "Parse active grid column" },
-      { keys: "/ / g f", description: "Open Filter bar / jump to Raw SQL" },
+      { keys: "/ / Alt+5 / Alt+/", description: "Open Filter bar / jump to Raw SQL" },
       { keys: "Ctrl+Enter", description: "Apply active Filter or Parse rules" },
       { keys: "Space", description: "Toggle checkbox or column selection" },
     ],
@@ -129,6 +136,8 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
     group: "system",
     items: [
       { keys: "4 / Alt+4", description: "Open and focus Settings sidebar" },
+      { keys: "Ctrl+K", description: "Open Command Palette" },
+      { keys: "F6 / Shift+F6", description: "Cycle focus across workspace zones" },
       { keys: "f / Alt+F", description: "Trigger spatial key hints (active zone first)" },
       { keys: "? / Alt+?", description: "Toggle full keyboard shortcuts overlay" },
       { keys: "t", description: "Toggle Light / Dark theme (in Settings)" },
@@ -238,6 +247,245 @@ export function subscribeKeyBadgeMode(listener: (mode: KeyBadgeMode) => void): (
   return () => {
     keyBadgeModeListeners.delete(listener);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Single-Key Shortcuts Guard Store (WCAG 2.1.4)
+// ---------------------------------------------------------------------------
+
+let singleKeyShortcutsFallback = true;
+let singleKeyStorageFailed = false;
+const singleKeyShortcutsListeners = new Set<(enabled: boolean) => void>();
+
+export function isSingleKeyShortcutsEnabled(): boolean {
+  if (singleKeyStorageFailed) {
+    return singleKeyShortcutsFallback;
+  }
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
+      const raw = localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
+      if (raw === "false" || raw === "0") {
+        return false;
+      }
+      if (raw === "true" || raw === "1") {
+        return true;
+      }
+      return true;
+    }
+  } catch {
+    // Fall back to in-memory cache
+  }
+  return singleKeyShortcutsFallback;
+}
+
+export function setSingleKeyShortcutsEnabled(enabled: boolean): void {
+  const normalized = Boolean(enabled);
+  const prev = isSingleKeyShortcutsEnabled();
+  singleKeyShortcutsFallback = normalized;
+  singleKeyStorageFailed = false;
+  if (!normalized) {
+    clearPendingChord();
+  }
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
+      localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, normalized ? "true" : "false");
+    }
+  } catch {
+    singleKeyStorageFailed = true;
+  }
+  if (prev !== normalized) {
+    for (const listener of singleKeyShortcutsListeners) {
+      try {
+        listener(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+}
+
+export function subscribeSingleKeyShortcuts(
+  listener: (enabled: boolean) => void
+): () => void {
+  singleKeyShortcutsListeners.add(listener);
+  return () => {
+    singleKeyShortcutsListeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Interface Density Store (WCAG 2.5.5 AAA 44px Mode)
+// ---------------------------------------------------------------------------
+
+let interfaceDensityFallback: InterfaceDensity = "compact";
+let interfaceDensityStorageFailed = false;
+const interfaceDensityListeners = new Set<(density: InterfaceDensity) => void>();
+
+export function applyInterfaceDensityClass(density: InterfaceDensity): void {
+  if (typeof document === "undefined") return;
+  const isComfortable = density === "comfortable";
+  const targets = [document.documentElement, document.body];
+  for (const el of targets) {
+    if (el?.classList) {
+      if (isComfortable) {
+        el.classList.add("pulex-density-comfortable");
+      } else {
+        el.classList.remove("pulex-density-comfortable");
+      }
+    }
+  }
+}
+
+export function getInterfaceDensity(): InterfaceDensity {
+  if (interfaceDensityStorageFailed) {
+    return interfaceDensityFallback;
+  }
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
+      const raw = localStorage.getItem(INTERFACE_DENSITY_STORAGE_KEY);
+      if (raw === "comfortable" || raw === "compact") {
+        return raw;
+      }
+      return "compact";
+    }
+  } catch {
+    // Fall back to in-memory cache
+  }
+  return interfaceDensityFallback;
+}
+
+export function setInterfaceDensity(density: InterfaceDensity): void {
+  const normalized: InterfaceDensity =
+    density === "comfortable" ? "comfortable" : "compact";
+  const prev = getInterfaceDensity();
+  interfaceDensityFallback = normalized;
+  interfaceDensityStorageFailed = false;
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
+      localStorage.setItem(INTERFACE_DENSITY_STORAGE_KEY, normalized);
+    }
+  } catch {
+    interfaceDensityStorageFailed = true;
+  }
+  applyInterfaceDensityClass(normalized);
+  if (prev !== normalized) {
+    for (const listener of interfaceDensityListeners) {
+      try {
+        listener(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+}
+
+export function subscribeInterfaceDensity(
+  listener: (density: InterfaceDensity) => void
+): () => void {
+  interfaceDensityListeners.add(listener);
+  return () => {
+    interfaceDensityListeners.delete(listener);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reduce Motion Store (WCAG 2.3.3)
+// ---------------------------------------------------------------------------
+
+let reduceMotionFallback: boolean | null = null;
+let reduceMotionStorageFailed = false;
+const reduceMotionListeners = new Set<(enabled: boolean) => void>();
+
+function getPrefersReducedMotionDefault(): boolean {
+  try {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      return Boolean(window.matchMedia("(prefers-reduced-motion: reduce)")?.matches);
+    }
+  } catch {
+    // Ignore matchMedia errors
+  }
+  return false;
+}
+
+export function applyReduceMotionClass(enabled: boolean): void {
+  if (typeof document === "undefined") return;
+  if (document.documentElement?.classList) {
+    if (enabled) {
+      document.documentElement.classList.add("pulex-reduced-motion");
+    } else {
+      document.documentElement.classList.remove("pulex-reduced-motion");
+    }
+  }
+  if (document.body?.classList) {
+    if (enabled) {
+      document.body.classList.add("pulex-reduce-motion");
+    } else {
+      document.body.classList.remove("pulex-reduce-motion");
+    }
+  }
+}
+
+export function isReduceMotionEnabled(): boolean {
+  if (reduceMotionStorageFailed && reduceMotionFallback !== null) {
+    return reduceMotionFallback;
+  }
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
+      const raw = localStorage.getItem(REDUCE_MOTION_STORAGE_KEY);
+      if (raw === "true" || raw === "1") {
+        return true;
+      }
+      if (raw === "false" || raw === "0") {
+        return false;
+      }
+      return getPrefersReducedMotionDefault();
+    }
+  } catch {
+    // Fall back to in-memory cache
+  }
+  return reduceMotionFallback ?? getPrefersReducedMotionDefault();
+}
+
+export function setReduceMotionEnabled(enabled: boolean): void {
+  const normalized = Boolean(enabled);
+  const prev = isReduceMotionEnabled();
+  reduceMotionFallback = normalized;
+  reduceMotionStorageFailed = false;
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
+      localStorage.setItem(REDUCE_MOTION_STORAGE_KEY, normalized ? "true" : "false");
+    }
+  } catch {
+    reduceMotionStorageFailed = true;
+  }
+  applyReduceMotionClass(normalized);
+  if (prev !== normalized) {
+    for (const listener of reduceMotionListeners) {
+      try {
+        listener(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+}
+
+export function subscribeReduceMotion(
+  listener: (enabled: boolean) => void
+): () => void {
+  reduceMotionListeners.add(listener);
+  return () => {
+    reduceMotionListeners.delete(listener);
+  };
+}
+
+if (typeof document !== "undefined") {
+  try {
+    applyInterfaceDensityClass(getInterfaceDensity());
+    applyReduceMotionClass(isReduceMotionEnabled());
+  } catch {
+    // Ignore early DOM initialization errors
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +816,11 @@ export function isModalDialogOpen(): boolean {
     return true;
   }
   if (typeof document.querySelector === "function") {
-    return Boolean(document.querySelector(".bp4-dialog"));
+    return Boolean(
+      document.querySelector(
+        '.bp4-dialog, .pulex-tui-modal-shell, [data-zone="modal"], [aria-modal="true"]'
+      )
+    );
   }
   return false;
 }
@@ -1001,6 +1253,82 @@ function closeCurrentActiveTab(stateRef: StateRef<AppState>): void {
   }
 }
 
+export function moveActiveTabRelative(
+  stateRef: StateRef<AppState>,
+  direction: "left" | "right"
+): boolean {
+  const st = safeGetAppState(stateRef);
+  if (!st) return false;
+  const typed = st as unknown as AppStateWithTabs;
+  const activeTabId =
+    typed.activeTabId !== undefined
+      ? typed.activeTabId
+      : (((st as unknown as { get?: (k: string) => unknown }).get?.("activeTabId") as
+          | string
+          | null) ?? null);
+  const moveFn = (
+    actions as unknown as {
+      moveTab?: (sr: StateRef<AppState>, tabId: string, dir: "left" | "right") => boolean;
+    }
+  ).moveTab;
+  if (activeTabId && typeof moveFn === "function") {
+    return moveFn(stateRef, activeTabId, direction);
+  }
+  return false;
+}
+
+export function cycleFocusZone(
+  stateRef: StateRef<AppState>,
+  reverse: boolean = false,
+  callbacks?: TuiKeyCallbacks
+): FocusZone {
+  const st = safeGetAppState(stateRef);
+  const zones: FocusZone[] = [];
+
+  const activity = st?.activity;
+  if (activity === "DataSource") zones.push("projects");
+  else if (activity === "Pivot") zones.push("pivot");
+  else if (activity === "Parse") zones.push("parse");
+  else if (activity === "Settings") zones.push("settings");
+
+  zones.push("grid");
+
+  const filterOpen =
+    callbacks?.isFilterOpen?.() ??
+    (typeof document !== "undefined" &&
+      Boolean(
+        document.querySelector('[data-pulex-zone="filter"]:not(.footer-collapsed)')
+      ));
+  if (filterOpen) {
+    zones.push("filter");
+  }
+
+  const detailOpen =
+    callbacks?.isDetailOpen?.() ??
+    (typeof document !== "undefined" &&
+      Boolean(document.querySelector('[data-pulex-zone="detail"]')));
+  if (detailOpen) {
+    zones.push("detail");
+  }
+
+  const cur = getFocusZone();
+  const curIdx = zones.indexOf(cur);
+  const delta = reverse ? -1 : 1;
+  const nextIdx =
+    curIdx < 0
+      ? 0
+      : (curIdx + delta + zones.length) % zones.length;
+  const nextZone = zones[nextIdx] ?? "grid";
+
+  setFocusZone(nextZone);
+  if (nextZone === "grid") {
+    getGridNavController()?.focusGrid();
+  } else {
+    focusFirstInZone(nextZone);
+  }
+  return nextZone;
+}
+
 function openSidebarZone(zone: FocusZone, stateRef: StateRef<AppState>): void {
   const activity = ZONE_TO_ACTIVITY[zone];
   if (activity && stateRef) {
@@ -1087,6 +1415,15 @@ export function handleTuiKeyDown(
     return false;
   }
 
+  // 2b. F6 / Shift+F6 -> Cycle focus across workspace zones (always active)
+  if (!hasMod && !e.altKey && (key === "F6" || code === "F6")) {
+    stopEvent(e);
+    if (!e.repeat) {
+      cycleFocusZone(stateRef, Boolean(e.shiftKey), callbacks);
+    }
+    return true;
+  }
+
   // 3. Esc Priority Chain (checked BEFORE isModalOpen for overlays)
   if (!hasMod && !e.altKey && (key === "Escape" || key === "Esc" || code === "Escape")) {
     if (isHintOverlayOpen()) {
@@ -1135,6 +1472,21 @@ export function handleTuiKeyDown(
 
   // 4. Always-available Alt+... shortcuts (strictly e.altKey && !ctrlKey && !metaKey)
   if (e.altKey && !hasMod) {
+    // Alt+Shift+ArrowLeft / Alt+Shift+ArrowRight -> Move active tab left / right
+    if (e.shiftKey && (key === "ArrowLeft" || code === "ArrowLeft")) {
+      stopEvent(e);
+      if (!e.repeat) {
+        moveActiveTabRelative(stateRef, "left");
+      }
+      return true;
+    }
+    if (e.shiftKey && (key === "ArrowRight" || code === "ArrowRight")) {
+      stopEvent(e);
+      if (!e.repeat) {
+        moveActiveTabRelative(stateRef, "right");
+      }
+      return true;
+    }
     // Check Alt+? before Alt+/
     if (key === "?" || (e.shiftKey && (code === "Slash" || key === "/"))) {
       stopEvent(e);
@@ -1143,7 +1495,7 @@ export function handleTuiKeyDown(
       }
       return true;
     }
-    if (!e.shiftKey && (key === "/" || code === "Slash")) {
+    if (!e.shiftKey && (key === "/" || code === "Slash" || key === "5" || code === "Digit5")) {
       stopEvent(e);
       if (!e.repeat) {
         openFilterZone(callbacks);
@@ -1210,8 +1562,13 @@ export function handleTuiKeyDown(
     return true;
   }
 
-  // 6. Normal-mode single keys
+  // 6. Normal-mode single keys (gated by WCAG 2.1.4 Single-Key Shortcuts toggle)
   if (hasMod || e.altKey) {
+    return false;
+  }
+
+  if (!isSingleKeyShortcutsEnabled()) {
+    clearPendingChord();
     return false;
   }
 

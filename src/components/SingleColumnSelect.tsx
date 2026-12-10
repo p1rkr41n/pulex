@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useId } from "react";
 import * as reltab from "reltab";
 
 export interface SingleColumnSelectProps {
@@ -16,6 +17,9 @@ export const SingleColumnSelect: React.FC<SingleColumnSelectProps> = ({
   disabled,
   onChange,
 }) => {
+  const selectId = useId();
+  const displayLabel = label || "Pivot tree leaf level";
+
   const renderColOption = (cid: string): JSX.Element => (
     <option key={cid} value={cid}>
       {schema.displayName(cid)}
@@ -34,12 +38,14 @@ export const SingleColumnSelect: React.FC<SingleColumnSelectProps> = ({
   );
   colOptions.unshift(noneOption);
   const propVal = value;
-  const selVal = propVal === null ? "__none" : propVal;
+  const selVal = propVal == null ? "__none" : propVal;
   return (
     <div className="pivot-leaf-select">
-      <label>Pivot Tree Leaf Level:</label>
+      <label htmlFor={selectId}>{displayLabel}:</label>
       <select
+        id={selectId}
         className="scs-select"
+        aria-label={displayLabel}
         disabled={disabled}
         value={selVal}
         onChange={onChange}

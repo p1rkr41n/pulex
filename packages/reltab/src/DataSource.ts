@@ -72,7 +72,6 @@ export interface DataSourceConnection {
     limit?: number,
     options?: EvalQueryOptions
   ): Promise<TableRep>;
-  rowCount(query: QueryExp, options?: EvalQueryOptions): Promise<number>;
 
   getTableSchema(tableName: string): Promise<Schema>;
 

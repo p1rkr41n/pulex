@@ -86,21 +86,20 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
         fontSize: "12px",
       }}
     >
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
-        <span>Extract from</span>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%", color: "var(--pulex-muted-text, #3f4f61)" }}>
+        <label htmlFor="minSourceSelect">Extract from</label>
         <select
           id="minSourceSelect"
           value={selectedCol}
           onChange={(e) => onSelectCol(e.target.value)}
           style={{
             backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)",
-            border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+            border: "1px solid var(--pulex-control-border, #64748b)",
             borderRadius: "4px",
             padding: "2px 8px",
             fontWeight: 600,
             color: "var(--md-sys-color-on-surface, #0f172a)",
             cursor: "pointer",
-            outline: "none",
             minWidth: 0,
             maxWidth: "100%",
           }}
@@ -109,20 +108,19 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             <option key={c} value={c}>{c}</option>
           ))}
         </select>
-        <span>using</span>
+        <label htmlFor="minFormatSelect">using</label>
         <select
           id="minFormatSelect"
           value={formatType}
           onChange={(e) => onFormatTypeChange(e.target.value as DialogFormatType)}
           style={{
             backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)",
-            border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+            border: "1px solid var(--pulex-control-border, #64748b)",
             borderRadius: "4px",
             padding: "2px 8px",
             fontWeight: 600,
             color: "var(--md-sys-color-on-surface, #0f172a)",
             cursor: "pointer",
-            outline: "none",
             minWidth: 0,
             maxWidth: "100%",
           }}
@@ -137,7 +135,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
         </select>
         {(formatType === "kv" || formatType === "space" || formatType === "raw" || formatType === "csv") && (
           <>
-            <span>split by</span>
+            <label htmlFor="minDelimInput">split by</label>
             <input
               type="text"
               id="minDelimInput"
@@ -146,18 +144,17 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
                 const val = e.target.value;
                 onDelimiterChange(val === "␣" || val === " " ? " " : val);
               }}
-              title={delimiter === " " ? "Token Delimiter: Space (␣)" : `Token Delimiter: '${delimiter}'`}
+              title={delimiter === " " ? "Token delimiter: Space (␣)" : `Token delimiter: '${delimiter}'`}
               style={{
                 width: "28px",
                 height: "24px",
                 textAlign: "center",
                 backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)",
-                border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+                border: "1px solid var(--pulex-control-border, #64748b)",
                 borderRadius: "4px",
                 fontFamily: "JetBrains Mono, Consolas, monospace",
                 fontWeight: "bold",
                 color: "var(--md-sys-color-on-surface, #0f172a)",
-                outline: "none",
               }}
             />
           </>
@@ -186,24 +183,25 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
         )}
         {formatType === "kv" && (
           <>
-            <span>and</span>
+            <label htmlFor="minAssignInput">and</label>
             <input
               type="text"
               id="minAssignInput"
               value={kvAssign}
               onChange={(e) => onKvAssignChange(e.target.value)}
-              title="Key-Value Assign Operator"
+              aria-invalid={!kvAssign.trim() ? true : undefined}
+              aria-describedby={!kvAssign.trim() ? "pulex-kv-assign-validation" : undefined}
+              title="Key-value assignment operator"
               style={{
                 width: "28px",
                 height: "24px",
                 textAlign: "center",
                 backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)",
-                border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+                border: "1px solid var(--pulex-control-border, #64748b)",
                 borderRadius: "4px",
                 fontFamily: "JetBrains Mono, Consolas, monospace",
                 fontWeight: "bold",
                 color: "var(--md-sys-color-on-surface, #0f172a)",
-                outline: "none",
               }}
             />
           </>
@@ -214,35 +212,40 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
       <div style={{ position: "relative", marginLeft: "auto" }}>
         <button
           type="button"
+          aria-expanded={isRulesOpen}
+          aria-controls="minimalRulesPopover"
           onClick={() => setIsRulesOpen(!isRulesOpen)}
-          title="Advanced Extraction Rules (u): Header prefix, quote pair"
+          title="Advanced extraction rules (u): Header prefix, quote pair"
           style={{
             display: "inline-flex",
             alignItems: "center",
             gap: "5px",
             padding: "3px 8px",
+            minHeight: "24px",
             borderRadius: "4px",
-            border: "1px solid var(--md-sys-color-outline-variant, #e2e8f0)",
+            border: "1px solid var(--pulex-control-border, #64748b)",
             backgroundColor: isRulesOpen ? "var(--md-sys-color-surface-container-high, #e2e8f0)" : "var(--md-sys-color-surface-container, #f8fafc)",
-            color: "var(--md-sys-color-on-surface-variant, #475569)",
+            color: "var(--pulex-muted-text, #3f4f61)",
             fontSize: "11px",
             fontWeight: 500,
             cursor: "pointer",
           }}
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
             <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
             <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
           </svg>
           <span>Rules</span>
           <KeyBadge keys="u" group="transform" scope="local" zone="parse" />
-          <span style={{ width: "5px", height: "5px", borderRadius: "50%", backgroundColor: hasHeader ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-outline, #94a3b8)" }} />
+          <span style={{ width: "5px", height: "5px", borderRadius: "50%", backgroundColor: hasHeader ? "var(--pulex-group-transform, #d97706)" : "var(--pulex-control-border, #64748b)" }} />
         </button>
 
         {isRulesOpen && (
           <div
             id="minimalRulesPopover"
+            role="region"
+            aria-label="Advanced extraction rules"
             style={{
               position: "absolute",
               right: 0,
@@ -251,8 +254,8 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
               maxWidth: "calc(100vw - 48px)",
               backgroundColor: "var(--md-sys-color-surface-container-high, #ffffff)",
               borderRadius: "8px",
-              boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--md-sys-color-outline-variant, rgba(255, 255, 255, 0.1))",
-              border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+              boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--pulex-control-border, #64748b)",
+              border: "1px solid var(--pulex-control-border, #64748b)",
               padding: "12px",
               zIndex: 50,
               display: "flex",
@@ -262,40 +265,44 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)" }}>
-              <span>Advanced Extraction Rules</span>
+              <span>Advanced extraction rules</span>
               <button
                 type="button"
+                aria-label="Close extraction rules"
                 onClick={() => setIsRulesOpen(false)}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--md-sys-color-on-surface-variant, #94a3b8)", padding: "2px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--pulex-muted-text, #3f4f61)", padding: "2px 6px", minHeight: "24px", minWidth: "24px" }}
               >
                 ✕
               </button>
             </div>
-            <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "var(--md-sys-color-on-surface-variant, #475569)", cursor: "pointer" }}>
-              <span>Header Prefix</span>
+            <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "var(--pulex-muted-text, #3f4f61)", cursor: "pointer" }}>
+              <span>Header prefix</span>
               <input type="checkbox" checked={hasHeader} onChange={(e) => onHasHeaderChange(e.target.checked)} />
             </label>
             {hasHeader && (
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                <span style={{ color: "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px" }}>Separator:</span>
+                <label htmlFor="minHeaderSep" style={{ color: "var(--pulex-muted-text, #3f4f61)", fontSize: "11px" }}>Separator:</label>
                 <input
+                  id="minHeaderSep"
                   type="text"
                   value={headerSep}
                   onChange={(e) => onHeaderSepChange(e.target.value)}
-                  style={{ width: "45px", textAlign: "center", padding: "2px 4px", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)", color: "var(--md-sys-color-on-surface, #0f172a)", borderRadius: "3px", fontFamily: "monospace", fontSize: "11px" }}
+                  style={{ width: "45px", textAlign: "center", padding: "2px 4px", border: "1px solid var(--pulex-control-border, #64748b)", backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)", color: "var(--md-sys-color-on-surface, #0f172a)", borderRadius: "3px", fontFamily: "monospace", fontSize: "11px" }}
                 />
-                <span style={{ color: "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px" }}>Column:</span>
+                <label htmlFor="minHeaderColName" style={{ color: "var(--pulex-muted-text, #3f4f61)", fontSize: "11px" }}>Column:</label>
                 <input
+                  id="minHeaderColName"
                   type="text"
                   value={headerColName}
                   onChange={(e) => onHeaderColNameChange(e.target.value)}
-                  style={{ width: "85px", padding: "2px 4px", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)", color: "var(--md-sys-color-on-surface, #0f172a)", borderRadius: "3px", fontFamily: "monospace", fontSize: "11px" }}
+                  style={{ width: "85px", padding: "2px 4px", border: "1px solid var(--pulex-control-border, #64748b)", backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)", color: "var(--md-sys-color-on-surface, #0f172a)", borderRadius: "3px", fontFamily: "monospace", fontSize: "11px" }}
                 />
               </div>
             )}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "var(--md-sys-color-on-surface-variant, #475569)" }}>
-              <span>Quote Pair</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "var(--pulex-muted-text, #3f4f61)" }}>
+              <span>Quote pair</span>
               <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <label htmlFor="minQuoteOpen" className="sr-only">Opening quote character</label>
                 <input
                   type="text"
                   id="minQuoteOpen"
@@ -308,14 +315,14 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
                     fontFamily: "JetBrains Mono, Consolas, monospace",
                     fontWeight: "bold",
                     fontSize: "11px",
-                    border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+                    border: "1px solid var(--pulex-control-border, #64748b)",
                     borderRadius: "3px",
                     backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)",
                     color: "var(--md-sys-color-on-surface, #0f172a)",
-                    outline: "none",
                   }}
                 />
-                <span style={{ color: "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px" }}>..</span>
+                <span style={{ color: "var(--pulex-muted-text, #3f4f61)", fontSize: "11px" }}>..</span>
+                <label htmlFor="minQuoteClose" className="sr-only">Closing quote character</label>
                 <input
                   type="text"
                   id="minQuoteClose"
@@ -328,11 +335,10 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
                     fontFamily: "JetBrains Mono, Consolas, monospace",
                     fontWeight: "bold",
                     fontSize: "11px",
-                    border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+                    border: "1px solid var(--pulex-control-border, #64748b)",
                     borderRadius: "3px",
                     backgroundColor: "var(--md-sys-color-surface-container, #f8fafc)",
                     color: "var(--md-sys-color-on-surface, #0f172a)",
-                    outline: "none",
                   }}
                 />
               </div>
@@ -340,6 +346,16 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
           </div>
         )}
       </div>
+      {formatType === "kv" && !kvAssign.trim() && (
+        <div
+          id="pulex-kv-assign-validation"
+          className="pulex-inline-validation"
+          role="alert"
+          style={{ width: "100%" }}
+        >
+          Enter a key-value assignment character (for example, <code>=</code> or <code>:</code>) to split key-value pairs.
+        </div>
+      )}
     </div>
   );
 };
@@ -380,55 +396,82 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
   return (
     <div style={{ marginBottom: "8px" }}>
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-        <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)", margin: 0 }}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--md-sys-color-on-surface-variant, #64748b)">
+        <label
+          htmlFor="pulex-sample-event-textarea"
+          style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)", margin: 0 }}
+        >
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-muted-text, #3f4f61)">
             <path d="M0 2h16v2H0V2zm0 4h16v2H0V6zm0 4h10v2H0v-2zm0 4h8v2H0v-2z" />
           </svg>
-          <span>Sample Event:</span>
+          <span>Sample event:</span>
         </label>
-        <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--md-sys-color-on-surface-variant, #64748b)" }}>
+        <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--pulex-muted-text, #3f4f61)" }}>
           <span>
-            Row <strong style={{ color: "var(--pulex-group-transform, #d97706)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
+            Row <strong style={{ color: "var(--pulex-group-transform-text, #78350f)" }}>{sampleIdx + 1}</strong> of <strong>{Math.max(1, sampleList.length)}</strong>
           </span>
-          <div style={{ display: "inline-flex", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", borderRadius: "4px", overflow: "hidden" }}>
-            <button type="button" className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn" onClick={onPrevSample} disabled={sampleList.length <= 1} style={{ padding: "1px 5px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", borderRight: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Previous sample row (,)">
-              <span>◀</span>
+          <div style={{ display: "inline-flex", border: "1px solid var(--pulex-control-border, #64748b)", borderRadius: "4px", overflow: "hidden" }}>
+            <button
+              type="button"
+              className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn"
+              onClick={onPrevSample}
+              disabled={sampleList.length <= 1}
+              aria-label="Previous sample row"
+              style={{ padding: "1px 6px", minHeight: "24px", fontSize: "11px", color: "var(--pulex-group-transform-text, #78350f)", cursor: "pointer", borderRight: "1px solid var(--pulex-control-border, #64748b)", display: "inline-flex", alignItems: "center", gap: "3px" }}
+              title="Previous sample row (,)"
+            >
+              <span aria-hidden="true">◀</span>
               <KeyBadge keys="," group="transform" scope="local" zone="parse" />
             </button>
-            <button type="button" className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn" onClick={onNextSample} disabled={sampleList.length <= 1} style={{ padding: "1px 5px", height: "20px", fontSize: "10px", color: "var(--pulex-group-transform, #d97706)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Next sample row (.)">
-              <span>▶</span>
+            <button
+              type="button"
+              className="bp4-button bp4-minimal bp4-small pulex-sample-nav-btn"
+              onClick={onNextSample}
+              disabled={sampleList.length <= 1}
+              aria-label="Next sample row"
+              style={{ padding: "1px 6px", minHeight: "24px", fontSize: "11px", color: "var(--pulex-group-transform-text, #78350f)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
+              title="Next sample row (.)"
+            >
+              <span aria-hidden="true">▶</span>
               <KeyBadge keys="." group="transform" scope="local" zone="parse" />
             </button>
           </div>
-          <button type="button" className="bp4-button bp4-minimal bp4-small" onClick={handleCopySample} style={{ padding: "1px 6px", height: "20px", fontSize: "10px", color: copiedSample ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #64748b)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }} title="Copy sample event to clipboard">
-            <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
+          <button
+            type="button"
+            className="bp4-button bp4-minimal bp4-small"
+            onClick={handleCopySample}
+            aria-label="Copy sample event"
+            style={{ padding: "1px 6px", minHeight: "24px", fontSize: "11px", color: copiedSample ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
+            title="Copy sample event to clipboard"
+          >
+            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
               <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
             </svg>
-            <span>{copiedSample ? "Copied!" : "Copy"}</span>
+            <span>{copiedSample ? "Copied" : "Copy"}</span>
           </button>
           <button
             type="button"
             className="bp4-button bp4-minimal bp4-small"
             onClick={onScanDeepSchema}
             style={{
-              padding: "1px 6px", height: "20px", fontSize: "10px", fontWeight: 600,
-              color: effectiveScannedCount > 50 ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)",
+              padding: "1px 6px", minHeight: "24px", fontSize: "11px", fontWeight: 600,
+              color: effectiveScannedCount > 50 ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)",
               cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", borderRadius: "4px",
-              border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
-              backgroundColor: effectiveScannedCount > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))" : "transparent",
+              border: "1px solid var(--pulex-control-border, #64748b)",
+              backgroundColor: effectiveScannedCount > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))" : "transparent",
             }}
             title="Scan up to 1,000 rows to discover complete nested schema and rare fields (s)"
           >
-            <span>{effectiveScannedCount > 50 ? `Scanned ${effectiveScannedCount} rows` : "Deep Scan (1,000 rows)"}</span>
+            <span>{effectiveScannedCount > 50 ? `Scanned ${effectiveScannedCount} rows` : "Deep scan (1,000 rows)"}</span>
             <KeyBadge keys="s" group="transform" scope="local" zone="parse" />
           </button>
         </div>
       </div>
-      <div style={{ position: "relative", display: "flex", border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)", borderRadius: "4px", overflow: "hidden", background: "var(--md-sys-color-surface-dim, #f8fafc)" }}>
-        <div style={{ padding: "6px 8px", background: "var(--md-sys-color-surface-container, #f1f5f9)", borderRight: "1px solid var(--md-sys-color-outline-variant, #e2e8f0)", color: "var(--md-sys-color-on-surface-variant, #94a3b8)", fontFamily: "Consolas, monospace", fontSize: "11px", userSelect: "none" }}>
+      <div style={{ position: "relative", display: "flex", border: "1px solid var(--pulex-control-border, #64748b)", borderRadius: "4px", overflow: "hidden", background: "var(--md-sys-color-surface-dim, #f8fafc)" }}>
+        <div aria-hidden="true" style={{ padding: "6px 8px", background: "var(--md-sys-color-surface-container, #f1f5f9)", borderRight: "1px solid var(--pulex-control-border, #64748b)", color: "var(--pulex-muted-text, #3f4f61)", fontFamily: "JetBrains Mono, Consolas, monospace", fontSize: "11px", userSelect: "none" }}>
           01
         </div>
         <textarea
+          id="pulex-sample-event-textarea"
           rows={2}
           value={sampleText}
           onChange={(e) => onSampleTextChange(e.target.value)}
@@ -436,8 +479,8 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
           autoCorrect="off"
           autoCapitalize="off"
           style={{
-            flex: 1, border: "none", outline: "none", padding: "6px 8px",
-            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+            flex: 1, border: "none", padding: "6px 8px",
+            fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
             fontSize: "11px", resize: "none", backgroundColor: "var(--md-sys-color-surface-dim, #ffffff)",
             color: "var(--md-sys-color-on-surface, #0f172a)", lineHeight: 1.45,
           }}
@@ -848,20 +891,36 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
     });
   };
 
+  const getAriaSort = (key: "name" | "type" | "fill" | "val"): "ascending" | "descending" | "none" => {
+    if (sortKey !== key) return "none";
+    return sortAsc ? "ascending" : "descending";
+  };
+
+  const statusAnnouncement = searchQuery.trim()
+    ? `Showing ${displayedRows.length} of ${simpleRows.length} discovered fields matching "${searchQuery.trim()}".`
+    : `${simpleRows.length} discovered fields, ${simpleRows.filter((r) => r.enabled).length} selected.`;
+
   return (
     <div>
+      <span role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </span>
       {/* Column Search & Action Toolbar */}
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignContent: "center", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", flex: 1, minWidth: 0 }}>
           <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--md-sys-color-on-surface, #475569)" }}>
-            Discovered Fields ({simpleRows.length})
+            Discovered fields ({simpleRows.length})
           </span>
           <div style={{ position: "relative", flex: 1, maxWidth: "220px" }}>
+            <label htmlFor="native-field-search" className="sr-only">
+              Search discovered fields
+            </label>
             <svg
+              aria-hidden="true"
               width="12"
               height="12"
               viewBox="0 0 16 16"
-              fill="var(--md-sys-color-on-surface-variant, #8a9ba8)"
+              fill="var(--pulex-muted-text, #3f4f61)"
               style={{ position: "absolute", left: "8px", top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}
             >
               <path d="M15.7 14.3l-4.2-4.2c.8-1.1 1.3-2.5 1.3-4.1C12.8 2.7 10.1 0 6.8 0S.8 2.7.8 6s2.7 6 6 6c1.6 0 3-.5 4.1-1.3l4.2 4.2c.2.2.5.3.7.3s.5-.1.7-.3c.4-.4.4-1 0-1.4zM2.8 6c0-2.2 1.8-4 4-4s4 1.8 4 4-1.8 4-4 4-4-1.8-4-4z" />
@@ -878,11 +937,10 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                 fontSize: "11px",
                 fontWeight: 500,
                 backgroundColor: "var(--md-sys-color-surface-container, #ffffff)",
-                border: "1px solid var(--md-sys-color-outline-variant, #c5d0d8)",
+                border: "1px solid var(--pulex-control-border, #64748b)",
                 borderRadius: "4px",
                 color: "var(--md-sys-color-on-surface, #182026)",
                 width: "100%",
-                outline: "none",
               }}
             />
             {!searchQuery && (
@@ -902,10 +960,10 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
             style={{
               fontSize: "11px",
               padding: "3px 8px",
-              height: "24px",
+              minHeight: "24px",
               color: "var(--md-sys-color-on-surface, #334155)",
               background: "var(--md-sys-color-surface-container, #f8fafc)",
-              border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+              border: "1px solid var(--pulex-control-border, #64748b)",
               borderRadius: "4px",
               display: "inline-flex",
               alignItems: "center",
@@ -914,18 +972,18 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               cursor: "pointer",
             }}
           >
-            <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
+            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
               <path d="M14 7H9V2c0-.55-.45-1-1-1s-1 .45-1 1v5H2c-.55 0-1 .45-1 1s.45 1 1 1h5v5c0 .55.45 1 1 1s1-.45 1-1V9h5c.55 0 1-.45 1-1s-.45-1-1-1z" />
             </svg>
             <span>Column</span>
           </button>
-          <div style={{ display: "inline-flex", border: "1px solid var(--md-sys-color-outline-variant, #c5d0d8)", borderRadius: "4px", overflow: "hidden", background: "var(--md-sys-color-surface-container, #f8fafc)" }}>
+          <div style={{ display: "inline-flex", border: "1px solid var(--pulex-control-border, #64748b)", borderRadius: "4px", overflow: "hidden", background: "var(--md-sys-color-surface-container, #f8fafc)" }}>
             <button
               type="button"
               className="bp4-button bp4-small bp4-minimal"
               onClick={() => onSimpleRowsChange((rows) => rows.map((r) => ({ ...r, enabled: true })))}
-              title="Select All Fields"
-              style={{ fontSize: "11px", padding: "3px 8px", height: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--md-sys-color-on-surface, #182026)", borderRight: "1px solid var(--md-sys-color-outline-variant, #c5d0d8)" }}
+              title="Select all fields"
+              style={{ fontSize: "11px", padding: "3px 8px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--md-sys-color-on-surface, #182026)", borderRight: "1px solid var(--pulex-control-border, #64748b)" }}
             >
               <span>All</span>
             </button>
@@ -933,8 +991,8 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               type="button"
               className="bp4-button bp4-small bp4-minimal"
               onClick={() => onSimpleRowsChange((rows) => rows.map((r) => ({ ...r, enabled: false })))}
-              title="Deselect All Fields"
-              style={{ fontSize: "11px", padding: "3px 8px", height: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--md-sys-color-on-surface-variant, #5c7080)" }}
+              title="Deselect all fields"
+              style={{ fontSize: "11px", padding: "3px 8px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--pulex-muted-text, #3f4f61)" }}
             >
               <span>None</span>
             </button>
@@ -942,14 +1000,21 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
         </div>
       </div>
 
-      {/* Enhanced Mapping Grid with Click-to-Sort Columns */}
-      <div style={{ maxHeight: "280px", overflowY: "auto", overflowX: "auto", border: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)", borderRadius: "6px", background: "var(--md-sys-color-surface-container-low, #ffffff)" }}>
+      {formatType !== "raw" && simpleRows.length > 0 && simpleRows.every((r) => !r.enabled) && (
+        <div className="pulex-inline-validation" role="alert" style={{ marginBottom: "6px" }}>
+          All discovered fields are deselected. Select at least one field to enable Apply.
+        </div>
+      )}
+
+      {/* Enhanced Mapping Grid with APG Sortable Table Headers */}
+      <div style={{ maxHeight: "280px", overflowY: "auto", overflowX: "auto", border: "1px solid var(--pulex-control-border, #64748b)", borderRadius: "6px", background: "var(--md-sys-color-surface-container-low, #ffffff)" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
           <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "var(--md-sys-color-surface-container, #ffffff)" }}>
-            <tr style={{ background: "var(--md-sys-color-surface-container, #ffffff)", borderBottom: "1px solid var(--md-sys-color-outline-variant, #e2e8f0)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+            <tr style={{ background: "var(--md-sys-color-surface-container, #ffffff)", borderBottom: "1px solid var(--pulex-control-border, #64748b)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               <th style={{ width: "30px", padding: "6px 8px", textAlign: "center" }}>
                 <input
                   type="checkbox"
+                  aria-label="Select all discovered fields"
                   checked={simpleRows.length > 0 && simpleRows.every((r) => r.enabled)}
                   onChange={(e) => {
                     const val = e.target.checked;
@@ -958,56 +1023,134 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                 />
               </th>
               <th
-                onClick={() => handleSort("name")}
-                style={{ width: "38%", padding: "6px 8px", cursor: "pointer", color: sortKey === "name" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
-                title="Discovered key or token identifier (Click to sort · Click column name below to rename)"
+                aria-sort={getAriaSort("name")}
+                style={{ width: "38%", padding: "6px 8px", color: sortKey === "name" ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)", fontSize: "11px", fontWeight: 600 }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={() => handleSort("name")}
+                  title="Discovered key or token identifier (click to sort; click column name below to rename)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    letterSpacing: "inherit",
+                    textTransform: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
                   <span>COLUMN</span>
-                  <span style={{ fontSize: "10px" }}>{sortKey === "name" ? (sortAsc ? "▲" : "▼") : ""}</span>
+                  <span style={{ fontSize: "10px" }} aria-hidden="true">{sortKey === "name" ? (sortAsc ? "▲" : "▼") : ""}</span>
                   <span style={{ display: "none" }}><span>Key</span><span>New name</span></span>
-                </span>
+                </button>
               </th>
               <th
-                onClick={() => handleSort("val")}
-                style={{ width: "34%", padding: "6px 8px", cursor: "pointer", color: sortKey === "val" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
-                title="Sample value extracted from current event row (Click to sort)"
+                aria-sort={getAriaSort("val")}
+                style={{ width: "34%", padding: "6px 8px", color: sortKey === "val" ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)", fontSize: "11px", fontWeight: 600 }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={() => handleSort("val")}
+                  title="Sample value extracted from current event row (click to sort)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    letterSpacing: "inherit",
+                    textTransform: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
                   <span>SAMPLE VALUE</span>
-                  <span style={{ fontSize: "10px" }}>{sortKey === "val" ? (sortAsc ? "▲" : "▼") : ""}</span>
+                  <span style={{ fontSize: "10px" }} aria-hidden="true">{sortKey === "val" ? (sortAsc ? "▲" : "▼") : ""}</span>
                   <span style={{ display: "none" }}><span>Sample</span></span>
-                </span>
+                </button>
               </th>
               <th
-                onClick={() => handleSort("type")}
-                style={{ width: "16%", padding: "6px 8px", cursor: "pointer", color: sortKey === "type" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600 }}
-                title="Inferred DuckDB column type (Click to sort)"
+                aria-sort={getAriaSort("type")}
+                style={{ width: "16%", padding: "6px 8px", color: sortKey === "type" ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)", fontSize: "11px", fontWeight: 600 }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={() => handleSort("type")}
+                  title="Inferred DuckDB column type (click to sort)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    letterSpacing: "inherit",
+                    textTransform: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
                   <span>TYPE</span>
-                  <span style={{ fontSize: "10px" }}>{sortKey === "type" ? (sortAsc ? "▲" : "▼") : ""}</span>
+                  <span style={{ fontSize: "10px" }} aria-hidden="true">{sortKey === "type" ? (sortAsc ? "▲" : "▼") : ""}</span>
                   <span style={{ display: "none" }}><span>Type</span></span>
-                </span>
+                </button>
               </th>
               <th
-                onClick={() => handleSort("fill")}
-                style={{ width: "12%", padding: "6px 8px", cursor: "pointer", color: sortKey === "fill" ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)", fontSize: "11px", fontWeight: 600, textAlign: "right" }}
-                title="Fill rate percentage across sample log lines (Click to sort)"
+                aria-sort={getAriaSort("fill")}
+                style={{ width: "12%", padding: "6px 8px", color: sortKey === "fill" ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)", fontSize: "11px", fontWeight: 600, textAlign: "right" }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  onClick={() => handleSort("fill")}
+                  title="Fill rate percentage across sample log lines (click to sort)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    letterSpacing: "inherit",
+                    textTransform: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    justifyContent: "flex-end",
+                  }}
+                >
                   <span>FILL</span>
-                  <span style={{ fontSize: "10px" }}>{sortKey === "fill" ? (sortAsc ? "▲" : "▼") : ""}</span>
+                  <span style={{ fontSize: "10px" }} aria-hidden="true">{sortKey === "fill" ? (sortAsc ? "▲" : "▼") : ""}</span>
                   <span style={{ display: "none" }}><span>Rate</span></span>
-                </span>
+                </button>
               </th>
             </tr>
           </thead>
           <tbody>
             {displayedRows.length === 0 ? (
               <tr>
-                <td colSpan={5} style={{ textAlign: "center", color: "var(--md-sys-color-on-surface-variant, #64748b)", padding: "20px 10px", fontSize: "11px" }}>
-                  <span>No columns discovered. Click &quot;+ Column&quot; to add custom columns.</span>
+                <td colSpan={5} style={{ textAlign: "center", color: "var(--pulex-muted-text, #3f4f61)", padding: "20px 10px", fontSize: "11px" }}>
+                  {searchQuery.trim() && simpleRows.length > 0 ? (
+                    <span>
+                      No discovered fields match &quot;{searchQuery.trim()}&quot;.{" "}
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        style={{ background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", color: "var(--pulex-group-transform-text, #78350f)", fontWeight: 600 }}
+                      >
+                        Clear search
+                      </button>
+                    </span>
+                  ) : (
+                    <span>No columns discovered yet. Edit the sample event or click &quot;+ Column&quot; to add custom columns.</span>
+                  )}
                 </td>
               </tr>
             ) : (
@@ -1020,12 +1163,13 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                     key={row.id}
                     style={{
                       borderBottom: "1px solid var(--md-sys-color-outline-variant, #f1f5f9)",
-                      opacity: row.enabled ? 1 : 0.45,
+                      opacity: row.enabled ? 1 : 0.6,
                     }}
                   >
                     <td style={{ padding: "6px 8px", textAlign: "center" }}>
                       <input
                         type="checkbox"
+                        aria-label={`Select field ${row.outputColName || row.sourceKeyOrIdx}`}
                         checked={row.enabled}
                         onChange={(e) => {
                           const checked = e.target.checked;
@@ -1040,6 +1184,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                         <input
                           type="text"
                           autoFocus
+                          aria-label={`Rename column ${row.sourceKeyOrIdx}`}
                           value={inlineEditVal}
                           onChange={(e) => setInlineEditVal(e.target.value)}
                           onBlur={() => handleFinishRename(row.id)}
@@ -1048,13 +1193,12 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                             if (e.key === "Escape") setEditingRowId(null);
                           }}
                           style={{
-                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                            fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
                             fontSize: "11px",
                             fontWeight: 600,
                             padding: "2px 6px",
-                            border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+                            border: "1px solid var(--md-sys-color-outline-variant, #64748b)",
                             borderRadius: "3px",
-                            outline: "none",
                             width: "160px",
                             backgroundColor: "var(--md-sys-color-surface-container-high, #ffffff)",
                             color: "var(--md-sys-color-on-surface, #0f172a)",
@@ -1073,20 +1217,20 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "5px",
-                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                            fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
                             fontSize: "11px",
                             fontWeight: 600,
                             color: "var(--md-sys-color-on-surface, #0f172a)",
                             textAlign: "left",
                           }}
                         >
-                          <span style={{ color: String(row.sourceKeyOrIdx).startsWith("str") ? "var(--toad-col-auto-str, #b45309)" : "var(--md-sys-color-on-surface, #0f172a)" }}>
+                          <span style={{ color: String(row.sourceKeyOrIdx).startsWith("str") ? "var(--pulex-group-transform-text, #78350f)" : "var(--md-sys-color-on-surface, #0f172a)" }}>
                             {String(row.sourceKeyOrIdx)}
                           </span>
                           {isRenamed && (
                             <>
-                              <span style={{ color: "var(--md-sys-color-on-surface-variant, #94a3b8)" }}>→</span>
-                              <span style={{ backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)", padding: "1px 5px", borderRadius: "3px", fontWeight: "bold", color: "var(--pulex-group-transform, #d97706)" }}>
+                              <span style={{ color: "var(--pulex-muted-text, #3f4f61)" }}>→</span>
+                              <span style={{ backgroundColor: "var(--md-sys-color-surface-container, #f1f5f9)", padding: "1px 5px", borderRadius: "3px", fontWeight: "bold", color: "var(--pulex-group-transform-text, #78350f)" }}>
                                 {row.outputColName}
                               </span>
                             </>
@@ -1097,19 +1241,19 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                             ).length > 1 && (
                               <span
                                 style={{
-                                  fontSize: "9px",
+                                  fontSize: "11px",
                                   fontWeight: 700,
-                                  color: "var(--pulex-group-transform, #d97706)",
-                                  background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))",
-                                  border: "1px solid var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36))",
+                                  color: "var(--pulex-group-transform-text, #78350f)",
+                                  background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))",
+                                  border: "1px solid var(--pulex-group-transform, #d97706)",
                                   borderRadius: "3px",
                                   padding: "1px 4px",
                                   marginLeft: "4px",
                                   whiteSpace: "nowrap",
                                 }}
-                                title="Multiple fields mapped to this column will COALESCE!"
+                                title="Multiple fields mapped to this column will coalesce"
                               >
-                                🔗 COALESCE
+                                COALESCE
                               </span>
                             )}
                         </button>
@@ -1118,9 +1262,9 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                     <td style={{ padding: "6px 8px" }}>
                       <div
                         style={{
-                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                          fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
                           fontSize: "11px",
-                          color: "var(--md-sys-color-on-surface-variant, #475569)",
+                          color: "var(--pulex-muted-text, #3f4f61)",
                           maxWidth: "210px",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -1128,11 +1272,12 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                         }}
                         title={row.sampleVal}
                       >
-                        {row.sampleVal || <span style={{ color: "var(--md-sys-color-on-surface-variant, #94a3b8)", fontStyle: "italic" }}>(empty)</span>}
+                        {row.sampleVal || <span style={{ color: "var(--pulex-muted-text, #3f4f61)", fontStyle: "italic" }}>(empty)</span>}
                       </div>
                     </td>
                     <td style={{ padding: "6px 8px" }}>
                       <select
+                        aria-label={`Column type for ${row.outputColName || row.sourceKeyOrIdx}`}
                         value={row.colType}
                         onChange={(e) => {
                           const newType = e.target.value as DuckDbColType;
@@ -1143,11 +1288,10 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                         style={{
                           background: "transparent",
                           border: "none",
-                          color: "var(--md-sys-color-on-surface-variant, #64748b)",
+                          color: "var(--pulex-muted-text, #3f4f61)",
                           fontSize: "11px",
                           fontWeight: 500,
                           cursor: "pointer",
-                          outline: "none",
                           padding: "2px 0",
                         }}
                       >
@@ -1159,13 +1303,13 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                       </select>
                     </td>
                     <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", justifyContent: "flex-end", fontSize: "11px", fontFamily: "monospace" }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", justifyContent: "flex-end", fontSize: "11px", fontFamily: "JetBrains Mono, monospace" }}>
                         <div
                           style={{
                             width: "36px",
                             height: "4px",
                             borderRadius: "2px",
-                            backgroundColor: "rgba(128, 128, 128, 0.2)",
+                            backgroundColor: "rgba(128, 128, 128, 0.25)",
                             overflow: "hidden",
                             display: "inline-block",
                           }}
@@ -1178,24 +1322,25 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
                               borderRadius: "2px",
                               backgroundColor:
                                 row.fillRate >= 80
-                                  ? "#81c995"
+                                  ? "var(--pulex-status-ok, #059669)"
                                   : row.fillRate >= 40
-                                    ? "#fdd663"
-                                    : "#9aa0a6",
+                                    ? "var(--pulex-group-transform, #d97706)"
+                                    : "var(--pulex-control-border, #64748b)",
                             }}
                           />
                         </div>
-                        <span style={{ color: "var(--md-sys-color-on-surface-variant, #64748b)", minWidth: "28px", textAlign: "right" }}>{row.fillRate}%</span>
+                        <span style={{ color: "var(--pulex-muted-text, #3f4f61)", minWidth: "28px", textAlign: "right" }}>{row.fillRate}%</span>
                         <button
                           type="button"
                           onClick={() => handleDeleteRow(row.id)}
+                          aria-label={`Remove field ${row.outputColName || row.sourceKeyOrIdx}`}
                           title="Remove column"
                           style={{
-                            color: "var(--md-sys-color-on-surface-variant, #94a3b8)",
+                            color: "var(--pulex-muted-text, #3f4f61)",
                             background: "none",
                             border: "none",
                             cursor: "pointer",
-                            padding: "0 2px",
+                            padding: "2px 4px",
                             fontSize: "11px",
                           }}
                         >
@@ -1211,32 +1356,46 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
         </table>
       </div>
 
-      {/* Live DuckDB SQL Preview Accordion */}
-      <div style={{ marginTop: "10px", borderTop: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)", paddingTop: "8px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--md-sys-color-on-surface-variant, #5c7080)", fontSize: "11px" }}>
-          <div
+      {/* Live DuckDB SQL Preview Disclosure */}
+      <div style={{ marginTop: "10px", borderTop: "1px solid var(--pulex-control-border, #64748b)", paddingTop: "8px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--pulex-muted-text, #3f4f61)", fontSize: "11px" }}>
+          <button
+            type="button"
+            aria-expanded={sqlExpanded}
+            aria-controls="native-sql-box"
             onClick={() => setSqlExpanded(!sqlExpanded)}
-            style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", userSelect: "none" }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              cursor: "pointer",
+              background: "none",
+              border: "none",
+              padding: "2px 4px",
+              color: "inherit",
+              fontSize: "inherit",
+            }}
           >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-group-transform, #d97706)">
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-group-transform, #d97706)">
               <path d="M8 0C3.6 0 0 .9 0 2v12c0 1.1 3.6 2 8 2s8-.9 8-2V2c0-1.1-3.6-2-8-2zm6 12c0 .4-2.2 1-6 1s-6-.6-6-1V9.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V12zm0-4c0 .4-2.2 1-6 1s-6-.6-6-1V5.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V8zm0-4.3c-1.6.8-3.7 1.3-6 1.3s-4.4-.5-6-1.3V2c0-.4 2.2-1 6-1s6 .6 6 1v1.7z" />
             </svg>
-            <strong style={{ color: "var(--pulex-group-transform, #d97706)" }}>SQL</strong>
+            <strong style={{ color: "var(--pulex-group-transform-text, #78350f)" }}>SQL</strong>
             <span title="DuckDB vectorized query statement preview">Preview</span>
-            <span style={{ fontSize: "10px", marginLeft: "4px" }}>{sqlExpanded ? "▼" : "▶"}</span>
-          </div>
+            <span aria-hidden="true" style={{ fontSize: "10px", marginLeft: "4px" }}>{sqlExpanded ? "▼" : "▶"}</span>
+          </button>
           <button
             type="button"
             id="btn-copy-sql"
             className="bp4-button bp4-small bp4-minimal"
             onClick={handleCopySql}
-            style={{ fontSize: "10px", padding: "2px 6px", height: "20px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #5c7080)" }}
+            aria-label="Copy SQL statement"
+            style={{ fontSize: "11px", padding: "2px 6px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)" }}
             title="Copy SQL statement to clipboard"
           >
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+            <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
               <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
             </svg>
-            <span>{copiedSql ? "✓ Copied!" : "Copy"}</span>
+            <span>{copiedSql ? "Copied" : "Copy"}</span>
           </button>
         </div>
 
@@ -1247,9 +1406,9 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               marginTop: "6px",
               padding: "8px 10px",
               background: "var(--md-sys-color-surface-dim, #f4f6f8)",
-              border: "1px solid var(--md-sys-color-outline-variant, #d8e1e8)",
+              border: "1px solid var(--pulex-control-border, #64748b)",
               borderRadius: "4px",
-              fontFamily: "Consolas, monospace",
+              fontFamily: "JetBrains Mono, Consolas, monospace",
               fontSize: "11px",
               color: "var(--md-sys-color-on-surface, #0c3247)",
               whiteSpace: "pre-wrap",
@@ -1265,28 +1424,34 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
 
       {/* Collapsible Real Unmatched Rows Inspector (Appears only on user inspection) */}
       {hasTested && unmatchedOpen && realUnmatchedCount > 0 && (
-        <div style={{ marginTop: "8px", padding: "8px", background: "rgba(239, 68, 68, 0.12)", border: "1px solid rgba(239, 68, 68, 0.35)", borderRadius: "4px" }}>
+        <div
+          role="region"
+          aria-label="Unmatched sample rows"
+          style={{ marginTop: "8px", padding: "8px", background: "var(--pulex-status-danger-soft, rgba(220, 38, 38, 0.08))", border: "1px solid var(--pulex-status-danger-border, rgba(220, 38, 38, 0.34))", borderRadius: "4px" }}
+        >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-            <span style={{ fontWeight: 600, color: "var(--md-sys-color-error, #f28b82)", fontSize: "11px" }}>
-              Sample Unmatched Rows ({realUnmatchedLines.length} of {realUnmatchedCount}):
+            <span style={{ fontWeight: 600, color: "var(--pulex-status-danger-text, #991b1b)", fontSize: "11px" }}>
+              Sample unmatched rows ({realUnmatchedLines.length} of {realUnmatchedCount}):
             </span>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <button
                 type="button"
                 className="bp4-button bp4-small bp4-minimal"
                 onClick={handleCopyUnmatched}
-                style={{ fontSize: "10px", padding: "1px 6px", height: "18px", color: copiedUnmatched ? "var(--pulex-status-ok, #059669)" : "var(--md-sys-color-on-surface-variant, #5c7080)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
+                aria-label="Copy unmatched sample lines"
+                style={{ fontSize: "11px", padding: "1px 6px", minHeight: "24px", color: copiedUnmatched ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
                 title="Copy unmatched sample lines to clipboard"
               >
-                <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
+                <svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
                 </svg>
-                <span>{copiedUnmatched ? "Copied!" : "Copy"}</span>
+                <span>{copiedUnmatched ? "Copied" : "Copy"}</span>
               </button>
               <button
                 type="button"
+                aria-label="Close unmatched rows inspector"
                 onClick={onCloseUnmatched}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--md-sys-color-on-surface-variant, #94a3b8)", fontSize: "12px", padding: "0 2px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--pulex-muted-text, #3f4f61)", fontSize: "12px", padding: "0 4px", minHeight: "24px", minWidth: "24px" }}
               >
                 ✕
               </button>
@@ -1295,11 +1460,11 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
           <pre
             style={{
               background: "var(--md-sys-color-surface-container, #ffffff)",
-              border: "1px solid var(--md-sys-color-outline-variant, #fecaca)",
+              border: "1px solid var(--pulex-status-danger-border, rgba(220, 38, 38, 0.34))",
               borderRadius: "3px",
               padding: "6px 8px",
-              fontFamily: "Consolas, monospace",
-              fontSize: "10px",
+              fontFamily: "JetBrains Mono, Consolas, monospace",
+              fontSize: "11px",
               color: "var(--md-sys-color-on-surface, #182026)",
               lineHeight: 1.4,
               margin: 0,

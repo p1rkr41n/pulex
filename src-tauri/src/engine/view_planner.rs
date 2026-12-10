@@ -498,7 +498,7 @@ fn build_effective_filter(
         if !term.trim().is_empty() {
             let searchable_cols: Vec<String> = raw_columns
                 .iter()
-                .filter(|c| !c.starts_with('_'))
+                .filter(|c| c.as_str() != "Rec" && !c.starts_with('_'))
                 .cloned()
                 .collect();
             if !searchable_cols.is_empty() {
@@ -1800,6 +1800,11 @@ pub async fn open_table_view_with_state(
     })
     .to_string();
 
+    let auto_sort_max_rows = match req.auto_sort_max_rows {
+        Some(v) => v,
+        None => state.get_config().await.general.auto_sort_max_rows,
+    };
+
     let page_req = FetchViewPageRequest {
         base_query: json!({ "operator": "table", "tableName": table_name }),
         display_columns,
@@ -1818,7 +1823,7 @@ pub async fn open_table_view_with_state(
         } else {
             req.page_size
         },
-        auto_sort_max_rows: req.auto_sort_max_rows,
+        auto_sort_max_rows: Some(auto_sort_max_rows),
         known_filter_row_count: None,
     };
 
@@ -2853,6 +2858,134 @@ mod tests {
         assert_eq!(open_meta["baseSchema"]["columns"], json!(["id", "msg", "Rec"]));
         assert_eq!(open_meta["displayColumns"], json!(["id", "msg", "Rec"]));
         assert_eq!(tbl_batches[0].num_rows(), 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_effective_filter_omnisearch_excludes_rec_and_internal_cols() {
+        let raw_cols = vec![
+            "id".to_string(),
+            "Rec".to_string(),
+            "_depth".to_string(),
+            "msg".to_string(),
+            "_pivot".to_string(),
+        ];
+
+        let effective = build_effective_filter(None, Some("powershell"), &raw_cols)
+            .expect("build_effective_filter")
+            .expect("some filter");
+
+        match effective {
+            FilterExp::Compound(comp) => {
+                assert_eq!(comp.op_args.len(), 1);
+                match &comp.op_args[0] {
+                    SubExp::OmniSearch(omni) => {
+                        assert_eq!(omni.search_term, "powershell");
+                        assert_eq!(omni.columns, vec!["id".to_string(), "msg".to_string()]);
+                    }
+                    other => panic!("Expected OmniSearch, got {:?}", other),
+                }
+            }
+            other => panic!("Expected Compound filter, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_open_table_view_uses_config_auto_sort_max_rows_when_none() {
+        let (dir, state) = make_temp_state("open_autosort_cfg");
+        let pq_path = dir.join("timed_events.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn(move |conn| {
+            conn.execute_batch(&format!(
+                "COPY (SELECT range::BIGINT AS id, TIMESTAMP '2026-01-01 00:00:00' + INTERVAL (range) MINUTE AS time_created FROM range(5)) TO '{}' (FORMAT PARQUET);",
+                pq_str
+            ))
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("write timed parquet");
+
+        // Configure auto_sort_max_rows = 2 (< 5 rows) so None falls back to config and disables auto-sort
+        state
+            .update_config(|c| {
+                c.general.auto_sort_max_rows = 2;
+            })
+            .await
+            .expect("update config");
+
+        let resp_no_sort = open_table_view_with_state(
+            &state,
+            OpenTableViewRequest {
+                ds_path: json!({
+                    "sourceId": { "providerName": "localfs", "resourceId": pq_path.to_string_lossy().to_string() },
+                    "path": ["."]
+                }),
+                force_reopen: false,
+                show_record_count: true,
+                page_size: 100,
+                display_columns: vec![],
+                filter_exp: None,
+                omni_search: None,
+                sort_key: vec![],
+                vpivots: vec![],
+                pivot_leaf_column: None,
+                show_root: false,
+                open_paths: vec![],
+                agg_map: HashMap::new(),
+                auto_sort_max_rows: None,
+            },
+        )
+        .await
+        .expect("open_table_view with auto_sort_max_rows=2");
+        let (schema1, _) = decode_ipc_response(resp_no_sort);
+        let meta1: PulexViewMeta =
+            serde_json::from_str(schema1.metadata().get("pulexViewMeta").unwrap()).unwrap();
+        assert!(
+            meta1.effective_sort_key.is_empty(),
+            "Expected empty effectiveSortKey when config auto_sort_max_rows=2 < 5 rows"
+        );
+
+        // Raise config auto_sort_max_rows = 10 (>= 5 rows) -> auto-sort activates
+        state
+            .update_config(|c| {
+                c.general.auto_sort_max_rows = 10;
+            })
+            .await
+            .expect("update config");
+
+        let resp_sorted = open_table_view_with_state(
+            &state,
+            OpenTableViewRequest {
+                ds_path: json!({
+                    "sourceId": { "providerName": "localfs", "resourceId": pq_path.to_string_lossy().to_string() },
+                    "path": ["."]
+                }),
+                force_reopen: false,
+                show_record_count: true,
+                page_size: 100,
+                display_columns: vec![],
+                filter_exp: None,
+                omni_search: None,
+                sort_key: vec![],
+                vpivots: vec![],
+                pivot_leaf_column: None,
+                show_root: false,
+                open_paths: vec![],
+                agg_map: HashMap::new(),
+                auto_sort_max_rows: None,
+            },
+        )
+        .await
+        .expect("open_table_view with auto_sort_max_rows=10");
+        let (schema2, _) = decode_ipc_response(resp_sorted);
+        let meta2: PulexViewMeta =
+            serde_json::from_str(schema2.metadata().get("pulexViewMeta").unwrap()).unwrap();
+        assert_eq!(
+            meta2.effective_sort_key,
+            vec![("time_created".to_string(), false)]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,14 +1,7 @@
-import * as reltab from "reltab";
 import { Path } from "./PathTree";
-import {
-  DataSourceConnection,
-  QueryExp,
-  Schema,
-} from "reltab"; // eslint-disable-line
 
 export * from "./PathTree";
 
-const { constVal } = reltab;
 const PATHSEP = "#";
 const ENCPATHSEP = "%23";
 /*
@@ -40,19 +33,4 @@ export const decodePath = (pathStr: string): Path => {
   const eps = pathStr.length > 0 ? pathStr.split(PATHSEP) : [];
   const path = eps.map(decodeURIComponent);
   return path;
-};
-
-export const getBaseSchema = (
-  rt: DataSourceConnection,
-  baseQuery: QueryExp,
-  showRecordCount = true
-): Promise<Schema> => {
-  // add a count column and do the usual SQL where 1=0 trick:
-  let schemaQuery = baseQuery.filter(reltab.and().eq(constVal(1), constVal(0)));
-  if (showRecordCount) {
-    schemaQuery = schemaQuery.extend("Rec", constVal(1));
-  }
-
-  const schemap = rt.evalQuery(schemaQuery);
-  return schemap.then((schemaRes) => schemaRes.schema);
 };

@@ -259,6 +259,8 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
 
   const isPivoted = viewParams.vpivots.length > 0;
 
+  const isStale = Boolean(viewState.queryError && dataView);
+
   const dataGridProps: DataGridProps = {
     dataView,
     showColumnHistograms,
@@ -293,7 +295,16 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
     initialScrollLeft,
     initialActiveRow,
     initialActiveCol,
+    isStale,
   };
+
+  if (isStale) {
+    return (
+      <div className="pulex-grid-stale" style={{ width: "100%", height: "100%" }}>
+        <DataGrid {...dataGridProps} />
+      </div>
+    );
+  }
 
   return <DataGrid {...dataGridProps} />;
 };

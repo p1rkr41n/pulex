@@ -6,9 +6,11 @@ import {
   getFocusZone,
   getKeyBadgeMode,
   getZoneColorGroup,
+  isSingleKeyShortcutsEnabled,
   KeyBadgeMode,
   subscribeFocusZone,
   subscribeKeyBadgeMode,
+  subscribeSingleKeyShortcuts,
 } from "../keyboardNav";
 
 export type KeyBadgeScope = "landmark" | "local";
@@ -32,15 +34,21 @@ export const KeyBadge: React.FC<KeyBadgeProps> = ({
 }) => {
   const [mode, setMode] = useState<KeyBadgeMode>(() => getKeyBadgeMode());
   const [focusZone, setFocusZoneState] = useState<FocusZone>(() => getFocusZone());
+  const [singleKeyEnabled, setSingleKeyEnabled] = useState<boolean>(() =>
+    isSingleKeyShortcutsEnabled()
+  );
 
   useEffect(() => {
     setMode(getKeyBadgeMode());
     const unsubMode = subscribeKeyBadgeMode(setMode);
     setFocusZoneState(getFocusZone());
     const unsubZone = subscribeFocusZone(setFocusZoneState);
+    setSingleKeyEnabled(isSingleKeyShortcutsEnabled());
+    const unsubSingle = subscribeSingleKeyShortcuts(setSingleKeyEnabled);
     return () => {
       unsubMode();
       unsubZone();
+      unsubSingle();
     };
   }, []);
 
@@ -51,8 +59,12 @@ export const KeyBadge: React.FC<KeyBadgeProps> = ({
   const resolvedGroup: FunctionalColorGroup =
     group ?? (zone ? getZoneColorGroup(zone) : "system");
 
+  const isBareSingleKey =
+    !/(ctrl|alt|meta|shift|cmd|f\d)/i.test(keys) && !/[+]/i.test(keys);
+
   const classes: string[] = [
     "pulex-key-badge",
+    "pulex-key-badge--aaa",
     `is-group-${resolvedGroup}`,
     `pulex-key-badge--${scope}`,
   ];
@@ -69,12 +81,20 @@ export const KeyBadge: React.FC<KeyBadgeProps> = ({
     }
   }
 
+  if (!singleKeyEnabled && isBareSingleKey) {
+    classes.push("is-single-key-disabled");
+  }
+
   if (className) {
     classes.push(className);
   }
 
   return (
-    <kbd aria-hidden="true" className={classes.join(" ")}>
+    <kbd
+      aria-hidden="true"
+      data-pulex-contrast="aaa"
+      className={classes.join(" ")}
+    >
       {keys}
     </kbd>
   );

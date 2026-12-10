@@ -7,8 +7,8 @@
 
 .toad-app-pane,
 .tad-app-pane {
-  font-family: var(--toad-font-family, var(--tad-font-family, "Helvetica Neue", Helvetica, Arial, sans-serif));
-  font-size: var(--toad-font-size, var(--tad-font-size, 8pt));
+  font-family: var(--toad-font-family, var(--tad-font-family, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif));
+  font-size: var(--toad-font-size, var(--tad-font-size, 12px));
   margin: 0;
   font-weight: 400;
   height: 100%;
@@ -66,20 +66,21 @@
 
 .data-cell-numeric {
   text-align: right;
+  font-family: "JetBrains Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
 
 .bp4-label,
 .bp4-control {
-  font-size: 10pt;
+  font-size: 12px;
 }
 
 html,
 body {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-weight: 400;
-  font-size: 8pt;
+  font-size: 12px;
 }
 
 html,
@@ -129,10 +130,14 @@ body.toad-dark #app {
   height: 100%;
   overflow: hidden;
   min-width: 0;
+  scroll-margin-top: 36px;
+  scroll-margin-bottom: 84px;
 }
 .gridPaneInner {
   width: 100%;
   height: 100%;
+  scroll-margin-top: 36px;
+  scroll-margin-bottom: 84px;
 }
 
 .columnHeaderCell {
@@ -149,11 +154,13 @@ body.toad-dark #app {
   border-left: 1px solid #c0c0c0;
   width: 100%;
   height: 100%;
+  scroll-margin-top: 36px;
+  scroll-margin-bottom: 84px;
 }
 
 .ui-subtext {
   font-weight: normal;
-  font-size: 8pt;
+  font-size: 11px;
 }
 
 .ui-block {
@@ -234,16 +241,18 @@ table {
 }
 
 .main-error-title {
-  color: var(--pulex-status-danger, #dc2626);
+  color: var(--pulex-status-danger-text, #991b1b);
 }
 
 .main-loading-subtitle,
 .main-empty-desc,
 .main-error-desc {
   font-size: 13px;
-  color: #64748b;
+  color: var(--pulex-muted-text, #3f4f61);
   margin: 0 0 20px 0;
+  max-width: 72ch;
   line-height: 1.5;
+  text-align: left;
 }
 
 .main-loading-progress-wrap {
@@ -257,16 +266,18 @@ table {
   margin-top: 8px;
   font-size: 12px;
   font-weight: 500;
-  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  color: var(--pulex-muted-text, #3f4f61);
 }
 
 .main-loading-hint {
   margin-top: 18px;
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 11px;
+  color: var(--pulex-muted-text, #3f4f61);
   font-style: italic;
-  max-width: 440px;
-  line-height: 1.4;
+  max-width: 72ch;
+  line-height: 1.5;
+  text-align: left;
 }
 
 /* ==========================================================================
@@ -326,6 +337,7 @@ body.bp4-dark {
 
   background-color: var(--md-sys-color-surface-dim) !important;
   color: var(--md-sys-color-on-surface) !important;
+  letter-spacing: 0.01em;
 }
 
 /* Material 3 Custom Dark Scrollbars */
@@ -387,7 +399,11 @@ html, body, .toad-app-pane, .tad-app-pane {
   .main-empty-desc,
   .main-loading-progress-stats,
   .main-loading-hint {
-    color: var(--md-sys-color-on-surface-variant, #9da1b0) !important;
+    color: var(--pulex-muted-text, #c4c8d4) !important;
+  }
+
+  .main-error-title {
+    color: var(--pulex-status-danger-text, #fca5a5) !important;
   }
 }
 
@@ -395,30 +411,20 @@ html, body, .toad-app-pane, .tad-app-pane {
    Zero Blue Focus Outlines & Post-Blueprint Overrides (Light & Dark)
    ========================================================================== */
 *:focus,
-*:focus-visible,
 button:focus,
-button:focus-visible,
 a:focus,
-a:focus-visible,
 input:focus,
-input:focus-visible,
 select:focus,
-select:focus-visible,
 textarea:focus,
-textarea:focus-visible,
 [tabindex]:focus,
-[tabindex]:focus-visible,
 .bp4-button:focus,
-.bp4-button:focus-visible,
 .bp4-button-group .bp4-button:focus,
 .bp4-control-group .bp4-button:focus,
 .bp4-control-group .bp4-html-select select:focus,
 .bp4-control-group .bp4-select select:focus,
 .bp4-control-group .bp4-select:focus-within,
 .bp4-tab:focus,
-.bp4-tab:focus-visible,
 .bp4-menu-item:focus,
-.bp4-menu-item:focus-visible,
 .bp4-dialog:focus,
 .bp4-drawer:focus,
 .bp4-overlay-backdrop:focus,
@@ -427,13 +433,9 @@ textarea:focus-visible,
 .bp4-tag:focus,
 .bp4-tag.bp4-active,
 .bp4-control input:focus ~ .bp4-control-indicator,
-.bp4-control input:focus-visible ~ .bp4-control-indicator,
 .bp4-control.bp4-radio input:focus ~ .bp4-control-indicator,
-.bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator,
 .bp4-dark .bp4-control input:focus ~ .bp4-control-indicator,
-.bp4-dark .bp4-control input:focus-visible ~ .bp4-control-indicator,
 .bp4-dark .bp4-control.bp4-radio input:focus ~ .bp4-control-indicator,
-.bp4-dark .bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator,
 .bp4-focus-disabled :focus:not(.bp4-focus-style-manager-ignore *),
 .bp4-focus-disabled :focus:not(.bp4-focus-style-manager-ignore *) ~ .bp4-control-indicator {
   outline: none !important;
@@ -441,17 +443,33 @@ textarea:focus-visible,
 }
 
 .bp4-button:focus,
-.bp4-button:focus-visible,
 .bp4-dark .bp4-button:focus,
-.bp4-dark .bp4-button:focus-visible,
 .bp4-tab:focus,
-.bp4-tab:focus-visible,
 .bp4-menu-item:focus,
-.bp4-menu-item:focus-visible,
 .bp4-file-upload-input:focus,
 .bp4-file-upload-input.bp4-active,
 .bp4-dark .bp4-file-upload-input:focus,
 .bp4-input-ghost:focus {
+  box-shadow: none !important;
+}
+
+*:focus-visible,
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible,
+.bp4-button:focus-visible,
+.bp4-tab:focus-visible,
+.bp4-menu-item:focus-visible,
+.bp4-tag:focus-visible,
+.bp4-control input:focus-visible ~ .bp4-control-indicator,
+.bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator,
+.bp4-dark .bp4-control input:focus-visible ~ .bp4-control-indicator,
+.bp4-dark .bp4-control.bp4-radio input:focus-visible ~ .bp4-control-indicator {
+  outline: 2px solid var(--pulex-focus-ring) !important;
+  outline-offset: 1px !important;
   box-shadow: none !important;
 }
 
@@ -463,7 +481,7 @@ textarea:focus-visible,
 .bp4-editable-text.bp4-intent-primary.bp4-editable-text-editing::before,
 .bp4-tag-input.bp4-active,
 .bp4-tag-input.bp4-active.bp4-intent-primary {
-  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant, #c4c7c5) !important;
+  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #64748b) !important;
 }
 
 .bp4-dark .bp4-input:focus,
@@ -476,7 +494,16 @@ textarea:focus-visible,
 .bp4-tag-input.bp4-dark.bp4-active,
 .bp4-dark .bp4-tag-input.bp4-active.bp4-intent-primary,
 .bp4-tag-input.bp4-dark.bp4-active.bp4-intent-primary {
-  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant, #3c3e47) !important;
+  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #8b92a5) !important;
+}
+
+html.pulex-density-comfortable {
+  .toad-app-pane,
+  .tad-app-pane,
+  .bp4-label,
+  .bp4-control {
+    font-size: 14px;
+  }
 }
 
 /* ==========================================================================
@@ -491,5 +518,16 @@ textarea:focus-visible,
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+html.pulex-reduced-motion *,
+html.pulex-reduced-motion *::before,
+html.pulex-reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
 }
 

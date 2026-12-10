@@ -333,6 +333,43 @@ async function bootstrap() {
       MultipleLoadingManager.getInstance().clearFirstPageCache(payload?.sourcePath);
     });
 
+    const forwardExportEvent = (
+      status: "running" | "completed" | "failed" | "cancelled",
+      defaultStage: string
+    ) => (payload: any) => {
+      if (!payload) return;
+      const jobId = payload.jobId || payload.id;
+      if (!jobId) return;
+      const upsert = (actions as any).upsertExportJob;
+      if (typeof upsert === "function") {
+        upsert(
+          {
+            jobId,
+            filePath: payload.filePath || payload.path || "",
+            fileName: payload.fileName,
+            format: payload.format,
+            stage: payload.stage || defaultStage,
+            percent:
+              typeof payload.percent === "number"
+                ? payload.percent
+                : status === "completed"
+                  ? 100
+                  : undefined,
+            bytesWritten: payload.bytesWritten,
+            elapsedMs: payload.elapsedMs,
+            status,
+            error: payload.error || payload.message,
+          },
+          stateRef
+        );
+      }
+    };
+    bridge.onEvent("export:started", forwardExportEvent("running", "Exporting..."));
+    bridge.onEvent("export:progress", forwardExportEvent("running", "Writing rows..."));
+    bridge.onEvent("export:completed", forwardExportEvent("completed", "Completed"));
+    bridge.onEvent("export:failed", forwardExportEvent("failed", "Export failed"));
+    bridge.onEvent("export:cancelled", forwardExportEvent("cancelled", "Export cancelled"));
+
     // =========================================================================
     // Single Deduplicated Native Drag-and-Drop Listener
     // =========================================================================
@@ -436,7 +473,7 @@ async function bootstrap() {
         const rawSrc = (st.viewState?.dsPath?.sourceId as any)?.resourceId || "export";
         const stem = getBaseFileName(String(rawSrc)).replace(/\.[^.]+$/, "") || "export";
         const res: any = await bridge.invoke("toad:browse_export_path", {
-          title: "Export Filtered Data",
+          title: "Export filtered data",
           exportFormat,
           defaultFileName: `${stem}.${exportFormat}`,
           defaultName: `${stem}.${exportFormat}`,
@@ -449,24 +486,33 @@ async function bootstrap() {
       }
     };
 
-    const handleExportFile = async (
+    const handleExportFile = (
       exportFormat: ExportFormat,
       exportPath: string,
       parquetExportOptions: ParquetExportOptions
     ) => {
       if (!exportPath) return;
-      const baseName = getBaseFileName(exportPath);
-      try {
-        const st = mutableGet(stateRef);
-        const vs = st.viewState;
-        const queryObj = vs?.queryView?.query || vs?.baseQuery;
-        if (!queryObj) {
-          throw new Error("No active dataset view available to export.");
-        }
-        actions.setExportProgress(0.2, stateRef);
-        actions.setExportProgressDialogOpen(true, baseName, stateRef);
-
-        await bridge.invoke("toad:export_file", {
+      if (typeof (actions as any).startBackgroundExportJob === "function") {
+        (actions as any).startBackgroundExportJob(
+          {
+            exportFormat,
+            exportPath,
+            parquetExportOptions,
+          },
+          stateRef
+        );
+        return;
+      }
+      const st = mutableGet(stateRef);
+      const vs = st.viewState;
+      const queryObj = vs?.queryView?.query || vs?.baseQuery;
+      if (!queryObj) {
+        throw new Error("No active dataset view available to export.");
+      }
+      const jobId = `exp_${Date.now().toString(36)}`;
+      void bridge
+        .invoke("toad:export_file", {
+          jobId,
           filePath: exportPath,
           exportPath,
           format: exportFormat,
@@ -474,27 +520,11 @@ async function bootstrap() {
           query: queryObj,
           viewRequest: vs?.queryView?.viewRequest ?? null,
           parquetExportOptions,
+        })
+        .catch((err: any) => {
+          const msg = err?.message || String(err);
+          console.error("[main.tsx] Export failed:", msg);
         });
-
-        actions.setExportProgress(1, stateRef);
-        actions.setExportProgressDialogOpen(false, "", stateRef);
-        getAppToaster()?.show({
-          message: `Exported filtered data to ${baseName}`,
-          intent: Intent.SUCCESS,
-          icon: "export",
-          timeout: 4000,
-        });
-      } catch (err: any) {
-        actions.setExportProgressDialogOpen(false, "", stateRef);
-        const msg = err?.message || String(err);
-        console.error("[main.tsx] Export failed:", msg);
-        getAppToaster()?.show({
-          message: `Export failed: ${msg}`,
-          intent: Intent.DANGER,
-          icon: "error",
-          timeout: 5000,
-        });
-      }
     };
 
     const container =

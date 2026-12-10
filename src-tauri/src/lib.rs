@@ -121,8 +121,14 @@ pub fn run() {
                 }
                 tauri::RunEvent::Exit => {
                     let app_state = app_handle.state::<state::AppState>();
+                    // Cancel active_export_tokens, wait for handle release, and collect export dirs
+                    let export_dirs = app_state.sweep_active_exports_on_exit();
                     window_state::persist_all_open_windows(app_handle, &app_state.portable_dir);
                     let temp_dir = app_state.portable_dir.join("temp");
+                    let _ = commands::system::cleanup_stray_export_tmp_files(&temp_dir);
+                    for dir in export_dirs {
+                        let _ = commands::system::cleanup_stray_export_tmp_files_in_dir(&dir);
+                    }
                     let _ = portable::cleanup_spill_artifacts(&temp_dir);
                     let cfg = app_state.config.blocking_read().clone();
                     let _ = portable::enforce_cache_lru_cap(&temp_dir, cfg.system.max_cache_gb);

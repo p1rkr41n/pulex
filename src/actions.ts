@@ -1,13 +1,21 @@
 import * as Immutable from "immutable";
 import { ViewParams } from "./ViewParams";
 import { ViewState, getDefaultPageSize, setDefaultPageSize } from "./ViewState";
-import { AppState, ExportFormat, IngestProgressInfo, ActiveLoadingFileInfo } from "./AppState";
+import {
+  AppState,
+  BackgroundToastItem,
+  ExportFormat,
+  ExportJobItem,
+  ParquetExportOptions,
+  defaultParquetExportOptions,
+  IngestProgressInfo,
+  ActiveLoadingFileInfo,
+} from "./AppState";
 import { PagedDataView, DataRow } from "./PagedDataView";
 import { Timer } from "./Timer";
 import * as reltab from "reltab";
 import { Activity, ColumnListTypes } from "./components/defs";
 import { Path, PathTree } from "aggtree";
-import * as aggtree from "aggtree";
 import {
   StateRef,
   update,
@@ -20,7 +28,6 @@ import log from "loglevel";
 import {
   DataSourcePath,
   DataSourceId,
-  resolvePath,
   DataSourceConnection,
   and,
   col,
@@ -36,20 +43,37 @@ import {
   getCanonicalPathFromDSPath,
 } from "./MultipleLoadingManager";
 import {
+  AppliedExtraction,
+  ClosedTabSnapshot,
   MAX_HOT_TAB_DATAVIEWS,
   TabEntry,
   TabUiState,
+  createClosedTabSnapshot,
+  createDefaultTabUiState,
   getTabTitleFromDSPath,
   computeTabDirty,
   nextActivationTimestamp,
   createTabEntry,
   findTabByCanonicalPath,
+  moveTab as moveTabInState,
   syncActiveTabToAppState,
   evictColdTabDataViews,
   applyTabViewStateUpdate,
   computeNextActiveTabAfterClose,
   captureActiveGridState,
 } from "./tabManager";
+import {
+  pushClosedTabSnapshot,
+  reopenClosedTab as reopenClosedTabFromHistory,
+  reopenLastClosedTab as reopenLastClosedTabFromHistory,
+} from "./actions/tabHistory";
+import {
+  computeExtractionDependencies,
+  removeAppliedExtraction,
+  replayExtractionChain,
+  resetAppliedExtractions,
+  restoreExtractionChain,
+} from "./actions/extractionReplay";
 import { getHostBridge } from "host-bridge";
 import { Intent } from "@blueprintjs/core";
 import { getAppToaster } from "./appToaster";
@@ -202,6 +226,35 @@ export async function stopAppLoadingTimer(
 
 // replace current view in AppState with a query on the specified
 // dataSource
+async function fetchTableSchemaViaTauri(
+  params: { tableName?: string; sql?: string },
+  showRecordCount: boolean
+): Promise<reltab.Schema> {
+  const bridge = getHostBridge();
+  if (!bridge) {
+    throw new Error("Host bridge unavailable for pulex:get_table_schema");
+  }
+  let rawSchema: any;
+  try {
+    rawSchema = await bridge.invoke<any>("pulex:get_table_schema", params);
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    if (/unknown command|unsupported|not found/i.test(msg)) {
+      rawSchema = await bridge.invoke<any>("toad:get_table_schema", params);
+    } else {
+      throw err;
+    }
+  }
+  let schema = reltab.Schema.fromJSON(rawSchema);
+  if (showRecordCount && !schema.hasColumn("Rec")) {
+    schema = schema.extend("Rec", {
+      columnType: "integer",
+      displayName: "Rec",
+    });
+  }
+  return schema;
+}
+
 export const setQueryView = async (
   stateRef: StateRef<AppState>,
   dsc: DataSourceConnection,
@@ -211,11 +264,23 @@ export const setQueryView = async (
   const appState = mutableGet(stateRef);
 
   const baseQuery = reltab.sqlQuery(sqlQuery);
-  const baseSchema = await aggtree.getBaseSchema(
-    dsc,
-    baseQuery,
-    appState.showRecordCount
-  );
+  const bridge = getHostBridge();
+  let baseSchema: reltab.Schema;
+  if (bridge && bridge.engineName === "tauri") {
+    baseSchema = await fetchTableSchemaViaTauri(
+      { sql: sqlQuery },
+      appState.showRecordCount
+    );
+  } else {
+    const res = await dsc.evalQuery(baseQuery, 0, 0);
+    baseSchema = res.schema;
+    if (appState.showRecordCount && !baseSchema.hasColumn("Rec")) {
+      baseSchema = baseSchema.extend("Rec", {
+        columnType: "integer",
+        displayName: "Rec",
+      });
+    }
+  }
 
   // start off with all columns displayed (capped to first 100 for ultra-wide schemas):
   const displayColumns =
@@ -417,6 +482,125 @@ export const replaceCurrentView = async (
   } catch {
     bridge = null;
   }
+  if (ramCache) {
+    const { path } = dsPath;
+    const lastSeg = path[path.length - 1];
+    const baseTableName =
+      !lastSeg || lastSeg === "."
+        ? dsPath.sourceId && typeof (dsPath.sourceId as any).resourceId === "string"
+          ? (dsPath.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
+          : "dataset"
+        : lastSeg;
+
+    log.info(
+      `[Actions] RAM First-Page Micro-Cache HIT for ${baseTableName} (${ramCache.totalRowCount} rows)`
+    );
+
+    const dbc = appState.rtc ? await appState.rtc.connect(dsPath.sourceId) : (null as any);
+    const queryTableName = ramCache.tableName;
+    const baseSchema = ramCache.fullSchema || ramCache.schema;
+    const baseQuery = reltab.tableQuery(queryTableName);
+
+    const cachedRowCount =
+      typeof (ramCache.tableRep as any)?.getLength === "function"
+        ? (ramCache.tableRep as any).getLength()
+        : ramCache.tableRep?.rowData?.length || 0;
+    const pSize = getDefaultPageSize();
+    const isPartialCache =
+      typeof ramCache.isPartialCache === "boolean"
+        ? ramCache.isPartialCache
+        : cachedRowCount < Math.min(ramCache.totalRowCount, pSize);
+    const initialDataView = new PagedDataView(
+      ramCache.tableRep?.schema || ramCache.schema,
+      ramCache.totalRowCount,
+      0,
+      ramCache.tableRep,
+      1,
+      pSize,
+      isPartialCache,
+      { nPivots: 0, showRoot: false, openPaths: null }
+    );
+
+    const displayColumns =
+      baseSchema.columns.length > DEFAULT_VISIBLE_COLS
+        ? baseSchema.columns.slice(0, DEFAULT_VISIBLE_COLS)
+        : baseSchema.columns.slice();
+
+    const openPaths = new PathTree();
+    const hadInputViewParams = Boolean(clampedInputViewParams);
+    const effectiveViewParams =
+      clampedInputViewParams ||
+      new ViewParams({
+        displayColumns: clampDisplayColumns(displayColumns, false),
+        openPaths,
+      });
+    const initialViewParams = effectiveViewParams;
+
+    let initialQueryView: QueryView | undefined = undefined;
+    if (!hadInputViewParams && ramCache.effectiveSortKey !== undefined) {
+      const effectiveSortKey = ramCache.effectiveSortKey || [];
+      const projectedCols =
+        ramCache.projectedCols || effectiveViewParams.displayColumns || [];
+      let flatQuery: reltab.QueryExp = baseQuery;
+      if (appState.showRecordCount && projectedCols.includes("Rec")) {
+        flatQuery = flatQuery.extend("Rec", reltab.constVal(1));
+      }
+      if (projectedCols.length > 0) {
+        flatQuery = flatQuery.project(projectedCols);
+      }
+      if (effectiveSortKey.length > 0) {
+        flatQuery = flatQuery.sort(effectiveSortKey);
+      }
+      const fullRowQuery =
+        effectiveSortKey.length > 0 ? baseQuery.sort(effectiveSortKey) : baseQuery;
+      initialQueryView = new QueryView({
+        baseQuery,
+        query: flatQuery,
+        fullRowQuery,
+        histoMap: null,
+        baseRowCount: ramCache.baseRowCount ?? ramCache.totalRowCount,
+        filterRowCount: ramCache.filterRowCount ?? ramCache.totalRowCount,
+        rowCount: ramCache.totalRowCount,
+        viewRequest: {
+          baseQuery: JSON.parse(JSON.stringify(baseQuery, reltab.safeJsonReplacer)),
+          displayColumns: effectiveViewParams.displayColumns || [],
+          filterExp: null,
+          omniSearch: "",
+          sortKey: effectiveViewParams.sortKey || [],
+          vpivots: [],
+          pivotLeafColumn: null,
+          showRoot: false,
+          showRecordCount: Boolean(appState.showRecordCount),
+          openPaths: [],
+          aggMap: {},
+          currentPage: 1,
+          pageSize: pSize,
+          autoSortMaxRows: getAutoSortMaxRows(),
+          knownFilterRowCount: null,
+        },
+      });
+    }
+
+    const viewState = new ViewState({
+      dbc,
+      dsPath,
+      baseSchema,
+      baseQuery,
+      viewParams: effectiveViewParams,
+      initialViewParams,
+      pageSize: pSize,
+      queryView: initialQueryView,
+      dataView: initialDataView,
+    });
+
+    await commitViewState(viewState);
+
+    try {
+      MultipleLoadingManager.getInstance().markReady(dsPath);
+    } catch {}
+    return;
+  }
+
   const hasTauriBinaryRuntime =
     bridge != null &&
     bridge.engineName === "tauri" &&
@@ -425,8 +609,11 @@ export const replaceCurrentView = async (
       Boolean((window as any).__TAURI__?.core?.invoke)) ||
       typeof (globalThis as any).__tauriMockInvoke === "function");
 
-  if (!ramCache && hasTauriBinaryRuntime && bridge) {
-    const reqPayload: Record<string, any> = {
+  if (!hasTauriBinaryRuntime || !bridge) {
+    throw new Error("Tauri binary runtime required for pulex:open_table_view");
+  }
+
+  const reqPayload: Record<string, any> = {
       dsPath,
       forceReopen: Boolean(forceReopen),
       showRecordCount: Boolean(appState.showRecordCount),
@@ -656,106 +843,7 @@ export const replaceCurrentView = async (
         }
       }
     }
-  }
-
-  const targetNode = await resolvePath(appState.rtc, dsPath);
-  if (targetNode.isContainer) {
-    await handleContainerResult();
-    return;
-  }
-
-  const dbc = await appState.rtc.connect(dsPath.sourceId);
-
-  const { path } = dsPath;
-  const lastSeg = path[path.length - 1];
-  const baseTableName =
-    !lastSeg || lastSeg === "."
-      ? dsPath.sourceId && typeof (dsPath.sourceId as any).resourceId === "string"
-        ? (dsPath.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
-        : "dataset"
-      : lastSeg;
-
-  let queryTableName: string;
-  let baseSchema: reltab.Schema;
-  let initialDataView: PagedDataView | null = null;
-
-  if (ramCache) {
-    log.info(
-      `[Actions] RAM First-Page Micro-Cache HIT for ${baseTableName} (${ramCache.totalRowCount} rows)`
-    );
-    // Ensure DuckDB view is bound to the live Parquet cache path (guards against stale views after project reset/purge)
-    try {
-      queryTableName = await dbc.getTableName(dsPath, { forceReopen: false });
-    } catch {
-      queryTableName = ramCache.tableName;
-    }
-    baseSchema = ramCache.fullSchema || ramCache.schema;
-
-    const cachedRowCount =
-      typeof (ramCache.tableRep as any)?.getLength === "function"
-        ? (ramCache.tableRep as any).getLength()
-        : ramCache.tableRep?.rowData?.length || 0;
-    const pSize = getDefaultPageSize();
-    const isPartialCache = cachedRowCount < Math.min(ramCache.totalRowCount, pSize);
-    initialDataView = new PagedDataView(
-      ramCache.tableRep?.schema || ramCache.schema,
-      ramCache.totalRowCount,
-      0,
-      ramCache.tableRep,
-      1,
-      pSize,
-      isPartialCache,
-      { nPivots: 0, showRoot: false, openPaths: null }
-    );
-  } else {
-    queryTableName = await dbc.getTableName(dsPath, { forceReopen });
-    const bQuery = reltab.tableQuery(queryTableName);
-    baseSchema = await aggtree.getBaseSchema(
-      dbc,
-      bQuery,
-      appState.showRecordCount
-    );
-  }
-
-  const baseQuery = reltab.tableQuery(queryTableName);
-
-  // start off with all columns displayed (capped to first 100 for ultra-wide schemas):
-  const displayColumns =
-    baseSchema.columns.length > DEFAULT_VISIBLE_COLS
-      ? baseSchema.columns.slice(0, DEFAULT_VISIBLE_COLS)
-      : baseSchema.columns.slice();
-
-  const openPaths = new PathTree();
-  if (!viewParams) {
-    viewParams = new ViewParams({
-      displayColumns,
-      openPaths,
-    });
-  } else if (viewParams.displayColumns.length > MAX_VISIBLE_DISPLAY_COLS) {
-    viewParams = viewParams.set(
-      "displayColumns",
-      clampDisplayColumns(viewParams.displayColumns, false)
-    ) as ViewParams;
-  }
-  const initialViewParams = viewParams;
-
-  const viewState = new ViewState({
-    dbc,
-    dsPath,
-    baseSchema,
-    baseQuery,
-    viewParams,
-    initialViewParams,
-    pageSize: getDefaultPageSize(),
-    dataView: initialDataView,
-  });
-
-  await commitViewState(viewState);
-
-  // Automatically sync file status to MultipleLoadingManager (Ready 100%)
-  try {
-    MultipleLoadingManager.getInstance().markReady(dsPath);
-  } catch { }
+  throw new Error("pulex:open_table_view returned incomplete metadata");
 };
 
 /**
@@ -862,22 +950,20 @@ export const reopenCurrentView = async (
         : null;
 
     // Preserve active Derived View (_rx*) across Engine crash recovery / reload
-    if (activeTableName && /_rx\d+/.test(activeTableName) && curVs?.dbc) {
+    if (activeTableName && /_rx\d+/.test(activeTableName)) {
       try {
-        await curVs.dbc.getTableName(dsPath, { forceReopen: false });
         const derivedQuery = reltab.tableQuery(activeTableName);
-        const baseSchema = await aggtree.getBaseSchema(
-          curVs.dbc,
-          derivedQuery,
+        const baseSchema = await fetchTableSchemaViaTauri(
+          { tableName: activeTableName },
           appState.showRecordCount
         );
         const restoredVs = new ViewState({
-          dbc: curVs.dbc,
+          dbc: curVs?.dbc || (null as any),
           dsPath,
           baseSchema,
           baseQuery: derivedQuery,
-          viewParams: curViewParams || curVs.initialViewParams,
-          initialViewParams: curVs.initialViewParams,
+          viewParams: curViewParams || curVs?.initialViewParams,
+          initialViewParams: curVs?.initialViewParams,
           pageSize: getDefaultPageSize(),
           dataView: null,
         });
@@ -1032,53 +1118,7 @@ async function openDataSourcePathInternal(
     console.error("[openDataSourcePath] Ingestion failed:", err?.stack || err);
     const errMsg = err?.message || String(err);
     try {
-      const mgr = manager as any;
-      if (typeof mgr.markError === "function") {
-        mgr.markError(path, errMsg);
-      } else {
-        const existing = mgr.getItem(key) || mgr.getItemByCanonical(canon);
-        if (existing) {
-          const errorItem = {
-            ...existing,
-            status: "error",
-            error: errMsg,
-            version: (existing.version || 0) + 1,
-          };
-          mgr.files.set(existing.key, errorItem);
-          const siblingKeys = mgr.canonicalMap?.get(existing.canonicalPath);
-          if (siblingKeys) {
-            for (const sKey of siblingKeys) {
-              const sib = mgr.files.get(sKey);
-              if (sib) {
-                mgr.files.set(sKey, {
-                  ...sib,
-                  status: "error",
-                  error: errMsg,
-                  version: (sib.version || 0) + 1,
-                });
-              }
-            }
-          }
-        } else {
-          mgr.files.set(key, {
-            key,
-            canonicalPath: canon,
-            dsPath: path,
-            dsc: null,
-            fileName,
-            status: "error",
-            error: errMsg,
-            percent: 0,
-            priority: 0,
-            addedTime: Date.now(),
-            version: 1,
-          });
-        }
-        mgr.activeItems?.delete(key);
-        if (typeof mgr.notify === "function") {
-          mgr.notify();
-        }
-      }
+      manager.markError(path, errMsg);
     } catch (mErr) {
       console.error(
         "[openDataSourcePath] Error updating MultipleLoadingManager status:",
@@ -1350,6 +1390,71 @@ export const switchTab = async (
   });
 };
 
+let toastSeq = 0;
+
+function pushNonBlockingUndoToast(
+  stateRef: StateRef<AppState>,
+  message: string,
+  onUndo: () => void
+): void {
+  const toast: BackgroundToastItem = {
+    id: `undo_${++toastSeq}_${Date.now().toString(36)}`,
+    message,
+    actionLabel: "Undo",
+    onAction: onUndo,
+    kind: "undo",
+    createdAtMs: Date.now(),
+  };
+
+  try {
+    update(stateRef, (st: AppState): AppState => {
+      const existing = Immutable.List.isList(st.backgroundToasts)
+        ? st.backgroundToasts
+        : Immutable.List<BackgroundToastItem>();
+      const next = existing.push(toast);
+      const bounded = next.size > 5 ? (next.slice(next.size - 5) as Immutable.List<BackgroundToastItem>) : next;
+      return st.set("backgroundToasts", bounded) as AppState;
+    });
+  } catch {
+    // Non-fatal in minimal test states
+  }
+
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      typeof CustomEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("pulex:push-undo-toast", { detail: toast })
+      );
+    }
+  } catch {
+    // Non-fatal in headless test shims
+  }
+}
+
+export const dismissBackgroundToast = (
+  toastId: string,
+  stateRef: StateRef<AppState>
+): void => {
+  update(stateRef, (st: AppState): AppState => {
+    if (!Immutable.List.isList(st.backgroundToasts)) return st;
+    const filtered = st.backgroundToasts.filter(
+      (t) => t.id !== toastId
+    ) as Immutable.List<BackgroundToastItem>;
+    return st.set("backgroundToasts", filtered) as AppState;
+  });
+};
+
+export const clearBackgroundToasts = (stateRef: StateRef<AppState>): void => {
+  update(
+    stateRef,
+    (st: AppState): AppState =>
+      st.set("backgroundToasts", Immutable.List<BackgroundToastItem>()) as AppState
+  );
+};
+
 export const closeTab = async (
   tabId: string,
   stateRef: StateRef<AppState>
@@ -1358,12 +1463,24 @@ export const closeTab = async (
     MultipleLoadingManager.getInstance().unregisterPendingTabOpen(tabId);
   } catch {}
 
+  let closedTab: TabEntry | null = null;
+
   await awaitableUpdate_(stateRef, (st: AppState): AppState => {
     const idx = st.tabs.findIndex((t) => t.tabId === tabId);
     if (idx < 0) {
       return st;
     }
-    stopTabLoadingTimer(st.tabs.get(idx));
+    closedTab = st.tabs.get(idx) ?? null;
+    stopTabLoadingTimer(closedTab);
+
+    let nextClosedHistory = st.recentlyClosedTabs;
+    if (closedTab) {
+      const historyList = pushClosedTabSnapshot(
+        createClosedTabSnapshot(closedTab)
+      );
+      nextClosedHistory = Immutable.List<ClosedTabSnapshot>(historyList);
+    }
+
     const nextActiveId = computeNextActiveTabAfterClose(
       st.tabs,
       tabId,
@@ -1375,6 +1492,7 @@ export const closeTab = async (
       let next = st
         .set("tabs", Immutable.List<TabEntry>())
         .set("activeTabId", null)
+        .set("recentlyClosedTabs", nextClosedHistory)
         .set("viewState", null)
         .set("activeLoadingFile", null)
         .set("regexDialogOpen", false)
@@ -1404,9 +1522,21 @@ export const closeTab = async (
     );
     const nextState = st
       .set("tabs", nextTabs)
-      .set("activeTabId", nextActiveId) as AppState;
+      .set("activeTabId", nextActiveId)
+      .set("recentlyClosedTabs", nextClosedHistory) as AppState;
     return syncActiveTabToAppState(nextState);
   });
+
+  if (closedTab && (closedTab as TabEntry).isDirty) {
+    const title = (closedTab as TabEntry).title || "Untitled";
+    pushNonBlockingUndoToast(
+      stateRef,
+      `Closed unsaved tab "${title}"`,
+      () => {
+        void reopenLastClosedTabFromHistory(stateRef);
+      }
+    );
+  }
 };
 
 export const closeOtherTabs = async (
@@ -1423,25 +1553,45 @@ export const closeOtherTabs = async (
     }
   });
 
+  let closedTabs: TabEntry[] = [];
+
   await awaitableUpdate_(stateRef, (st: AppState): AppState => {
     const keepTab = st.tabs.find((t) => t.tabId === keepTabId);
     if (!keepTab) {
       return st;
     }
-    st.tabs.forEach((t) => {
-      if (t.tabId !== keepTabId) {
-        stopTabLoadingTimer(t);
-      }
-    });
+    let nextClosedHistory = st.recentlyClosedTabs;
+    closedTabs = st.tabs.filter((t) => t.tabId !== keepTabId).toArray();
+    for (const closed of closedTabs) {
+      stopTabLoadingTimer(closed);
+      const historyList = pushClosedTabSnapshot(createClosedTabSnapshot(closed));
+      nextClosedHistory = Immutable.List<ClosedTabSnapshot>(historyList);
+    }
     const updatedKeep = keepTab.set(
       "lastActivatedAt",
       nextActivationTimestamp(st.tabs)
     ) as TabEntry;
     const nextState = st
       .set("tabs", Immutable.List([updatedKeep]))
-      .set("activeTabId", keepTabId) as AppState;
+      .set("activeTabId", keepTabId)
+      .set("recentlyClosedTabs", nextClosedHistory) as AppState;
     return syncActiveTabToAppState(nextState);
   });
+
+  if (closedTabs.length > 0) {
+    const count = closedTabs.length;
+    pushNonBlockingUndoToast(
+      stateRef,
+      `Closed ${count} other tab${count === 1 ? "" : "s"}`,
+      () => {
+        void (async () => {
+          for (let i = 0; i < count; i++) {
+            await reopenLastClosedTabFromHistory(stateRef);
+          }
+        })();
+      }
+    );
+  }
 };
 
 export const closeTabsToRight = async (
@@ -1459,14 +1609,20 @@ export const closeTabsToRight = async (
     });
   }
 
+  let closedTabs: TabEntry[] = [];
+
   await awaitableUpdate_(stateRef, (st: AppState): AppState => {
     const idx = st.tabs.findIndex((t) => t.tabId === tabId);
     if (idx < 0 || idx >= st.tabs.size - 1) {
       return st;
     }
-    st.tabs.slice(idx + 1).forEach((t) => {
-      stopTabLoadingTimer(t);
-    });
+    let nextClosedHistory = st.recentlyClosedTabs;
+    closedTabs = st.tabs.slice(idx + 1).toArray();
+    for (const closed of closedTabs) {
+      stopTabLoadingTimer(closed);
+      const historyList = pushClosedTabSnapshot(createClosedTabSnapshot(closed));
+      nextClosedHistory = Immutable.List<ClosedTabSnapshot>(historyList);
+    }
     const nextTabs = st.tabs.slice(0, idx + 1) as Immutable.List<TabEntry>;
     const activeSurvives =
       st.activeTabId != null &&
@@ -1474,9 +1630,25 @@ export const closeTabsToRight = async (
     const nextActiveId = activeSurvives ? st.activeTabId : tabId;
     const nextState = st
       .set("tabs", nextTabs)
-      .set("activeTabId", nextActiveId) as AppState;
+      .set("activeTabId", nextActiveId)
+      .set("recentlyClosedTabs", nextClosedHistory) as AppState;
     return syncActiveTabToAppState(nextState);
   });
+
+  if (closedTabs.length > 0) {
+    const count = closedTabs.length;
+    pushNonBlockingUndoToast(
+      stateRef,
+      `Closed ${count} tab${count === 1 ? "" : "s"} to the right`,
+      () => {
+        void (async () => {
+          for (let i = 0; i < count; i++) {
+            await reopenLastClosedTabFromHistory(stateRef);
+          }
+        })();
+      }
+    );
+  }
 };
 
 export const duplicateTab = async (
@@ -1532,6 +1704,9 @@ export const duplicateTab = async (
         scrollLeft: sourceTab.uiState.scrollLeft,
         activeRow: sourceTab.uiState.activeRow,
         activeCol: sourceTab.uiState.activeCol,
+        appliedExtractions: Array.isArray(sourceTab.uiState.appliedExtractions)
+          ? sourceTab.uiState.appliedExtractions.slice()
+          : undefined,
       },
       lastActivatedAt: nextActivationTimestamp(st.tabs),
     });
@@ -1582,6 +1757,17 @@ export const reorderTab = (
     return st.set("tabs", nextTabs) as AppState;
   });
 };
+
+export const moveTab = (
+  stateRef: StateRef<AppState>,
+  tabId: string,
+  direction: "left" | "right"
+): boolean => {
+  return moveTabInState(stateRef, tabId, direction);
+};
+
+export const reopenClosedTab = reopenClosedTabFromHistory;
+export const reopenLastClosedTab = reopenLastClosedTabFromHistory;
 
 export const closeTabsForCanonicalPaths = async (
   canonicalPaths: string[],
@@ -1722,10 +1908,17 @@ export const updateTabUiState = (
       return st;
     }
     const curTab = st.tabs.get(idx)!;
-    const nextUiState: TabUiState = {
+    const nextUiState: TabUiState = createDefaultTabUiState({
       ...curTab.uiState,
       ...patch,
-    };
+      appliedExtractions:
+        patch.appliedExtractions !== undefined
+          ? patch.appliedExtractions
+          : curTab.uiState.appliedExtractions &&
+              curTab.uiState.appliedExtractions.length > 0
+            ? curTab.uiState.appliedExtractions
+            : undefined,
+    });
     const nextTabs = st.tabs.set(
       idx,
       curTab.set("uiState", nextUiState) as TabEntry
@@ -2199,6 +2392,183 @@ export const setExportProgress = (
   update(stateRef, (s) => s.set("exportPercent", percentComplete) as AppState);
 };
 
+let exportJobSeq = 0;
+
+function extractFileNameFromPath(filePath: string): string {
+  const clean = (filePath || "").trim();
+  if (!clean) return "export";
+  return clean.split(/[\\/]/).pop() || clean;
+}
+
+export const upsertExportJob = (
+  patch: Partial<ExportJobItem> & { jobId: string },
+  stateRef: StateRef<AppState>
+): void => {
+  update(stateRef, (st: AppState): AppState => {
+    const list = Immutable.List.isList(st.activeExportJobs)
+      ? st.activeExportJobs
+      : Immutable.List<ExportJobItem>();
+    const idx = list.findIndex((j) => j.jobId === patch.jobId);
+    if (idx < 0) {
+      const filePath = patch.filePath || "";
+      const nextItem: ExportJobItem = {
+        jobId: patch.jobId,
+        filePath,
+        fileName: patch.fileName || extractFileNameFromPath(filePath),
+        format: patch.format || "csv",
+        stage: patch.stage || "Preparing export...",
+        percent: typeof patch.percent === "number" ? patch.percent : 0,
+        bytesWritten: patch.bytesWritten,
+        elapsedMs: patch.elapsedMs,
+        status: patch.status || "running",
+        error: patch.error,
+      };
+      return st.set("activeExportJobs", list.push(nextItem)) as AppState;
+    }
+    const cur = list.get(idx)!;
+    // Prevent late progress events from reverting terminal states
+    const isCurTerminal =
+      cur.status === "completed" ||
+      cur.status === "failed" ||
+      cur.status === "cancelled";
+    const nextStatus =
+      isCurTerminal && patch.status === "running"
+        ? cur.status
+        : patch.status ?? cur.status;
+    const merged: ExportJobItem = {
+      ...cur,
+      ...patch,
+      jobId: cur.jobId,
+      filePath: patch.filePath || cur.filePath,
+      fileName: patch.fileName || cur.fileName,
+      format: patch.format || cur.format,
+      status: nextStatus,
+    };
+    return st.set("activeExportJobs", list.set(idx, merged)) as AppState;
+  });
+};
+
+export const removeExportJob = (
+  jobId: string,
+  stateRef: StateRef<AppState>
+): void => {
+  update(stateRef, (st: AppState): AppState => {
+    if (!Immutable.List.isList(st.activeExportJobs)) return st;
+    const filtered = st.activeExportJobs.filter(
+      (j) => j.jobId !== jobId
+    ) as Immutable.List<ExportJobItem>;
+    return st.set("activeExportJobs", filtered) as AppState;
+  });
+};
+
+export const cancelExportJob = async (jobId?: string): Promise<void> => {
+  const bridge = getHostBridge();
+  if (bridge && typeof bridge.invoke === "function") {
+    await bridge.invoke("toad:export_cancel", jobId ? { jobId } : {});
+  }
+};
+
+export const revealExportInFolder = async (filePath: string): Promise<void> => {
+  if (!filePath) return;
+  const bridge = getHostBridge();
+  if (bridge && typeof bridge.invoke === "function") {
+    await bridge.invoke("toad:reveal_in_folder", { filePath, path: filePath });
+  }
+};
+
+export const startBackgroundExportJob = (
+  opts: {
+    exportFormat: ExportFormat;
+    exportPath: string;
+    parquetExportOptions?: ParquetExportOptions;
+    jobId?: string;
+  },
+  stateRef: StateRef<AppState>
+): string => {
+  const exportPath = (opts.exportPath || "").trim();
+  if (!exportPath) {
+    throw new Error("Please choose an export file path.");
+  }
+  const st = mutableGet(stateRef);
+  const vs = getTabViewState(st);
+  const queryObj = vs?.queryView?.query || vs?.baseQuery;
+  if (!queryObj) {
+    throw new Error("No active dataset view available to export.");
+  }
+
+  const jobId =
+    opts.jobId || `exp_${++exportJobSeq}_${Date.now().toString(36)}`;
+  const fileName = extractFileNameFromPath(exportPath);
+  const format = opts.exportFormat || "csv";
+  const parquetExportOptions =
+    opts.parquetExportOptions || defaultParquetExportOptions;
+
+  upsertExportJob(
+    {
+      jobId,
+      filePath: exportPath,
+      fileName,
+      format,
+      stage: "Preparing export...",
+      percent: 0,
+      status: "running",
+    },
+    stateRef
+  );
+
+  const bridge = getHostBridge();
+  if (bridge && typeof bridge.invoke === "function") {
+    Promise.resolve(
+      bridge.invoke("toad:export_file", {
+        jobId,
+        filePath: exportPath,
+        exportPath,
+        format,
+        exportFormat: format,
+        query: queryObj,
+        viewRequest: vs?.queryView?.viewRequest ?? null,
+        parquetExportOptions,
+      })
+    )
+      .then((res: any) => {
+        upsertExportJob(
+          {
+            jobId,
+            filePath: res?.filePath || exportPath,
+            fileName,
+            format,
+            stage: "Completed",
+            percent: 100,
+            bytesWritten:
+              typeof res?.bytesWritten === "number"
+                ? res.bytesWritten
+                : undefined,
+            status: "completed",
+          },
+          stateRef
+        );
+      })
+      .catch((err: any) => {
+        const msg = err?.message || String(err);
+        const isCancelled = /cancel/i.test(msg);
+        upsertExportJob(
+          {
+            jobId,
+            filePath: exportPath,
+            fileName,
+            format,
+            stage: isCancelled ? "Export cancelled" : "Export failed",
+            status: isCancelled ? "cancelled" : "failed",
+            error: isCancelled ? undefined : msg,
+          },
+          stateRef
+        );
+      });
+  }
+
+  return jobId;
+};
+
 export const setFilter = (
   fe: reltab.FilterExp,
   stateRef: StateRef<AppState>
@@ -2562,11 +2932,17 @@ export const applyColumnExtraction = async (
   const candidateTableName =
     baseRep && baseRep.operator === "table" && typeof baseRep.tableName === "string"
       ? baseRep.tableName
-      : "";
+      : typeof (viewState.baseQuery as any)?.tableName === "string"
+        ? (viewState.baseQuery as any).tableName
+        : "";
   const isMaterializedView = /^(tbl_[0-9a-f]+|main_table)(_rx\d+)?$/i.test(candidateTableName);
   if (candidateTableName && isMaterializedView) {
     currentTableName = candidateTableName;
-  } else if (dsPath) {
+  } else if (
+    dsPath &&
+    typeof (dbc as unknown as { getTableName?: (p: DataSourcePath) => Promise<string> })
+      ?.getTableName === "function"
+  ) {
     currentTableName = await dbc.getTableName(dsPath);
   } else if (candidateTableName) {
     currentTableName = candidateTableName;
@@ -2689,6 +3065,26 @@ export const applyColumnExtraction = async (
     .set("queryView", null)
     .set("dataView", null);
 
+  const newRule: AppliedExtraction = {
+    id: `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    kind:
+      params.mode === "nested_json"
+        ? "json"
+        : params.mode === "advanced"
+          ? "regex"
+          : params.formatType || "kv",
+    sourceColumn: params.targetCol,
+    pattern:
+      params.mode === "advanced"
+        ? params.regexPattern || ""
+        : params.delimiter || "",
+    outputColumns: finalNewColNames.slice(),
+    viewName: resp.viewName,
+    parentViewName: resp.baseTable || currentTableName,
+    createdAtMs: Date.now(),
+    extractionParams: JSON.parse(JSON.stringify(params)),
+  };
+
   await awaitableUpdate_(
     stateRef,
     (st: AppState): AppState => {
@@ -2702,20 +3098,23 @@ export const applyColumnExtraction = async (
           targetTabId,
           () => nextViewState
         );
-        if (st.activity !== "Parse") {
-          const curTab = next.tabs.get(idx);
-          if (curTab && curTab.uiState.regexDialogOpen) {
-            const nextUi: TabUiState = {
-              ...curTab.uiState,
-              regexDialogOpen: false,
-            };
-            next = next.set(
-              "tabs",
-              next.tabs.set(idx, curTab.set("uiState", nextUi) as TabEntry)
-            ) as AppState;
-            if (next.activeTabId === targetTabId) {
-              next = syncActiveTabToAppState(next);
-            }
+        const curTab = next.tabs.get(idx);
+        if (curTab) {
+          const prevRules = Array.isArray(curTab.uiState.appliedExtractions)
+            ? curTab.uiState.appliedExtractions
+            : [];
+          const nextUi: TabUiState = createDefaultTabUiState({
+            ...curTab.uiState,
+            regexDialogOpen:
+              st.activity !== "Parse" ? false : curTab.uiState.regexDialogOpen,
+            appliedExtractions: [...prevRules, newRule],
+          });
+          next = next.set(
+            "tabs",
+            next.tabs.set(idx, curTab.set("uiState", nextUi) as TabEntry)
+          ) as AppState;
+          if (next.activeTabId === targetTabId) {
+            next = syncActiveTabToAppState(next);
           }
         }
         return next;
@@ -2882,5 +3281,13 @@ export const setColumnDisplayName = (
   );
 };
 
-export { setDefaultPageSize, getDefaultPageSize };
+export {
+  setDefaultPageSize,
+  getDefaultPageSize,
+  computeExtractionDependencies,
+  removeAppliedExtraction,
+  replayExtractionChain,
+  resetAppliedExtractions,
+  restoreExtractionChain,
+};
 

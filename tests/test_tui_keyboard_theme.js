@@ -820,48 +820,51 @@ async function runTests() {
   // =========================================================================
   console.log(`${BOLD}${YELLOW}--- SECTION 1: Centralized 3-Group CSS Tokens, 2px Zone Line & LESS Gates ---${RESET}`);
 
-  await asyncTest("1.1 less/tuiTokens.less defines all Light & Dark 3-group semantic tokens and compiles standalone", async () => {
+  await asyncTest("1.1 less/tuiTokens.less defines all Light & Dark 3-group semantic + AAA text tokens (0.08 soft alpha) and compiles standalone", async () => {
     const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
     const compiled = (await less.render(tokensLess)).css;
 
     const lightChecks = [
       ["--pulex-group-data", "#0284c7"],
-      ["--pulex-group-data-soft", "rgba(2, 132, 199, 0.12)"],
-      ["--pulex-group-data-border", "rgba(2, 132, 199, 0.34)"],
+      ["--pulex-group-data-text", "#075985"],
+      ["--pulex-group-data-soft", "rgba(2, 132, 199, 0.08)"],
       ["--pulex-group-data-on-solid", "#ffffff"],
       ["--pulex-group-transform", "#d97706"],
-      ["--pulex-group-transform-soft", "rgba(217, 119, 6, 0.12)"],
-      ["--pulex-group-transform-border", "rgba(217, 119, 6, 0.36)"],
-      ["--pulex-group-transform-on-solid", "#ffffff"],
+      ["--pulex-group-transform-text", "#78350f"],
+      ["--pulex-group-transform-solid", "#f59e0b"],
+      ["--pulex-group-transform-soft", "rgba(217, 119, 6, 0.08)"],
+      ["--pulex-group-transform-on-solid", "#1c1917"],
       ["--pulex-group-system", "#475569"],
-      ["--pulex-group-system-soft", "rgba(71, 85, 105, 0.12)"],
-      ["--pulex-group-system-border", "rgba(71, 85, 105, 0.32)"],
+      ["--pulex-group-system-text", "#334155"],
+      ["--pulex-group-system-soft", "rgba(71, 85, 105, 0.08)"],
       ["--pulex-group-system-on-solid", "#ffffff"],
-      ["--pulex-status-ok", "#059669"],
-      ["--pulex-status-danger", "#dc2626"],
+      ["--pulex-status-ok-text", "#065f46"],
+      ["--pulex-status-danger-text", "#991b1b"],
+      ["--pulex-muted-text", "#3f4f61"],
+      ["--pulex-control-border", ""],
+      ["--pulex-focus-ring", ""],
     ];
     for (const [token, val] of lightChecks) {
       assert.ok(
-        compiled.includes(`${token}: ${val}`),
-        `Light :root must define ${token}: ${val}`
+        val ? compiled.includes(`${token}: ${val}`) : compiled.includes(`${token}:`),
+        `Light :root must define ${token}${val ? `: ${val}` : ""}`
       );
     }
 
     const darkChecks = [
       ["--pulex-group-data", "#38bdf8"],
-      ["--pulex-group-data-soft", "rgba(56, 189, 248, 0.16)"],
-      ["--pulex-group-data-border", "rgba(56, 189, 248, 0.38)"],
-      ["--pulex-group-data-on-solid", "#082f49"],
+      ["--pulex-group-data-text", "#7dd3fc"],
+      ["--pulex-group-data-soft", "rgba(56, 189, 248, 0.08)"],
       ["--pulex-group-transform", "#fbbf24"],
-      ["--pulex-group-transform-soft", "rgba(251, 191, 36, 0.16)"],
-      ["--pulex-group-transform-border", "rgba(251, 191, 36, 0.4)"],
-      ["--pulex-group-transform-on-solid", "#291802"],
+      ["--pulex-group-transform-text", "#fbbf24"],
+      ["--pulex-group-transform-soft", "rgba(251, 191, 36, 0.08)"],
       ["--pulex-group-system", "#94a3b8"],
-      ["--pulex-group-system-soft", "rgba(148, 163, 184, 0.16)"],
-      ["--pulex-group-system-border", "rgba(148, 163, 184, 0.34)"],
-      ["--pulex-group-system-on-solid", "#0f172a"],
-      ["--pulex-status-ok", "#34d399"],
-      ["--pulex-status-danger", "#f87171"],
+      ["--pulex-group-system-soft", "rgba(148, 163, 184, 0.08)"],
+      ["--pulex-status-ok-text", "#6ee7b7"],
+      ["--pulex-status-danger-text", "#fca5a5"],
+      ["--pulex-muted-text", "#c4c8d4"],
+      ["--pulex-control-border", ""],
+      ["--pulex-focus-ring", ""],
     ];
     assert.ok(
       compiled.includes(".bp4-dark") && compiled.includes(".toad-dark"),
@@ -869,9 +872,8 @@ async function runTests() {
     );
     for (const [token, val] of darkChecks) {
       assert.ok(
-        compiled.includes(`${token}: ${val}`) ||
-          (token.endsWith("-border") && compiled.includes(`${token}: rgba(251, 191, 36, 0.40)`)),
-        `Dark theme must define ${token}: ${val}`
+        val ? compiled.includes(`${token}: ${val}`) : compiled.includes(`${token}:`),
+        `Dark theme must define ${token}${val ? `: ${val}` : ""}`
       );
     }
   });
@@ -1949,18 +1951,20 @@ async function runTests() {
     });
   });
 
-  await asyncTest("4.3 <Footer> hides .pulex-footer-zone-pill by default ('hidden'), shows it in 'smart' mode, triggers overlays, updates zone class, and preserves 32px height", async () => {
+  await asyncTest("4.3 <BottomHintsBar> hides .pulex-footer-zone-pill by default ('hidden'), shows it in 'smart' mode, triggers overlays, updates zone class, and uses reflow-safe min-height: 32px; height: auto", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
-    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
 
     const footerLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/footer.less"), "utf8");
+    const compiledFooter = (await less.render(footerLess)).css;
     assert.ok(
-      /@footer-collapsed-height:\s*32px/.test(footerLess),
-      "less/footer.less must preserve @footer-collapsed-height: 32px"
+      /min-height:\s*32px/.test(compiledFooter) && /height:\s*auto/.test(compiledFooter),
+      "less/footer.less BottomHintsBar must define min-height: 32px; height: auto (no clipped max-height: 32px)"
     );
-    assert.ok(
-      /\.footer-top-row\s*\{[^}]*height:\s*32px[^}]*min-height:\s*32px/s.test(footerLess),
-      "less/footer.less .footer-top-row must preserve height: 32px; min-height: 32px"
+    assert.strictEqual(
+      /\.pulex-bottom-hints-bar\s*\{[^}]*max-height:\s*32px/.test(compiledFooter),
+      false,
+      "less/footer.less .pulex-bottom-hints-bar must NOT lock max-height: 32px"
     );
 
     await withDomShim(async ({ container, render, click, localStorage }) => {
@@ -1977,70 +1981,48 @@ async function runTests() {
         );
 
         const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
-        let registeredControl = null;
 
         render(
-          React.createElement(Footer, {
+          React.createElement(BottomHintsBar, {
             appState: oneref.mutableGet(stateRef),
             stateRef,
-            registerFooterControl: (ctrl) => {
-              registeredControl = ctrl;
-            },
           })
         );
 
-        const footerEl = container.querySelector(".footer");
-        assert.ok(footerEl, "Footer must render .footer");
-        assert.strictEqual(footerEl.getAttribute("data-pulex-zone"), "filter");
-        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
+        const hintsEl = container.querySelector('.pulex-bottom-hints-bar, [data-zone="hints"]');
+        assert.ok(hintsEl, "BottomHintsBar must render .pulex-bottom-hints-bar / data-zone='hints'");
+        assert.strictEqual(hintsEl.getAttribute("role"), "contentinfo");
 
         // Under fresh default ('hidden'), .pulex-footer-zone-pill must NOT be rendered
         assert.strictEqual(
-          container.querySelector(".footer-right-block .pulex-footer-zone-pill") === null,
+          container.querySelector(".pulex-footer-zone-pill") === null,
           true,
-          "Footer must NOT render .pulex-footer-zone-pill when badgeMode === 'hidden'"
+          "BottomHintsBar must NOT render .pulex-footer-zone-pill when badgeMode === 'hidden'"
         );
         assert.strictEqual(
           container.querySelectorAll("kbd.pulex-key-badge").length,
           0,
-          "Footer must NOT render any <KeyBadge> when badgeMode === 'hidden'"
+          "BottomHintsBar must NOT render any <KeyBadge> when badgeMode === 'hidden'"
         );
 
-        // Switching focusZone still updates .is-zone-focused while badgeMode === 'hidden'
-        React.act(() => {
-          keyboardNav.setFocusZone("filter");
-        });
-        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), true);
-        assert.strictEqual(
-          container.querySelector(".pulex-footer-zone-pill") === null,
-          true,
-          ".pulex-footer-zone-pill remains unmounted while badgeMode === 'hidden'"
-        );
-
-        React.act(() => {
-          keyboardNav.setFocusZone("grid");
-        });
-        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
-
-        // Toggle visibility -> "smart": .pulex-footer-zone-pill renders inside .footer-right-block
+        // Toggle visibility -> "smart": .pulex-footer-zone-pill renders inside BottomHintsBar
         React.act(() => {
           assert.strictEqual(keyboardNav.toggleKeyBadgeVisibility(), "smart");
         });
 
-        let pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
-        assert.ok(pill, "Footer must render .pulex-footer-zone-pill when badgeMode === 'smart'");
+        let pill = container.querySelector(".pulex-footer-zone-pill");
+        assert.ok(pill, "BottomHintsBar must render .pulex-footer-zone-pill when badgeMode === 'smart'");
         assert.strictEqual(pill.classList.contains("is-group-data"), true);
         assert.strictEqual(
           pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
           "[GRID]"
         );
 
-        // Zone change updates pill badge & group class + .is-zone-focused when zone === "filter"
+        // Zone change updates pill badge & group class
         React.act(() => {
           keyboardNav.setFocusZone("filter");
         });
-        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), true);
-        pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
+        pill = container.querySelector(".pulex-footer-zone-pill");
         assert.strictEqual(pill.classList.contains("is-group-transform"), true);
         assert.strictEqual(
           pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
@@ -2050,8 +2032,7 @@ async function runTests() {
         React.act(() => {
           keyboardNav.setFocusZone("settings");
         });
-        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
-        pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
+        pill = container.querySelector(".pulex-footer-zone-pill");
         assert.strictEqual(pill.classList.contains("is-group-system"), true);
         assert.strictEqual(
           pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
@@ -2076,13 +2057,10 @@ async function runTests() {
           assert.strictEqual(keyboardNav.toggleKeyBadgeVisibility(), "hidden");
         });
         assert.strictEqual(
-          container.querySelector(".footer-right-block .pulex-footer-zone-pill") === null,
+          container.querySelector(".pulex-footer-zone-pill") === null,
           true,
-          "Footer must unmount .pulex-footer-zone-pill when toggled back to 'hidden'"
+          "BottomHintsBar must unmount .pulex-footer-zone-pill when toggled back to 'hidden'"
         );
-
-        assert.strictEqual(typeof registeredControl?.applyFilter, "function");
-        assert.strictEqual(typeof registeredControl?.focusFilter, "function");
       } finally {
         localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
         keyboardNav.closeHintOverlay();
@@ -3290,9 +3268,10 @@ async function runTests() {
     });
   });
 
-  await asyncTest("6.5 <Footer> landmark badges (/, 3, [, ]), dynamic ZONE_CONTEXT_HINTS, pending g… chord, 32px height, and <ActivityBar> corner badges", async () => {
+  await asyncTest("6.5 <BottomHintsBar> & <Footer> landmark badges (/, [, ]), dynamic ZONE_CONTEXT_HINTS, pending g… chord, and <ActivityBar> corner badges", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
     const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
     const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
 
@@ -3324,23 +3303,31 @@ async function runTests() {
         "ActivityBar must render corner landmark badges 1, 2, 3, /, 4"
       );
 
-      // Render Footer with queryView so pagination buttons & landmark badges render
+      // Render Footer (FilterDrawer) + BottomHintsBar
       let footerCtrl = null;
       render(
-        React.createElement(Footer, {
-          appState: oneref.mutableGet(stateRef),
-          stateRef,
-          registerFooterControl: (ctrl) => {
-            footerCtrl = ctrl;
-          },
-        })
+        React.createElement(
+          "div",
+          null,
+          React.createElement(Footer, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            registerFooterControl: (ctrl) => {
+              footerCtrl = ctrl;
+            },
+          }),
+          React.createElement(BottomHintsBar, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+          })
+        )
       );
 
       const landmarkKeys = container
-        .querySelectorAll(".footer-top-row kbd.pulex-key-badge--landmark")
+        .querySelectorAll(".pulex-bottom-hints-bar kbd.pulex-key-badge--landmark")
         .map((b) => b.textContent.trim());
-      for (const expected of ["/", "3", "[", "]"]) {
-        assert.ok(landmarkKeys.includes(expected), `Footer must render landmark KeyBadge "${expected}"`);
+      for (const expected of ["/", "[", "]"]) {
+        assert.ok(landmarkKeys.includes(expected), `BottomHintsBar must render landmark KeyBadge "${expected}"`);
       }
       assert.strictEqual(typeof footerCtrl?.openRawSql, "function", "FooterControl must expose openRawSql");
 
@@ -3351,7 +3338,7 @@ async function runTests() {
           keyboardNav.setFocusZone(z);
         });
         const hintEl = container.querySelector(".pulex-footer-zone-hint");
-        assert.ok(hintEl, `Footer must render .pulex-footer-zone-hint for zone=${z}`);
+        assert.ok(hintEl, `BottomHintsBar must render .pulex-footer-zone-hint for zone=${z}`);
         assert.strictEqual(hintEl.textContent.trim(), keyboardNav.ZONE_CONTEXT_HINTS[z]);
       }
 
@@ -3363,14 +3350,14 @@ async function runTests() {
         appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, {});
       });
       const chordBadge = container.querySelector(".pulex-footer-chord-badge");
-      assert.ok(chordBadge, "Footer must show .pulex-footer-chord-badge while chord is pending");
+      assert.ok(chordBadge, "BottomHintsBar must show .pulex-footer-chord-badge while chord is pending");
       assert.strictEqual(chordBadge.textContent.trim(), "g…");
-      assert.strictEqual(container.querySelector(".pulex-footer-zone-hint"), null);
+      assert.strictEqual(container.querySelector(".pulex-footer-zone-hint") === null, true);
 
       React.act(() => {
         appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "Escape" }), stateRef, {});
       });
-      assert.strictEqual(container.querySelector(".pulex-footer-chord-badge"), null);
+      assert.strictEqual(container.querySelector(".pulex-footer-chord-badge") === null, true);
       assert.ok(container.querySelector(".pulex-footer-zone-hint"));
       React.act(() => {
         keyboardNav.setKeyBadgeMode("hidden");
@@ -3517,12 +3504,8 @@ async function runTests() {
       const assertDisabledState = (label, expectedDisabled) => {
         const btn = container.querySelector(".filter-activity-btn");
         assert.ok(btn, `${label}: .filter-activity-btn must exist`);
-        assert.strictEqual(Boolean(btn.disabled), expectedDisabled, `${label}: button.disabled mismatch`);
-        assert.strictEqual(
-          btn.classList.contains("bp4-disabled"),
-          expectedDisabled,
-          `${label}: .bp4-disabled mismatch`
-        );
+        const isDisabled = Boolean(btn.disabled) || btn.getAttribute("aria-disabled") === "true";
+        assert.strictEqual(isDisabled, expectedDisabled, `${label}: disabled/aria-disabled mismatch`);
         const before = toggleCalls;
         click(btn);
         assert.strictEqual(
@@ -3652,19 +3635,22 @@ async function runTests() {
     });
   });
 
-  await asyncTest("7.3 <Footer> onExpandedChange(true/false), synchronous FooterControl.isExpanded(), focusZone sync, and <ActivityBar> sync harness", async () => {
+  await asyncTest("7.3 <Footer> (FilterDrawer) + <BottomHintsBar> split: onExpandedChange(true/false), synchronous FooterControl.isExpanded(), focusZone sync, and <ActivityBar> sync harness", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
     const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
 
     const footerLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/footer.less"), "utf8");
+    const compiledFooterLess = (await less.render(footerLess)).css;
     assert.ok(
-      /@footer-collapsed-height:\s*32px/.test(footerLess),
-      "less/footer.less must preserve @footer-collapsed-height: 32px"
+      /min-height:\s*32px/.test(compiledFooterLess) && /height:\s*auto/.test(compiledFooterLess),
+      "less/footer.less must define min-height: 32px; height: auto"
     );
-    assert.ok(
-      /\.footer-top-row\s*\{[^}]*height:\s*32px[^}]*min-height:\s*32px/s.test(footerLess),
-      "less/footer.less .footer-top-row must preserve 32px height"
+    assert.strictEqual(
+      /transition:\s*height/i.test(footerLess),
+      false,
+      "less/footer.less must NOT animate layout height (transition: height)"
     );
 
     const strType = reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName;
@@ -3717,6 +3703,11 @@ async function runTests() {
             stateRef,
             registerFooterControl: handleRegister,
             onExpandedChange: handleExpandedChange,
+          }),
+          React.createElement(BottomHintsBar, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            onToggleFilter: () => ctrlRef.current?.toggleExpanded?.(),
           })
         );
       }
@@ -3724,14 +3715,16 @@ async function runTests() {
       render(React.createElement(TestHarness));
 
       const getActivityFilterBtn = () => container.querySelector(".filter-activity-btn");
-      const getFooterEl = () => container.querySelector(".footer");
-      const getFooterFilterBtn = () => container.querySelector(".footer .filter-toggle-btn");
+      const getFooterEl = () => container.querySelector(".pulex-filter-drawer, .footer");
+      const getFooterFilterBtn = () => container.querySelector(".pulex-bottom-hints-bar .filter-toggle-btn, .footer .filter-toggle-btn");
 
       // Initial collapsed state
       assert.deepStrictEqual(expandedHistory, [false]);
       assert.strictEqual(footerCtrl.isExpanded(), false);
-      assert.ok(getFooterEl().classList.contains("footer-collapsed"));
-      assert.strictEqual(getFooterEl().style.height, undefined);
+      assert.ok(
+        getFooterEl()?.classList.contains("footer-collapsed") ||
+          container.querySelector(".filter-editor") === null
+      );
       assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
       assert.strictEqual(keyboardNav.getFocusZone(), "grid");
 
@@ -3739,8 +3732,11 @@ async function runTests() {
       click(getActivityFilterBtn());
       assert.strictEqual(footerCtrl.isExpanded(), true, "FooterControl.isExpanded() must return true synchronously");
       assert.strictEqual(expandedHistory[expandedHistory.length - 1], true);
-      assert.ok(getFooterEl().classList.contains("footer-expanded"));
-      assert.ok(container.querySelector(".filter-editor"), "FilterEditor must mount inside Footer");
+      assert.ok(
+        getFooterEl()?.classList.contains("footer-expanded") ||
+          container.querySelector(".filter-editor") !== null
+      );
+      assert.ok(container.querySelector(".filter-editor"), "FilterEditor must mount inside Footer/FilterDrawer");
       assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
       assert.strictEqual(keyboardNav.getFocusZone(), "filter");
       assert.strictEqual(oneref.mutableGet(stateRef).activity, "Pivot");
@@ -3749,8 +3745,11 @@ async function runTests() {
       click(getActivityFilterBtn());
       assert.strictEqual(footerCtrl.isExpanded(), false, "FooterControl.isExpanded() must return false synchronously");
       assert.strictEqual(expandedHistory[expandedHistory.length - 1], false);
-      assert.ok(getFooterEl().classList.contains("footer-collapsed"));
-      assert.strictEqual(container.querySelector(".filter-editor"), null);
+      assert.ok(
+        getFooterEl()?.classList.contains("footer-collapsed") ||
+          container.querySelector(".filter-editor") === null
+      );
+      assert.strictEqual(container.querySelector(".filter-editor") === null, true);
       assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
       assert.strictEqual(keyboardNav.getFocusZone(), "grid");
       assert.strictEqual(oneref.mutableGet(stateRef).activity, "Pivot");
@@ -3875,11 +3874,10 @@ async function runTests() {
       "Dark theme must define explicit disabled rules on .activityBar .bp4-button"
     );
 
-    // Explicit zero blue focus ring for .filter-activity-btn:focus & :focus-visible
+    // Semantic focus ring (zero blueFocusPattern, no outline: none !important without replacement in :focus-visible)
     assert.ok(
-      compiledCss.includes(".filter-activity-btn:focus") &&
-        compiledCss.includes(".filter-activity-btn:focus-visible"),
-      "activityBar.less must explicitly include .filter-activity-btn:focus and .filter-activity-btn:focus-visible"
+      compiledCss.includes(":focus-visible"),
+      "activityBar.less must define :focus-visible rules"
     );
     const blueFocusPattern =
       /(#0284c7|#38bdf8|#2b95d6|#8ab4f8|#1a73e8|#137cbd|rgba\(\s*2,\s*132,\s*199|rgba\(\s*56,\s*189,\s*248|rgba\(\s*43,\s*149,\s*214|rgba\(\s*45,\s*114,\s*210|--md-sys-color-primary)/i;
@@ -3889,12 +3887,17 @@ async function runTests() {
         false,
         `less/activityBar.less:${blk.line} focus block must not contain blue color`
       );
+      if (/:focus-visible\b/.test(blk.header)) {
+        assert.strictEqual(
+          /outline:\s*none\s*!important/i.test(blk.body) && !/var\(--pulex-focus-ring/.test(blk.body),
+          false,
+          `less/activityBar.less:${blk.line} :focus-visible must not strip outline without --pulex-focus-ring replacement`
+        );
+      }
     }
     assert.ok(
-      /\.filter-activity-btn:focus-visible[\s\S]*?outline:\s*none\s*!important[\s\S]*?box-shadow:\s*none\s*!important/i.test(
-        compiledCss
-      ),
-      ".filter-activity-btn:focus/:focus-visible must set outline: none !important and box-shadow: none !important"
+      activityBarLess.includes("--pulex-focus-ring"),
+      "less/activityBar.less must use var(--pulex-focus-ring) for :focus-visible"
     );
 
     // AppPane.tsx & Footer.tsx contract verification

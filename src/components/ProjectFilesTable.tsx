@@ -1,7 +1,7 @@
 import * as React from "react";
-import { useState, useMemo, useEffect, useReducer, useRef } from "react";
+import { useState, useMemo, useEffect, useId, useReducer, useRef } from "react";
 import * as Immutable from "immutable";
-import { Icon, IconName, Menu, MenuItem, Tooltip, Position, Spinner, Intent } from "@blueprintjs/core";
+import { Icon, IconName, Spinner, Intent } from "@blueprintjs/core";
 import { StateRef, mutableGet } from "oneref";
 import { AppState } from "../AppState";
 import { AppStateWithTabs, TabEntry } from "../tabManager";
@@ -15,6 +15,7 @@ import {
   calculateLineCount,
   getHeightAndScrollState,
 } from "../utils/CellLineCalculator";
+import { TuiContextMenuShell, TuiContextMenuItem } from "./TuiContextMenuShell";
 
 /**
  * Calculates the relative parent directory for a file:
@@ -188,6 +189,180 @@ export function filterFiles(
   return result;
 }
 
+interface HoverableCellCardProps {
+  card: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  rowFocused?: boolean;
+  tooltipId?: string;
+  onDismiss?: () => void;
+}
+
+const HoverableCellCard: React.FC<HoverableCellCardProps> = ({
+  card,
+  children,
+  className,
+  rowFocused = false,
+  tooltipId,
+  onDismiss,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState<{ left: number; top: number }>({
+    left: 280,
+    top: 120,
+  });
+  const triggerRef = useRef<HTMLDivElement | null>(null);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissedRef = useRef(false);
+  const isHoveredRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  const clearTimers = () => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const updateCoords = () => {
+    const rect = triggerRef.current?.getBoundingClientRect?.();
+    if (!rect) return;
+    const winW = typeof window !== "undefined" ? window.innerWidth || 1024 : 1024;
+    const winH = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+    const left = Math.max(8, Math.min(rect.right + 8, winW - 350));
+    const top = Math.max(8, Math.min(rect.top, winH - 180));
+    setCoords({ left, top });
+  };
+
+  const scheduleOpen = () => {
+    if (dismissedRef.current) return;
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (isOpen || openTimerRef.current !== null) return;
+    openTimerRef.current = setTimeout(() => {
+      openTimerRef.current = null;
+      updateCoords();
+      setIsOpen(true);
+    }, 350);
+  };
+
+  const scheduleClose = () => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      setIsOpen(false);
+    }, 200);
+  };
+
+  useEffect(() => {
+    return () => clearTimers();
+  }, []);
+
+  useEffect(() => {
+    if (rowFocused) {
+      dismissedRef.current = false;
+      updateCoords();
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setIsOpen(true);
+    } else if (!isHoveredRef.current) {
+      clearTimers();
+      setIsOpen(false);
+    }
+  }, [rowFocused]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Esc") {
+        dismissedRef.current = true;
+        clearTimers();
+        setIsOpen(false);
+        onDismissRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [isOpen]);
+
+  return (
+    <div
+      ref={triggerRef}
+      className={className}
+      onMouseEnter={() => {
+        isHoveredRef.current = true;
+        dismissedRef.current = false;
+        scheduleOpen();
+      }}
+      onMouseLeave={() => {
+        isHoveredRef.current = false;
+        scheduleClose();
+      }}
+      onFocus={() => {
+        dismissedRef.current = false;
+        updateCoords();
+        if (closeTimerRef.current !== null) {
+          clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        setIsOpen(true);
+      }}
+      onBlur={() => {
+        if (!rowFocused) {
+          scheduleClose();
+        }
+      }}
+    >
+      {children}
+      {isOpen && (
+        <div
+          id={tooltipId}
+          className="pulex-file-hover-card file-hover-card"
+          role="tooltip"
+          style={{
+            position: "fixed",
+            left: coords.left,
+            top: coords.top,
+            zIndex: 2800,
+          }}
+          onMouseEnter={() => {
+            isHoveredRef.current = true;
+            if (closeTimerRef.current !== null) {
+              clearTimeout(closeTimerRef.current);
+              closeTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            isHoveredRef.current = false;
+            if (!rowFocused) {
+              scheduleClose();
+            }
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {card}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export interface ProjectFilesTableProps {
   files: ProjectWorkspaceFile[];
   activeFilePath?: string;
@@ -203,10 +378,12 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
   onDuplicateFile,
   stateRef,
 }) => {
+  const tableId = useId();
   const [colWidths, setColWidths] = useState<ColWidths>(DEFAULT_COL_WIDTHS);
   const [selectedRowPath, setSelectedRowPath] = useState<string | null>(
     activeFilePath || null
   );
+  const [focusedRowPath, setFocusedRowPath] = useState<string | null>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef<{
     col: TableSortCol;
@@ -224,6 +401,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     file: ProjectWorkspaceFile;
   } | null>(null);
   const [updateTick, forceUpdate] = useReducer((x) => x + 1, 0);
+  const contextRestoreRef = useRef<HTMLElement | null>(null);
 
   // Sync selectedRowPath if activeFilePath prop changes externally
   useEffect(() => {
@@ -243,8 +421,9 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.key === "Esc") {
         setSelectedRowPath(null);
+        setFocusedRowPath(null);
       }
     };
     if (typeof document !== "undefined") {
@@ -263,28 +442,6 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!rowContextMenu || typeof window === "undefined") return;
-    const closeMenu = () => setRowContextMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setRowContextMenu(null);
-      }
-    };
-    window.addEventListener("click", closeMenu);
-    window.addEventListener("contextmenu", closeMenu);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("wheel", closeMenu);
-    window.addEventListener("scroll", closeMenu, { capture: true });
-    return () => {
-      window.removeEventListener("click", closeMenu);
-      window.removeEventListener("contextmenu", closeMenu);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("wheel", closeMenu);
-      window.removeEventListener("scroll", closeMenu, { capture: true });
-    };
-  }, [rowContextMenu]);
 
   // Subscribe to live status updates from MultipleLoadingManager
   useEffect(() => {
@@ -469,15 +626,6 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     onOpenFile(f);
   };
 
-  const menuLeft =
-    rowContextMenu && typeof window !== "undefined"
-      ? Math.max(8, Math.min(rowContextMenu.x, (window.innerWidth || 1024) - 220))
-      : rowContextMenu?.x ?? 0;
-  const menuTop =
-    rowContextMenu && typeof window !== "undefined"
-      ? Math.max(8, Math.min(rowContextMenu.y, (window.innerHeight || 768) - 110))
-      : rowContextMenu?.y ?? 0;
-
   const renderStatus = (status: string, percent?: number) => {
     const s = status.toUpperCase();
     if (s === "PROCESSING") {
@@ -489,7 +637,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
           style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
         >
           <Spinner size={11} intent={Intent.PRIMARY} />
-          <span style={{ fontSize: "11px", color: "var(--md-sys-color-primary, #0284c7)", fontWeight: 500 }}>
+          <span style={{ fontSize: "11px", color: "var(--pulex-group-data-text, #075985)", fontWeight: 500 }}>
             {pct}%
           </span>
         </span>
@@ -497,15 +645,15 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     }
     if (s === "READY" || s === "VALID") {
       return (
-        <span className="status-indicator status-ready" title="READY / VALID">
-          🟢
+        <span className="status-indicator status-ready" title="Ready">
+          ●
         </span>
       );
     }
     if (s === "MODIFIED") {
       return (
-        <span className="status-indicator status-modified" title="MODIFIED">
-          🔴
+        <span className="status-indicator status-modified" title="Modified">
+          ●
         </span>
       );
     }
@@ -513,15 +661,15 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       return (
         <span
           className="status-indicator status-error"
-          title="ERROR"
+          title="Error"
           style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
         >
-          <Icon icon="error" size={12} style={{ color: "#ef4444" }} />
+          <Icon icon="error" size={12} style={{ color: "var(--pulex-status-danger, #dc2626)" }} />
         </span>
       );
     }
     return (
-      <span className="status-indicator status-pending" title="PENDING">
+      <span className="status-indicator status-pending" title="Pending">
         ◌
       </span>
     );
@@ -532,9 +680,107 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     return sortDir === "asc" ? "▲" : "▼";
   };
 
+  const getAriaSort = (col: TableSortCol): "ascending" | "descending" | "none" => {
+    if (sortCol !== col) return "none";
+    return sortDir === "asc" ? "ascending" : "descending";
+  };
+
+  const renderColumnHeader = (
+    col: TableSortCol,
+    label: string,
+    colClass: string,
+    filterPlaceholder: string
+  ) => (
+    <th
+      scope="col"
+      aria-sort={getAriaSort(col)}
+      className={colClass}
+      style={{ width: colWidths[col] }}
+    >
+      <div className="th-content">
+        <button
+          type="button"
+          className="sort-btn pulex-table-sort-trigger"
+          aria-label={`Sort by ${label}`}
+          title={`Sort by ${label}`}
+          onClick={(e) => handleSort(col, e)}
+        >
+          <span>{label}</span>
+          <span aria-hidden="true">{getSortIcon(col)}</span>
+        </button>
+        <button
+          type="button"
+          className="sort-btn col-filter-toggle-btn"
+          aria-label={`Filter ${label}`}
+          aria-expanded={filterOpenCol === col}
+          title={`Filter ${label}`}
+          onClick={(e) => toggleColumnFilter(col, e)}
+        >
+          <Icon icon="filter" size={10} />
+        </button>
+      </div>
+      <div
+        className="col-resizer-handle"
+        title="Drag to resize, double-click to auto-fit"
+        onMouseDown={(e) => handleResizeMouseDown(col, e)}
+        onDoubleClick={(e) => handleAutoFit(col, e)}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        }}
+      />
+      {filterOpenCol === col && (
+        <input
+          className="col-filter-input"
+          aria-label={`Filter ${label}`}
+          placeholder={filterPlaceholder}
+          value={colFilters[col] || ""}
+          autoFocus
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => handleFilterChange(col, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              setFilterOpenCol(null);
+            }
+          }}
+        />
+      )}
+    </th>
+  );
+
+  const contextMenuItems: TuiContextMenuItem[] = rowContextMenu
+    ? [
+        {
+          id: "open-focus",
+          icon: "document-open",
+          label: "Open / Focus Tab",
+          onSelect: () => {
+            const targetFile = rowContextMenu.file;
+            setSelectedRowPath(targetFile.filePath);
+            onOpenFile(targetFile);
+          },
+        },
+        {
+          id: "open-duplicate",
+          icon: "duplicate",
+          label: "Open in New Tab (Duplicate)",
+          onSelect: () => {
+            const targetFile = rowContextMenu.file;
+            setSelectedRowPath(targetFile.filePath);
+            if (onDuplicateFile) {
+              onDuplicateFile(targetFile);
+            } else {
+              onOpenFile(targetFile);
+            }
+          },
+        },
+      ]
+    : [];
+
   return (
     <div className="project-table-container" ref={tableContainerRef}>
-      <table className="project-files-table">
+      <table className="project-files-table" aria-label="Project files">
         <colgroup>
           <col style={{ width: colWidths.name }} />
           <col style={{ width: colWidths.dir }} />
@@ -543,181 +789,10 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
         </colgroup>
         <thead>
           <tr>
-            <th
-              className="col-name"
-              style={{ width: colWidths.name }}
-              onClick={(e) => toggleColumnFilter("name", e)}
-            >
-              <div className="th-content">
-                <span>Name</span>
-                <button
-                  type="button"
-                  className="sort-btn"
-                  title="Sort by Name"
-                  onClick={(e) => handleSort("name", e)}
-                >
-                  {getSortIcon("name")}
-                </button>
-              </div>
-              <div
-                className="col-resizer-handle"
-                title="Drag to resize, double-click to auto-fit"
-                onMouseDown={(e) => handleResizeMouseDown("name", e)}
-                onDoubleClick={(e) => handleAutoFit("name", e)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                }}
-              />
-              {filterOpenCol === "name" && (
-                <input
-                  className="col-filter-input"
-                  placeholder="Filter name..."
-                  value={colFilters.name || ""}
-                  autoFocus
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => handleFilterChange("name", e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      setFilterOpenCol(null);
-                    }
-                  }}
-                />
-              )}
-            </th>
-
-            <th
-              className="col-dir"
-              style={{ width: colWidths.dir }}
-              onClick={(e) => toggleColumnFilter("dir", e)}
-            >
-              <div className="th-content">
-                <span>DirPath</span>
-                <button
-                  type="button"
-                  className="sort-btn"
-                  title="Sort by DirPath"
-                  onClick={(e) => handleSort("dir", e)}
-                >
-                  {getSortIcon("dir")}
-                </button>
-              </div>
-              <div
-                className="col-resizer-handle"
-                title="Drag to resize, double-click to auto-fit"
-                onMouseDown={(e) => handleResizeMouseDown("dir", e)}
-                onDoubleClick={(e) => handleAutoFit("dir", e)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                }}
-              />
-              {filterOpenCol === "dir" && (
-                <input
-                  className="col-filter-input"
-                  placeholder="Filter dir..."
-                  value={colFilters.dir || ""}
-                  autoFocus
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => handleFilterChange("dir", e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      setFilterOpenCol(null);
-                    }
-                  }}
-                />
-              )}
-            </th>
-
-            <th
-              className="col-size"
-              style={{ width: colWidths.size }}
-              onClick={(e) => toggleColumnFilter("size", e)}
-            >
-              <div className="th-content">
-                <span>Size</span>
-                <button
-                  type="button"
-                  className="sort-btn"
-                  title="Sort by Size"
-                  onClick={(e) => handleSort("size", e)}
-                >
-                  {getSortIcon("size")}
-                </button>
-              </div>
-              <div
-                className="col-resizer-handle"
-                title="Drag to resize, double-click to auto-fit"
-                onMouseDown={(e) => handleResizeMouseDown("size", e)}
-                onDoubleClick={(e) => handleAutoFit("size", e)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                }}
-              />
-              {filterOpenCol === "size" && (
-                <input
-                  className="col-filter-input"
-                  placeholder="Filter size..."
-                  value={colFilters.size || ""}
-                  autoFocus
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => handleFilterChange("size", e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      setFilterOpenCol(null);
-                    }
-                  }}
-                />
-              )}
-            </th>
-
-            <th
-              className="col-status"
-              style={{ width: colWidths.status }}
-              onClick={(e) => toggleColumnFilter("status", e)}
-            >
-              <div className="th-content">
-                <span>Status</span>
-                <button
-                  type="button"
-                  className="sort-btn"
-                  title="Sort by Status"
-                  onClick={(e) => handleSort("status", e)}
-                >
-                  {getSortIcon("status")}
-                </button>
-              </div>
-              <div
-                className="col-resizer-handle"
-                title="Drag to resize, double-click to auto-fit"
-                onMouseDown={(e) => handleResizeMouseDown("status", e)}
-                onDoubleClick={(e) => handleAutoFit("status", e)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                }}
-              />
-              {filterOpenCol === "status" && (
-                <input
-                  className="col-filter-input"
-                  placeholder="Filter status..."
-                  value={colFilters.status || ""}
-                  autoFocus
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => handleFilterChange("status", e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      setFilterOpenCol(null);
-                    }
-                  }}
-                />
-              )}
-            </th>
+            {renderColumnHeader("name", "Name", "col-name", "Filter name...")}
+            {renderColumnHeader("dir", "Dirpath", "col-dir", "Filter directory...")}
+            {renderColumnHeader("size", "Size", "col-size", "Filter size...")}
+            {renderColumnHeader("status", "Status", "col-status", "Filter status...")}
           </tr>
         </thead>
         <tbody>
@@ -728,10 +803,14 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
               </td>
             </tr>
           ) : (
-            displayedFiles.map((f) => {
+            displayedFiles.map((f, idx) => {
               const isSelected = selectedRowPath
                 ? normPath(selectedRowPath) === normPath(f.filePath)
                 : false;
+              const isRowFocused = focusedRowPath
+                ? normPath(focusedRowPath) === normPath(f.filePath)
+                : false;
+              const hoverCardId = `${tableId}-file-hover-${idx}`;
               const parentDir = getFullParentDir(f.filePath);
 
               let rowClass = "file-table-row";
@@ -769,11 +848,49 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                   key={f.filePath}
                   className={rowClass}
                   tabIndex={0}
+                  aria-describedby={isRowFocused ? hoverCardId : undefined}
                   style={rowStyle}
+                  onFocus={() => setFocusedRowPath(f.filePath)}
+                  onBlur={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setFocusedRowPath((prev) =>
+                        prev && normPath(prev) === normPath(f.filePath) ? null : prev
+                      );
+                    }
+                  }}
                   onClick={() => handleRowClick(f)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" || e.key === "Esc") {
+                      if (isRowFocused) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setFocusedRowPath(null);
+                      }
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleRowClick(f);
+                    } else if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      contextRestoreRef.current = e.currentTarget;
+                      const rect = e.currentTarget.getBoundingClientRect?.();
+                      setFocusedRowPath(null);
+                      setSelectedRowPath(f.filePath);
+                      setRowContextMenu({
+                        x: rect ? rect.left + 24 : 120,
+                        y: rect ? rect.bottom : 120,
+                        file: f,
+                      });
+                    }
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    contextRestoreRef.current = e.currentTarget;
+                    setFocusedRowPath(null);
                     setSelectedRowPath(f.filePath);
                     setRowContextMenu({
                       x: e.clientX,
@@ -785,15 +902,23 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                 >
                   <td className="cell-name" title={f.filePath}>
                     {getFileFormatIcon(f.fileName)}
-                    <Tooltip
-                      content={
-                        <div className="file-hover-card">
+                    <HoverableCellCard
+                      className="bp4-popover-target"
+                      rowFocused={isRowFocused}
+                      tooltipId={hoverCardId}
+                      onDismiss={() =>
+                        setFocusedRowPath((prev) =>
+                          prev && normPath(prev) === normPath(f.filePath) ? null : prev
+                        )
+                      }
+                      card={
+                        <>
                           <div className="file-hover-name">{f.fileName}</div>
                           <div className="file-hover-row">
-                            <span className="file-hover-label">Full Path:</span>
+                            <span className="file-hover-label">Full path:</span>
                             <span
                               className="file-hover-val"
-                              style={{ fontFamily: "monospace", fontSize: "10px" }}
+                              style={{ fontFamily: "monospace", fontSize: "11px" }}
                               title={f.filePath}
                             >
                               {f.filePath}
@@ -801,7 +926,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                           </div>
                           {f.fileSizeBytes != null && f.fileSizeBytes > 0 && (
                             <div className="file-hover-row">
-                              <span className="file-hover-label">Original Size:</span>
+                              <span className="file-hover-label">Original size:</span>
                               <span className="file-hover-val">
                                 {formatFileBytes(f.fileSizeBytes)} ({(f.fileSizeBytes || 0).toLocaleString()} bytes)
                               </span>
@@ -809,7 +934,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                           )}
                           {f.rowCount != null && f.rowCount > 0 && (
                             <div className="file-hover-row">
-                              <span className="file-hover-label">Total Rows:</span>
+                              <span className="file-hover-label">Total rows:</span>
                               <span className="file-hover-val">{f.rowCount.toLocaleString()} rows</span>
                             </div>
                           )}
@@ -825,51 +950,42 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                               }`}
                             >
                               {f.effectiveStatus === "PROCESSING"
-                                ? `PROCESSING (${Math.round(f.loadingPercent || 0)}%)`
+                                ? `Processing (${Math.round(f.loadingPercent || 0)}%)`
                                 : f.effectiveStatus}
                             </span>
                           </div>
-                        </div>
+                        </>
                       }
-                      position={Position.RIGHT}
-                      boundary="window"
-                      hoverOpenDelay={350}
-                      popoverClassName="file-node-tooltip-popover"
                     >
                       <div className="file-name-wrap" style={wrapStyle}>
                         <span className="file-name-text" title={f.filePath}>
                           {f.fileName}
                         </span>
                       </div>
-                    </Tooltip>
+                    </HoverableCellCard>
                   </td>
                   <td className="cell-dir" title={parentDir}>
-                    <Tooltip
-                      content={
-                        <div className="file-hover-card" style={{ maxWidth: "420px" }}>
-                          <div className="file-hover-row">
-                            <span className="file-hover-label">Full DirPath:</span>
-                            <span
-                              className="file-hover-val"
-                              style={{ fontFamily: "monospace", fontSize: "10px" }}
-                              title={parentDir}
-                            >
-                              {parentDir}
-                            </span>
-                          </div>
+                    <HoverableCellCard
+                      className="bp4-popover-target"
+                      card={
+                        <div className="file-hover-row">
+                          <span className="file-hover-label">Directory path:</span>
+                          <span
+                            className="file-hover-val"
+                            style={{ fontFamily: "monospace", fontSize: "11px" }}
+                            title={parentDir}
+                          >
+                            {parentDir}
+                          </span>
                         </div>
                       }
-                      position={Position.RIGHT}
-                      boundary="window"
-                      hoverOpenDelay={350}
-                      popoverClassName="file-node-tooltip-popover"
                     >
                       <div className="file-dir-wrap" style={wrapStyle}>
                         <span className="file-dir-text" title={parentDir}>
                           {f.relDir}
                         </span>
                       </div>
-                    </Tooltip>
+                    </HoverableCellCard>
                   </td>
                   <td className="cell-size" title={`${formatFileBytes(f.fileSizeBytes)} (${(f.fileSizeBytes || 0).toLocaleString()} bytes)`}>
                     {formatFileBytes(f.fileSizeBytes)}
@@ -883,46 +999,16 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
           )}
         </tbody>
       </table>
-      {rowContextMenu && (
-        <div
-          className="pulex-file-row-context-menu"
-          style={{
-            position: "fixed",
-            left: menuLeft,
-            top: menuTop,
-            zIndex: 2400,
-          }}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <Menu className="bp4-elevation-3">
-            <MenuItem
-              icon="document-open"
-              text="Open / Focus Tab"
-              onClick={() => {
-                const targetFile = rowContextMenu.file;
-                setRowContextMenu(null);
-                setSelectedRowPath(targetFile.filePath);
-                onOpenFile(targetFile);
-              }}
-            />
-            <MenuItem
-              icon="duplicate"
-              text="Open in New Tab (Duplicate)"
-              onClick={() => {
-                const targetFile = rowContextMenu.file;
-                setRowContextMenu(null);
-                setSelectedRowPath(targetFile.filePath);
-                if (onDuplicateFile) {
-                  onDuplicateFile(targetFile);
-                } else {
-                  onOpenFile(targetFile);
-                }
-              }}
-            />
-          </Menu>
-        </div>
-      )}
+      <TuiContextMenuShell
+        isOpen={rowContextMenu !== null}
+        x={rowContextMenu?.x ?? 0}
+        y={rowContextMenu?.y ?? 0}
+        ariaLabel="Project file actions"
+        className="pulex-file-row-context-menu"
+        restoreFocusRef={contextRestoreRef}
+        onClose={() => setRowContextMenu(null)}
+        items={contextMenuItems}
+      />
     </div>
   );
 };

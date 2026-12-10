@@ -3,7 +3,7 @@
  *
  * Unit tests for R3-R5 Wide-Table Protection & Laptop Peak Protection:
  * 1. PagedDataView: isPartialCache clamping getLength() (zero blank rows), boundary checks, and withPage().
- * 2. computeProjectedColumns & buildPrunedSchema: column preservation, baseSchema ordering, dedup, unknown ignore, 100-col fallback.
+ * 2. PivotRequester & view_planner.rs: Rust single-source-of-truth column projection, 200-col cap, and buildViewRequest delegation.
  * 3. MultipleLoadingManager: estimateTableRepBytes & byte-budget LRU eviction (<= 48 MB total, <= 12 entries, skip > 16 MB).
  */
 
@@ -46,12 +46,15 @@ require.extensions[".ts"] = compileTs;
 require.extensions[".tsx"] = compileTs;
 
 const reltab = require("reltab");
+const arrow = require("@apache-arrow/es2015-cjs");
+const oneref = require("oneref");
+const { AppState } = require(path.resolve(WORKSPACE_ROOT, "src/AppState.ts"));
+const { ViewState } = require(path.resolve(WORKSPACE_ROOT, "src/ViewState.ts"));
+const { QueryView } = require(path.resolve(WORKSPACE_ROOT, "src/QueryView.ts"));
 const { PagedDataView } = require(path.resolve(WORKSPACE_ROOT, "src/PagedDataView.ts"));
 const { ViewParams } = require(path.resolve(WORKSPACE_ROOT, "src/ViewParams.ts"));
-const {
-  computeProjectedColumns,
-  buildPrunedSchema,
-} = require(path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"));
+const PivotRequesterMod = require(path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"));
+const { PivotRequester } = PivotRequesterMod;
 const {
   MultipleLoadingManager,
   MAX_FIRST_PAGE_CACHE_BYTES,
@@ -127,7 +130,7 @@ function makeSizedTableRep(cols, rowCount, charsPerCell) {
   return new reltab.TableRep(schema, rowData);
 }
 
-function runWideTableProtectionTests() {
+async function runWideTableProtectionTests() {
   console.log(`\n${BOLD}${CYAN}======================================================================${RESET}`);
   console.log(`${BOLD}${CYAN}       PULEX WIDE-TABLE & LAPTOP PEAK PROTECTION UNIT TESTS          ${RESET}`);
   console.log(`${BOLD}${CYAN}======================================================================${RESET}\n`);
@@ -183,68 +186,137 @@ function runWideTableProtectionTests() {
       assert.strictEqual(pdv.getItem(100), null);
     });
 
-    console.log(`\n${BOLD}${YELLOW}--- SECTION 2: computeProjectedColumns & buildPrunedSchema ---${RESET}`);
+    console.log(`\n${BOLD}${YELLOW}--- SECTION 2: Rust view_planner Delegation & Wide-Table Request Contract ---${RESET}`);
 
-    test("2.1 Preserves displayColumns, sortKey, vpivots, pivotLeafColumn, and Rec in baseSchema order", () => {
-      const allCols = [];
-      for (let i = 0; i < 1655; i++) {
-        allCols.push(`col_${String(i).padStart(4, "0")}`);
-      }
-      allCols.push("Rec");
-      const baseSchema = makeSchema(allCols);
+    test("2.1 PivotRequester removes duplicate JS projection helpers and delegates wide-table planning to Rust view_planner", () => {
+      assert.strictEqual(
+        PivotRequesterMod.computeProjectedColumns,
+        undefined,
+        "computeProjectedColumns must be removed from PivotRequester.ts"
+      );
+      assert.strictEqual(
+        PivotRequesterMod.buildPrunedSchema,
+        undefined,
+        "buildPrunedSchema must be removed from PivotRequester.ts"
+      );
+      assert.strictEqual(
+        PivotRequesterMod.findBestTimeColumn,
+        undefined,
+        "findBestTimeColumn must be removed from PivotRequester.ts"
+      );
 
-      const vp = new ViewParams({
-        displayColumns: ["col_1500", "col_0010", "col_0500", "nonexistent_col", "col_0010"],
-        vpivots: ["col_0800", "unknown_pivot"],
-        pivotLeafColumn: "col_0250",
-      });
-      const sortKey = [
-        ["col_1200", false],
-        ["col_0010", true],
-        ["missing_sort", true],
-      ];
-
-      const projected = computeProjectedColumns(baseSchema, vp, sortKey);
-      assert.deepStrictEqual(projected, [
-        "col_0010",
-        "col_0250",
-        "col_0500",
-        "col_0800",
-        "col_1200",
-        "col_1500",
-        "Rec",
-      ]);
-
-      const pruned = buildPrunedSchema(baseSchema, projected);
-      assert.deepStrictEqual(pruned.columns, projected);
-      assert.strictEqual(pruned.displayName("col_1500"), "Display_col_1500");
-      assert.strictEqual(pruned.columnMetadata["col_0001"], undefined);
+      const plannerRs = fs.readFileSync(
+        path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/view_planner.rs"),
+        "utf8"
+      );
+      assert.ok(plannerRs.includes("pub const MAX_VISIBLE_DISPLAY_COLS: usize = 200;"));
+      assert.ok(plannerRs.includes("pub const WIDE_TABLE_AUTOSORT_COL_LIMIT: usize = 200;"));
+      assert.ok(plannerRs.includes("pub fn compute_projected_columns("));
+      assert.ok(plannerRs.includes("pub fn build_pruned_schema("));
     });
 
-    test("2.2 Empty displayColumns falls back to first 100 columns plus sort/pivot/Rec", () => {
-      const allCols = [];
-      for (let i = 0; i < 300; i++) {
-        allCols.push(`c_${i}`);
+    await (async () => {
+      const prevMock = globalThis.__tauriMockInvoke;
+      const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+      const prevWindow = globalThis.window;
+      const fetchRequests = [];
+      try {
+        const allCols = [];
+        for (let i = 0; i < 260; i++) {
+          allCols.push(`col_${String(i).padStart(4, "0")}`);
+        }
+        allCols.push("Rec");
+        const baseSchema = makeSchema(allCols);
+        const vp = new ViewParams({
+          displayColumns: ["col_0250", "col_0010", "col_0150"],
+          vpivots: ["col_0080"],
+          pivotLeafColumn: "col_0040",
+          sortKey: [["col_0120", false]],
+        });
+        const baseQuery = reltab.tableQuery("tbl_wide_rust");
+        const tbl = new arrow.Table({
+          col_0010: arrow.vectorFromArray(["a"], new arrow.Utf8()),
+        });
+        const metaMap = new Map([
+          ["toadSchema", JSON.stringify(makeSchema(["col_0010"]).toJSON())],
+          [
+            "pulexViewMeta",
+            JSON.stringify({
+              baseRowCount: 1,
+              filterRowCount: 1,
+              totalRowCount: 1,
+              effectiveSortKey: [["col_0120", false]],
+              projectedCols: ["col_0010", "col_0040", "col_0080", "col_0120", "col_0150", "col_0250", "Rec"],
+              offset: 0,
+              limit: 1,
+              currentPage: 1,
+              pageSize: 1000,
+              isPartialCache: false,
+            }),
+          ],
+        ]);
+        const ipcBytes = arrow.tableToIPC(new arrow.Table(new arrow.Schema(tbl.schema.fields, metaMap), tbl.batches), "stream");
+
+        globalThis.window = { setInterval, clearInterval, setTimeout, clearTimeout, dispatchEvent: () => {} };
+        globalThis.__tauriMockInvoke = async (cmd, args) => {
+          if (cmd === "pulex:fetch_view_page") {
+            fetchRequests.push(args);
+            return ipcBytes;
+          }
+          return {};
+        };
+
+        const mockDbc = Object.create(reltab.RemoteDataSourceConnection.prototype);
+        mockDbc.sourceId = { providerName: "localfs", resourceId: "wide.csv" };
+        mockDbc.tconn = {};
+
+        const stateRef = oneref.mkRef(
+          new AppState({
+            viewState: new ViewState({
+              dbc: mockDbc,
+              dsPath: { sourceId: { providerName: "localfs", resourceId: "wide.csv" }, path: ["."] },
+              baseQuery,
+              baseSchema,
+              viewParams: vp,
+              initialViewParams: vp,
+              currentPage: 1,
+              pageSize: 1000,
+            }),
+          })
+        );
+
+        const pr = new PivotRequester(stateRef);
+        await pr.pendingQueryRequest;
+        const vsOut = oneref.mutableGet(stateRef).viewState;
+        if (vsOut?.loadingTimer?.running) vsOut.loadingTimer.stop();
+
+        let err = null;
+        try {
+          assert.strictEqual(fetchRequests.length, 1, "Expected 1 pulex:fetch_view_page request");
+          const req = fetchRequests[0];
+          assert.deepStrictEqual(req.displayColumns, ["col_0250", "col_0010", "col_0150"]);
+          assert.deepStrictEqual(req.vpivots, ["col_0080"]);
+          assert.strictEqual(req.pivotLeafColumn, "col_0040");
+          assert.deepStrictEqual(req.sortKey, [["col_0120", false]]);
+          assert.strictEqual(req.currentPage, 1);
+          assert.strictEqual(req.pageSize, 1000);
+          console.log(`  ${GREEN}✔ [PASS]${RESET} 2.2 PivotRequester forwards wide displayColumns, vpivots, pivotLeafColumn, and sortKey to pulex:fetch_view_page`);
+          passCount++;
+        } catch (e) {
+          err = e;
+        }
+        if (err) {
+          console.error(`  ${RED}✖ [FAIL]${RESET} 2.2 PivotRequester forwards wide displayColumns, vpivots, pivotLeafColumn, and sortKey to pulex:fetch_view_page`);
+          console.error(`     ${err.stack || err.message}`);
+          failCount++;
+        }
+      } finally {
+        if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
+        else globalThis.__tauriMockInvoke = prevMock;
+        if (!hadWindow) delete globalThis.window;
+        else globalThis.window = prevWindow;
       }
-      allCols.push("Rec");
-      const baseSchema = makeSchema(allCols);
-
-      const vp = new ViewParams({
-        displayColumns: [],
-        vpivots: ["c_250"],
-        pivotLeafColumn: "c_260",
-      });
-      const sortKey = [["c_220", false]];
-
-      const projected = computeProjectedColumns(baseSchema, vp, sortKey);
-      assert.strictEqual(projected.length, 104);
-      assert.strictEqual(projected[0], "c_0");
-      assert.strictEqual(projected[99], "c_99");
-      assert.strictEqual(projected[100], "c_220");
-      assert.strictEqual(projected[101], "c_250");
-      assert.strictEqual(projected[102], "c_260");
-      assert.strictEqual(projected[103], "Rec");
-    });
+    })();
 
     console.log(`\n${BOLD}${YELLOW}--- SECTION 3: MultipleLoadingManager Byte-Budget LRU Cache ---${RESET}`);
 
@@ -436,7 +508,10 @@ function runWideTableProtectionTests() {
 }
 
 if (require.main === module) {
-  runWideTableProtectionTests();
+  runWideTableProtectionTests().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 }
 
 module.exports = { runWideTableProtectionTests };

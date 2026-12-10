@@ -38,11 +38,6 @@ export interface DbConnEvalQueryRequest {
   options: EvalQueryOptions;
 }
 
-export interface DbConnRowCountRequest {
-  queryStr: string; // JSON-encoded QueryExp
-  options: EvalQueryOptions;
-}
-
 export interface DbConnGetTableSchemaRequest {
   tableName: string;
 }
@@ -162,17 +157,6 @@ export class RemoteDataSourceConnection implements DataSourceConnection {
       req
     ).then(decodeResult);
     return ret;
-  }
-
-  async rowCount(query: QueryExp, options?: EvalQueryOptions): Promise<number> {
-    const req: DbConnRowCountRequest = {
-      queryStr: JSON.stringify(query, safeJsonReplacer),
-      options: options ? options : defaultEvalQueryOptions,
-    };
-    const res: any = await invokeDbFunction(this.tconn, this.sourceId, "rowCount", req).then(
-      decodeResult
-    );
-    return typeof res === "number" ? res : res?.rowCount ?? res;
   }
 
   async getTableSchema(tableName: string): Promise<Schema> {

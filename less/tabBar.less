@@ -1,22 +1,21 @@
 /* ==========================================================================
-   Pulex Browser-Style Multi-Tab Bar (32px Compact Header)
-   Standalone LESS (no ~ imports), Light & Dark Theme, Zero Blue Focus Rings
+   Pulex Browser-Style Multi-Tab Bar (Reflow-Safe Min-Height 32px)
+   Standalone LESS (no ~ imports), Light & Dark Theme, AAA Focus Rings
    ========================================================================== */
 
 .pulex-tab-bar {
   display: flex;
   align-items: stretch;
-  height: 32px;
   min-height: 32px;
-  max-height: 32px;
-  flex: 0 0 32px;
+  height: auto;
+  flex: 0 0 auto;
   width: 100%;
   box-sizing: border-box;
   background-color: var(--md-sys-color-surface-container, #f1f5f9);
   border-bottom: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
-  color: var(--md-sys-color-on-surface-variant, #444746);
+  color: var(--pulex-muted-text, #3f4f61);
   user-select: none;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .pulex-tab-list {
@@ -24,7 +23,8 @@
   align-items: stretch;
   flex: 1 1 auto;
   min-width: 0;
-  height: 100%;
+  min-height: 38px;
+  padding-block: 3px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -43,38 +43,28 @@
   }
 }
 
-.pulex-tab-item {
+.pulex-tab-wrapper {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex: 0 1 188px;
-  min-width: 112px;
-  max-width: 220px;
-  height: 100%;
-  padding: 0 8px 0 10px;
+  flex: 0 1 200px;
+  min-width: 120px;
+  max-width: 240px;
+  min-height: 32px;
   box-sizing: border-box;
-  cursor: pointer;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--md-sys-color-on-surface-variant, #444746);
-  background-color: transparent;
   border-right: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
   transition: background-color 0.12s ease, color 0.12s ease;
 
   &:hover {
     background-color: var(--md-sys-color-surface-container-low, #f8fafc);
-    color: var(--md-sys-color-on-surface, #1f1f1f);
 
     .pulex-tab-close-btn {
-      opacity: 0.85;
+      opacity: 1;
     }
   }
 
   &.is-active {
     background-color: var(--md-sys-color-surface, #ffffff);
-    color: var(--md-sys-color-on-surface, #1f1f1f);
-    font-weight: 600;
 
     &::before {
       content: "";
@@ -88,7 +78,7 @@
     }
 
     .pulex-tab-close-btn {
-      opacity: 0.9;
+      opacity: 1;
     }
   }
 
@@ -121,6 +111,36 @@
   }
 }
 
+.pulex-tab-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 6px 4px 10px;
+  border: none;
+  background-color: transparent;
+  box-sizing: border-box;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pulex-muted-text, #3f4f61);
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+
+  &:hover {
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+
+  &.is-active,
+  &[aria-selected="true"] {
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+    font-weight: 600;
+  }
+}
+
 .pulex-tab-icon {
   display: inline-flex;
   align-items: center;
@@ -140,12 +160,11 @@
 }
 
 .pulex-tab-error-icon {
-  color: var(--pulex-status-danger, #dc2626);
+  color: var(--pulex-status-danger-text, #991b1b);
 }
 
 .pulex-tab-empty-icon {
-  color: var(--md-sys-color-on-surface-variant, #444746);
-  opacity: 0.78;
+  color: var(--pulex-muted-text, #3f4f61);
 }
 
 .pulex-tab-title {
@@ -154,14 +173,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 16px;
+  line-height: 18px;
 }
 
 .pulex-tab-dirty-dot {
   flex-shrink: 0;
   font-size: 13px;
   line-height: 1;
-  color: var(--pulex-group-transform, #d97706);
+  color: var(--pulex-group-transform-text, #78350f);
 }
 
 .pulex-tab-key-badge {
@@ -169,25 +188,48 @@
 }
 
 .pulex-tab-close-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  margin-right: 4px;
   padding: 0;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--md-sys-color-on-surface-variant, #444746);
-  opacity: 0.55;
+  color: var(--pulex-muted-text, #3f4f61);
   cursor: pointer;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    min-width: 24px;
+    min-height: 24px;
+  }
 
   &:hover {
-    opacity: 1 !important;
-    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12));
+    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08));
     color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+}
+
+html.pulex-density-comfortable .pulex-tab-close-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 44px;
+  min-height: 44px;
+
+  &::after {
+    inset: -6px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -198,12 +240,12 @@
   gap: 4px;
   flex: 0 0 auto;
   min-width: 32px;
-  height: 100%;
+  min-height: 32px;
   padding: 0 8px;
   border: none;
   border-left: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
   background: transparent;
-  color: var(--md-sys-color-on-surface-variant, #444746);
+  color: var(--pulex-muted-text, #3f4f61);
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 
@@ -222,20 +264,17 @@
 .toad-dark .pulex-tab-bar {
   background-color: var(--md-sys-color-surface-container, #25262c);
   border-bottom-color: var(--md-sys-color-outline-variant, #3c3e47);
-  color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  color: var(--pulex-muted-text, #c4c8d4);
 
-  .pulex-tab-item {
-    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  .pulex-tab-wrapper {
     border-right-color: var(--md-sys-color-outline-variant, #3c3e47);
 
     &:hover {
       background-color: var(--md-sys-color-surface-container-low, #1b1c21);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
     }
 
     &.is-active {
       background-color: var(--md-sys-color-surface, #1e1f24);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
 
       &::before {
         background-color: var(--pulex-group-data, #38bdf8);
@@ -248,16 +287,26 @@
     }
   }
 
+  .pulex-tab-item {
+    color: var(--pulex-muted-text, #c4c8d4);
+
+    &:hover,
+    &.is-active,
+    &[aria-selected="true"] {
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+  }
+
   .pulex-tab-empty-icon {
-    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    color: var(--pulex-muted-text, #c4c8d4);
   }
 
   .pulex-tab-dirty-dot {
-    color: var(--pulex-group-transform, #fbbf24);
+    color: var(--pulex-group-transform-text, #fbbf24);
   }
 
   .pulex-tab-close-btn {
-    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    color: var(--pulex-muted-text, #c4c8d4);
 
     &:hover {
       background-color: rgba(255, 255, 255, 0.1);
@@ -267,7 +316,7 @@
 
   .pulex-tab-new-btn {
     border-left-color: var(--md-sys-color-outline-variant, #3c3e47);
-    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    color: var(--pulex-muted-text, #c4c8d4);
 
     &:hover {
       background-color: var(--md-sys-color-surface-container-low, #1b1c21);
@@ -276,20 +325,21 @@
   }
 }
 
-/* Zero blue focus rings across all tab bar controls */
+/* Mouse-focus neutralization + Semantic AAA :focus-visible Rings */
 .pulex-tab-bar:focus,
-.pulex-tab-bar:focus-visible,
-.pulex-tab-bar:focus-within,
 .pulex-tab-list:focus,
-.pulex-tab-list:focus-visible,
 .pulex-tab-item:focus,
-.pulex-tab-item:focus-visible,
-.pulex-tab-item.is-focused,
 .pulex-tab-close-btn:focus,
-.pulex-tab-close-btn:focus-visible,
-.pulex-tab-new-btn:focus,
-.pulex-tab-new-btn:focus-visible {
+.pulex-tab-new-btn:focus {
   outline: none !important;
   outline-offset: 0 !important;
+  box-shadow: none !important;
+}
+
+.pulex-tab-item:focus-visible,
+.pulex-tab-close-btn:focus-visible,
+.pulex-tab-new-btn:focus-visible {
+  outline: 2px solid var(--pulex-focus-ring) !important;
+  outline-offset: -2px !important;
   box-shadow: none !important;
 }

@@ -1,13 +1,15 @@
 import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 import * as Immutable from "immutable";
-import { Icon, Intent, Menu, MenuDivider, MenuItem, Spinner } from "@blueprintjs/core";
+import { Icon, Intent, Spinner } from "@blueprintjs/core";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
 import * as actions from "../actions";
+import { getRecentlyClosedTabs, reopenClosedTab } from "../actions/tabHistory";
 import { AppStateWithTabs, TabEntry } from "../tabManager";
 import { getFileFormatIcon } from "./ProjectFilesTable";
 import { KeyBadge } from "./KeyBadge";
+import { TuiContextMenuItem, TuiContextMenuShell } from "./TuiContextMenuShell";
 
 export interface TabBarProps {
   appState: AppState;
@@ -89,12 +91,23 @@ export const TabBar: React.FC<TabBarProps> = ({
   const activeTabId = readActiveTabId(appState);
 
   const tabListRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const contextRestoreRef = useRef<HTMLElement | null>(null);
   const dragTabIdRef = useRef<string | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(
     null
   );
+
+  const focusTabByIndex = (targetIdx: number) => {
+    if (tabs.isEmpty()) return;
+    const clamped = ((targetIdx % tabs.size) + tabs.size) % tabs.size;
+    const targetTab = tabs.get(clamped);
+    if (targetTab) {
+      tabRefs.current[targetTab.tabId]?.focus?.();
+    }
+  };
 
   useEffect(() => {
     if (!activeTabId || !tabListRef.current) return;
@@ -109,28 +122,6 @@ export const TabBar: React.FC<TabBarProps> = ({
       }
     }
   }, [activeTabId]);
-
-  useEffect(() => {
-    if (!contextMenu || typeof window === "undefined") return;
-    const closeMenu = () => setContextMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setContextMenu(null);
-      }
-    };
-    window.addEventListener("click", closeMenu);
-    window.addEventListener("contextmenu", closeMenu);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("wheel", closeMenu);
-    window.addEventListener("scroll", closeMenu, { capture: true });
-    return () => {
-      window.removeEventListener("click", closeMenu);
-      window.removeEventListener("contextmenu", closeMenu);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("wheel", closeMenu);
-      window.removeEventListener("scroll", closeMenu, { capture: true });
-    };
-  }, [contextMenu]);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const el = tabListRef.current;
@@ -254,15 +245,99 @@ export const TabBar: React.FC<TabBarProps> = ({
     ? tabs.findIndex((t) => t.tabId === contextMenu.tabId)
     : -1;
   const contextTab = contextTabIdx >= 0 ? tabs.get(contextTabIdx) : undefined;
+  const recentlyClosedCount =
+    getRecentlyClosedTabs().length || appState.recentlyClosedTabs?.size || 0;
 
-  const menuLeft =
-    contextMenu && typeof window !== "undefined"
-      ? Math.max(8, Math.min(contextMenu.x, (window.innerWidth || 1024) - 210))
-      : contextMenu?.x ?? 0;
-  const menuTop =
-    contextMenu && typeof window !== "undefined"
-      ? Math.max(8, Math.min(contextMenu.y, (window.innerHeight || 768) - 210))
-      : contextMenu?.y ?? 0;
+  const contextMenuItems: TuiContextMenuItem[] = contextTab
+    ? [
+        {
+          id: "duplicate-tab",
+          icon: "duplicate",
+          label: "Duplicate tab",
+          shortcut: "Ctrl+Shift+D",
+          onSelect: () => {
+            const tid = contextTab.tabId;
+            onBeforeTabSwitch?.();
+            void tabActions.duplicateTab(tid, stateRef);
+          },
+        },
+        {
+          id: "reload-file",
+          icon: "refresh",
+          label: "Reload file",
+          disabled: !contextTab.dsPath,
+          onSelect: () => {
+            const tid = contextTab.tabId;
+            void tabActions.reopenCurrentView(stateRef, tid);
+          },
+        },
+        {
+          id: "move-tab-left",
+          icon: "arrow-left",
+          label: "Move tab left",
+          dividerBefore: true,
+          disabled: contextTabIdx <= 0,
+          onSelect: () => {
+            if (contextTabIdx > 0) {
+              tabActions.reorderTab(contextTabIdx, contextTabIdx - 1, stateRef);
+            }
+          },
+        },
+        {
+          id: "move-tab-right",
+          icon: "arrow-right",
+          label: "Move tab right",
+          disabled: contextTabIdx < 0 || contextTabIdx >= tabs.size - 1,
+          onSelect: () => {
+            if (contextTabIdx >= 0 && contextTabIdx < tabs.size - 1) {
+              tabActions.reorderTab(contextTabIdx, contextTabIdx + 1, stateRef);
+            }
+          },
+        },
+        {
+          id: "close-tab",
+          icon: "cross",
+          label: "Close tab",
+          shortcut: "Ctrl+W",
+          dividerBefore: true,
+          onSelect: () => {
+            const tid = contextTab.tabId;
+            void tabActions.closeTab(tid, stateRef);
+          },
+        },
+        {
+          id: "close-other-tabs",
+          icon: "exclude-row",
+          label: "Close other tabs",
+          disabled: tabs.size <= 1,
+          onSelect: () => {
+            const tid = contextTab.tabId;
+            void tabActions.closeOtherTabs(tid, stateRef);
+          },
+        },
+        {
+          id: "close-tabs-to-right",
+          icon: "arrow-right",
+          label: "Close tabs to the right",
+          disabled: contextTabIdx < 0 || contextTabIdx >= tabs.size - 1,
+          onSelect: () => {
+            const tid = contextTab.tabId;
+            void tabActions.closeTabsToRight(tid, stateRef);
+          },
+        },
+        {
+          id: "reopen-closed-tab",
+          icon: "undo",
+          label: "Reopen closed tab",
+          shortcut: "Ctrl+Shift+T",
+          dividerBefore: true,
+          disabled: recentlyClosedCount === 0,
+          onSelect: () => {
+            void reopenClosedTab(stateRef);
+          },
+        },
+      ]
+    : [];
 
   return (
     <div className="pulex-tab-bar" data-pulex-group="data">
@@ -270,6 +345,7 @@ export const TabBar: React.FC<TabBarProps> = ({
         className="pulex-tab-list"
         role="tablist"
         aria-orientation="horizontal"
+        aria-label="Open dataset tabs"
         ref={tabListRef}
         onWheel={handleWheel}
       >
@@ -292,111 +368,201 @@ export const TabBar: React.FC<TabBarProps> = ({
             tab.canonicalPath ||
             tab.title;
 
+          const wrapperClasses = ["pulex-tab-wrapper"];
           const itemClasses = ["pulex-tab-item"];
-          if (isActive) itemClasses.push("is-active");
-          if (draggingTabId === tab.tabId) itemClasses.push("is-dragging");
+          if (isActive) {
+            wrapperClasses.push("is-active");
+            itemClasses.push("is-active");
+          }
+          if (draggingTabId === tab.tabId) {
+            wrapperClasses.push("is-dragging");
+            itemClasses.push("is-dragging");
+          }
           if (dropTarget?.tabId === tab.tabId) {
-            itemClasses.push(
+            const dropCls =
               dropTarget.position === "before"
                 ? "is-drop-before"
-                : "is-drop-after"
-            );
+                : "is-drop-after";
+            wrapperClasses.push(dropCls);
+            itemClasses.push(dropCls);
           }
 
           return (
             <div
               key={tab.tabId}
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
+              role="presentation"
               data-tab-id={tab.tabId}
-              draggable={true}
-              className={itemClasses.join(" ")}
-              onClick={() => {
-                onBeforeTabSwitch?.();
-                void tabActions.switchTab(tab.tabId, stateRef);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
+              className={wrapperClasses.join(" ")}
+            >
+              <div
+                ref={(el) => {
+                  tabRefs.current[tab.tabId] = el;
+                }}
+                role="tab"
+                id={`pulex-tab-${tab.tabId}`}
+                aria-selected={isActive}
+                aria-controls={`pulex-tabpanel-${tab.tabId}`}
+                tabIndex={isActive ? 0 : -1}
+                data-tab-id={tab.tabId}
+                draggable={true}
+                className={itemClasses.join(" ")}
+                onClick={() => {
                   onBeforeTabSwitch?.();
                   void tabActions.switchTab(tab.tabId, stateRef);
-                }
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1) {
+                }}
+                onKeyDown={(e) => {
+                  const key = e.key;
+                  const hasMod = Boolean(e.ctrlKey || e.metaKey);
+                  if (
+                    (hasMod && e.shiftKey && key === "PageUp") ||
+                    (e.altKey && e.shiftKey && key === "ArrowLeft")
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (idx > 0) {
+                      tabActions.reorderTab(idx, idx - 1, stateRef);
+                    }
+                    return;
+                  }
+                  if (
+                    (hasMod && e.shiftKey && key === "PageDown") ||
+                    (e.altKey && e.shiftKey && key === "ArrowRight")
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (idx < tabs.size - 1) {
+                      tabActions.reorderTab(idx, idx + 1, stateRef);
+                    }
+                    return;
+                  }
+                    if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      contextRestoreRef.current = e.currentTarget;
+                      const rect = e.currentTarget.getBoundingClientRect?.();
+                      setContextMenu({
+                        x: rect ? rect.left + 16 : 120,
+                        y: rect ? rect.bottom : 40,
+                        tabId: tab.tabId,
+                      });
+                      return;
+                    }
+                    if (!hasMod && !e.altKey && !e.shiftKey) {
+                    if (key === "ArrowLeft") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusTabByIndex(idx - 1);
+                      return;
+                    }
+                    if (key === "ArrowRight") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusTabByIndex(idx + 1);
+                      return;
+                    }
+                    if (key === "Home") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusTabByIndex(0);
+                      return;
+                    }
+                    if (key === "End") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusTabByIndex(tabs.size - 1);
+                      return;
+                    }
+                    if (key === "Delete") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void tabActions.closeTab(tab.tabId, stateRef);
+                      return;
+                    }
+                    if (key === "Enter" || key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onBeforeTabSwitch?.();
+                      void tabActions.switchTab(tab.tabId, stateRef);
+                    }
+                  }
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void tabActions.closeTab(tab.tabId, stateRef);
+                  }
+                }}
+                onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  void tabActions.closeTab(tab.tabId, stateRef);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setContextMenu({
-                  x: e.clientX,
-                  y: e.clientY,
-                  tabId: tab.tabId,
-                });
-              }}
-              onDragStart={(e) => handleTabDragStart(tab.tabId, e)}
-              onDragOver={(e) => handleTabDragOver(tab.tabId, e)}
-              onDrop={(e) => handleTabDrop(tab.tabId, idx, e)}
-              onDragEnd={handleTabDragEnd}
-            >
-              <span className="pulex-tab-icon">
-                {isLoading ? (
-                  <Spinner
-                    size={12}
-                    intent={Intent.PRIMARY}
-                    className="pulex-tab-spinner"
-                  />
-                ) : hasError ? (
-                  <Icon
-                    icon="error"
-                    size={12}
-                    intent={Intent.DANGER}
-                    className="pulex-tab-error-icon"
-                  />
-                ) : tab.dsPath ? (
-                  getFileFormatIcon(tab.title)
-                ) : (
-                  <Icon
-                    icon="document"
-                    size={12}
-                    className="pulex-tab-empty-icon"
+                  contextRestoreRef.current = e.currentTarget;
+                  setContextMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    tabId: tab.tabId,
+                  });
+                }}
+                onDragStart={(e) => handleTabDragStart(tab.tabId, e)}
+                onDragOver={(e) => handleTabDragOver(tab.tabId, e)}
+                onDrop={(e) => handleTabDrop(tab.tabId, idx, e)}
+                onDragEnd={handleTabDragEnd}
+              >
+                <span className="pulex-tab-icon">
+                  {isLoading ? (
+                    <Spinner
+                      size={12}
+                      intent={Intent.PRIMARY}
+                      className="pulex-tab-spinner"
+                    />
+                  ) : hasError ? (
+                    <Icon
+                      icon="error"
+                      size={12}
+                      intent={Intent.DANGER}
+                      className="pulex-tab-error-icon"
+                    />
+                  ) : tab.dsPath ? (
+                    getFileFormatIcon(tab.title)
+                  ) : (
+                    <Icon
+                      icon="document"
+                      size={12}
+                      className="pulex-tab-empty-icon"
+                    />
+                  )}
+                </span>
+
+                <span className="pulex-tab-title" title={fullPathTooltip}>
+                  {tab.title}
+                </span>
+
+                {tab.isDirty && (
+                  <span
+                    className="pulex-tab-dirty-dot"
+                    title="Unsaved view changes"
+                    aria-label="Unsaved view changes"
+                  >
+                    •
+                  </span>
+                )}
+
+                {idx < 9 && (
+                  <KeyBadge
+                    keys={String(idx + 1)}
+                    group="data"
+                    scope="landmark"
+                    className="pulex-tab-key-badge"
                   />
                 )}
-              </span>
-
-              <span className="pulex-tab-title" title={fullPathTooltip}>
-                {tab.title}
-              </span>
-
-              {tab.isDirty && (
-                <span
-                  className="pulex-tab-dirty-dot"
-                  title="Unsaved view changes"
-                  aria-label="Unsaved view changes"
-                >
-                  •
-                </span>
-              )}
-
-              {idx < 9 && (
-                <KeyBadge
-                  keys={String(idx + 1)}
-                  group="data"
-                  scope="landmark"
-                  className="pulex-tab-key-badge"
-                />
-              )}
+              </div>
 
               <button
                 type="button"
                 className="pulex-tab-close-btn"
-                aria-label={`Close ${tab.title}`}
-                title="Close Tab (Ctrl+W)"
+                aria-label={`Close tab ${tab.title}`}
+                title="Close tab (Ctrl+W)"
+                tabIndex={-1}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -413,8 +579,8 @@ export const TabBar: React.FC<TabBarProps> = ({
       <button
         type="button"
         className="pulex-tab-new-btn"
-        aria-label="New Tab"
-        title="New Tab (Ctrl+T)"
+        aria-label="New tab"
+        title="New tab (Ctrl+T)"
         onClick={() => {
           onBeforeTabSwitch?.();
           void tabActions.openEmptyTab(stateRef);
@@ -424,72 +590,16 @@ export const TabBar: React.FC<TabBarProps> = ({
         <KeyBadge keys="Ctrl+T" group="data" scope="landmark" />
       </button>
 
-      {contextMenu && contextTab && (
-        <div
-          className="pulex-tab-context-menu"
-          style={{
-            position: "fixed",
-            left: menuLeft,
-            top: menuTop,
-            zIndex: 2400,
-          }}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <Menu className="bp4-elevation-3">
-            <MenuItem
-              icon="duplicate"
-              text="Duplicate Tab"
-              onClick={() => {
-                const tid = contextTab.tabId;
-                setContextMenu(null);
-                onBeforeTabSwitch?.();
-                void tabActions.duplicateTab(tid, stateRef);
-              }}
-            />
-            <MenuItem
-              icon="refresh"
-              text="Reload File"
-              disabled={!contextTab.dsPath}
-              onClick={() => {
-                const tid = contextTab.tabId;
-                setContextMenu(null);
-                void tabActions.reopenCurrentView(stateRef, tid);
-              }}
-            />
-            <MenuDivider />
-            <MenuItem
-              icon="cross"
-              text="Close"
-              onClick={() => {
-                const tid = contextTab.tabId;
-                setContextMenu(null);
-                void tabActions.closeTab(tid, stateRef);
-              }}
-            />
-            <MenuItem
-              icon="exclude-row"
-              text="Close Others"
-              disabled={tabs.size <= 1}
-              onClick={() => {
-                const tid = contextTab.tabId;
-                setContextMenu(null);
-                void tabActions.closeOtherTabs(tid, stateRef);
-              }}
-            />
-            <MenuItem
-              icon="arrow-right"
-              text="Close Tabs to the Right"
-              disabled={contextTabIdx < 0 || contextTabIdx >= tabs.size - 1}
-              onClick={() => {
-                const tid = contextTab.tabId;
-                setContextMenu(null);
-                void tabActions.closeTabsToRight(tid, stateRef);
-              }}
-            />
-          </Menu>
-        </div>
-      )}
+      <TuiContextMenuShell
+        isOpen={Boolean(contextMenu && contextTab)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        ariaLabel="Tab actions"
+        className="pulex-tab-context-menu"
+        restoreFocusRef={contextRestoreRef}
+        onClose={() => setContextMenu(null)}
+        items={contextMenuItems}
+      />
     </div>
   );
 };

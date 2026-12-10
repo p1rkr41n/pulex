@@ -6,7 +6,7 @@
 .slick-row.slick-row-expanded {
   overflow: visible !important;
   z-index: 20 !important;
-  transition: height 0.12s ease-out;
+  transition: none;
 
   .slick-cell {
     height: 100% !important;
@@ -33,7 +33,7 @@
 
 /* Downstream shifted row styling */
 .slick-row.slick-row-shifted-down {
-  transition: top 0.12s ease-out;
+  transition: none;
 }
 
 /* Full-Row Uniform Group 1 (Data) Soft Highlight (Light Theme) */
@@ -41,8 +41,8 @@
 .slickgrid-container .slick-row.slick-row-expanded,
 .slick-row.slick-row-highlighted,
 .slick-row.slick-row-expanded {
-  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
-  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
 }
 
 .slickgrid-container .slick-row.slick-row-highlighted .slick-cell,
@@ -61,33 +61,55 @@
 .slick-row.slick-row-highlighted .slick-cell,
 .slick-row.slick-row-expanded .slick-cell,
 .slick-cell.slick-row-cell-highlighted {
-  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
-  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
   color: #0f172a !important;
 }
 
-/* Sibling cells in highlighted/expanded row must NOT have focus outline */
+/* Sibling cells in highlighted/expanded row: suppress mouse focus outline, preserve keyboard focus ring */
 .slickgrid-container .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
 .slickgrid-container .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted),
 .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
 .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted) {
   outline: none !important;
   box-shadow: none !important;
+
+  &:focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring, #075985) !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+  }
 }
 
-/* Single Active Cell Highlight (Light Theme, Zero Focus Ring) */
+/* Single Active Cell Highlight (Light Theme, Keyboard Focus Ring Preserved) */
 .slickgrid-container .slick-row.slick-row-expanded .slick-cell.slick-cell-highlighted,
 .slickgrid-container .slick-row.slick-row-highlighted .slick-cell.slick-cell-highlighted,
 .slickgrid-container .slick-row .slick-cell.slick-cell-highlighted,
 .slick-row .slick-cell.slick-cell-highlighted,
 .slick-cell.slick-cell-highlighted {
-  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
-  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
+  background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
+  background: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.08)) !important;
   outline: none !important;
   outline-offset: 0;
   box-shadow: none !important;
   color: #0f172a !important;
   z-index: 2;
+
+  &:focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring, #075985) !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+  }
 }
 
 /* Expanded active cell content formatting */
@@ -109,6 +131,17 @@
   box-shadow: none !important;
   border-radius: 0 !important;
   overflow-x: hidden !important;
+
+  &:focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring, #075985) !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+  }
 
   /* Custom Slim Scrollbars for N > 20 lines */
   &::-webkit-scrollbar {
@@ -138,8 +171,8 @@
   .slickgrid-container .slick-row.slick-row-expanded,
   .slick-row.slick-row-highlighted,
   .slick-row.slick-row-expanded {
-    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
-    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
   }
 
   .slickgrid-container .slick-row.slick-row-highlighted .slick-cell,
@@ -160,34 +193,56 @@
   .slick-row.slick-row-highlighted .slick-cell,
   .slick-row.slick-row-expanded .slick-cell,
   .slick-cell.slick-row-cell-highlighted {
-    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
-    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
     color: var(--md-sys-color-on-surface, #e3e3e8) !important;
   }
 
-  /* Sibling cells in dark theme highlighted row must NOT have focus outline */
+  /* Sibling cells in dark theme highlighted row: suppress mouse focus outline, preserve keyboard focus ring */
   .slickgrid-container .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
   .slickgrid-container .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted),
   .slick-row.slick-row-highlighted .slick-cell:not(.slick-cell-highlighted),
   .slick-row.slick-row-expanded .slick-cell:not(.slick-cell-highlighted) {
     outline: none !important;
     box-shadow: none !important;
+
+    &:focus {
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--pulex-focus-ring, #7dd3fc) !important;
+      outline-offset: -2px !important;
+      box-shadow: none !important;
+    }
   }
 
-  /* Single Active Cell Highlight (Dark Theme, Zero Focus Ring) */
+  /* Single Active Cell Highlight (Dark Theme, Keyboard Focus Ring Preserved) */
   .slickgrid-container .slick-row.slick-row-expanded .slick-cell.slick-cell-highlighted,
   .slickgrid-container .slick-row.slick-row-highlighted .slick-cell.slick-cell-highlighted,
   .slickgrid-container .slick-row .slick-cell.slick-cell-highlighted,
   .slick-row .slick-cell.slick-cell-highlighted,
   .slick-cell.slick-cell-highlighted {
-    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
-    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
+    background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
+    background: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.08)) !important;
     outline: none !important;
     outline-offset: 0;
     border-color: rgba(255, 255, 255, 0.04) !important;
     color: var(--md-sys-color-on-surface, #e3e3e8) !important;
     box-shadow: none !important;
     z-index: 2;
+
+    &:focus {
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--pulex-focus-ring, #7dd3fc) !important;
+      outline-offset: -2px !important;
+      box-shadow: none !important;
+    }
   }
 
   .slickgrid-container .slick-row.slick-row-expanded .slick-cell.slick-cell-expanded-content,
@@ -198,6 +253,17 @@
     box-shadow: none !important;
     border-radius: 0 !important;
 
+    &:focus {
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--pulex-focus-ring, #7dd3fc) !important;
+      outline-offset: -2px !important;
+      box-shadow: none !important;
+    }
+
     &::-webkit-scrollbar-thumb {
       background: rgba(148, 163, 184, 0.3);
     }
@@ -205,5 +271,24 @@
     &::-webkit-scrollbar-thumb:hover {
       background: rgba(148, 163, 184, 0.6);
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slick-row,
+  .slick-row.slick-row-expanded,
+  .slick-row.slick-row-shifted-down {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+html.pulex-reduced-motion,
+body.pulex-reduce-motion {
+  .slick-row,
+  .slick-row.slick-row-expanded,
+  .slick-row.slick-row-shifted-down {
+    transition: none !important;
+    animation: none !important;
   }
 }

@@ -1,4 +1,3 @@
-import { getConnection } from "./remote/server";
 import { DataSourceNode, DataSourcePath } from "./DataSource";
 import { ReltabConnection } from "./reltab";
 

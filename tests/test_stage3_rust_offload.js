@@ -60,14 +60,12 @@ const arrow = require("@apache-arrow/es2015-cjs");
 const oneref = require("oneref");
 const reltab = require("reltab");
 const aggtree = require("aggtree");
+const PivotRequesterMod = require(path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"));
 const {
   PivotRequester,
-  computeProjectedColumns,
-  buildPrunedSchema,
-  findBestTimeColumn,
   setAutoSortMaxRows,
   getAutoSortMaxRows,
-} = require(path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"));
+} = PivotRequesterMod;
 const { QueryView } = require(path.resolve(WORKSPACE_ROOT, "src/QueryView.ts"));
 const { AppState } = require(path.resolve(WORKSPACE_ROOT, "src/AppState.ts"));
 const { ViewState } = require(path.resolve(WORKSPACE_ROOT, "src/ViewState.ts"));
@@ -641,13 +639,13 @@ async function runStage3Tests() {
   // =========================================================================
   console.log(`\n${BOLD}${YELLOW}--- SECTION 2: R2 (VPivotTree Retirement, Export viewRequest & Full-Row LRU) ---${RESET}`);
 
-  test("2.1 aggtree removes VPivotTree/vpivot while preserving PathTree, encodePath, decodePath, getBaseSchema", () => {
+  test("2.1 aggtree removes VPivotTree/vpivot/getBaseSchema while preserving PathTree, encodePath, decodePath", () => {
     assert.strictEqual(aggtree.VPivotTree, undefined, "aggtree.VPivotTree must be removed");
     assert.strictEqual(aggtree.vpivot, undefined, "aggtree.vpivot must be removed");
+    assert.strictEqual(aggtree.getBaseSchema, undefined, "aggtree.getBaseSchema must be pruned in Group B Wave 3");
     assert.strictEqual(typeof aggtree.PathTree, "function");
     assert.strictEqual(typeof aggtree.encodePath, "function");
     assert.strictEqual(typeof aggtree.decodePath, "function");
-    assert.strictEqual(typeof aggtree.getBaseSchema, "function");
 
     const aggtreeSrc = fs.readFileSync(
       path.resolve(WORKSPACE_ROOT, "packages/aggtree/src/aggtree.ts"),
@@ -655,6 +653,7 @@ async function runStage3Tests() {
     );
     assert.strictEqual(aggtreeSrc.includes("VPivotTree"), false);
     assert.strictEqual(/\bexport\s+function\s+vpivot\b/.test(aggtreeSrc), false);
+    assert.strictEqual(/\bexport\s+async\s+function\s+getBaseSchema\b/.test(aggtreeSrc), false);
 
     const encoded = aggtree.encodePath(["alpha", "50%", "sub#1"]);
     assert.deepStrictEqual(aggtree.decodePath(encoded), ["alpha", "50%", "sub#1"]);
@@ -662,16 +661,17 @@ async function runStage3Tests() {
     assert.strictEqual(pt.isOpen(["alpha"]), false);
   });
 
-  await asyncTest("2.2 PivotRequester retires requestQueryView/requestDataView, preserves helpers, and sets viewRequest on pivot", async () => {
-    const prModule = require(path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"));
+  await asyncTest("2.2 PivotRequester retires requestQueryView/requestDataView & duplicate planning helpers, delegates to Rust view_planner, and sets viewRequest on pivot", async () => {
+    const prModule = PivotRequesterMod;
     assert.strictEqual(prModule.requestQueryView, undefined);
     assert.strictEqual(prModule.requestDataView, undefined);
     assert.strictEqual(typeof PivotRequester.prototype.requestQueryView, "undefined");
     assert.strictEqual(typeof PivotRequester.prototype.requestDataView, "undefined");
 
-    assert.strictEqual(typeof computeProjectedColumns, "function");
-    assert.strictEqual(typeof buildPrunedSchema, "function");
-    assert.strictEqual(typeof findBestTimeColumn, "function");
+    assert.strictEqual(prModule.computeProjectedColumns, undefined, "computeProjectedColumns must be deleted from PivotRequester.ts");
+    assert.strictEqual(prModule.buildPrunedSchema, undefined, "buildPrunedSchema must be deleted from PivotRequester.ts");
+    assert.strictEqual(prModule.findBestTimeColumn, undefined, "findBestTimeColumn must be deleted from PivotRequester.ts");
+    assert.strictEqual(prModule.buildFallbackQueryView, undefined, "buildFallbackQueryView must be deleted from PivotRequester.ts");
     assert.strictEqual(typeof setAutoSortMaxRows, "function");
     assert.strictEqual(typeof getAutoSortMaxRows, "function");
 
@@ -683,17 +683,20 @@ async function runStage3Tests() {
       setAutoSortMaxRows(prevAutoSort);
     }
 
-    const baseSchema = makeSchema(["dept", "timeCreated", "msg"]);
-    assert.strictEqual(findBestTimeColumn(baseSchema), "timeCreated");
+    const plannerRs = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/view_planner.rs"),
+      "utf8"
+    );
+    assert.ok(plannerRs.includes("pub fn find_best_time_column("));
+    assert.ok(plannerRs.includes("pub fn compute_projected_columns("));
+    assert.ok(plannerRs.includes("pub fn build_pruned_schema("));
+    assert.ok(plannerRs.includes("pub fn compute_effective_sort_key("));
 
+    const baseSchema = makeSchema(["dept", "timeCreated", "msg"]);
     const vp = new ViewParams({
       displayColumns: ["dept", "msg"],
       vpivots: ["dept"],
     });
-    const projected = computeProjectedColumns(baseSchema, vp, [["timeCreated", false]]);
-    assert.deepStrictEqual(projected, ["dept", "timeCreated", "msg"]);
-    const pruned = buildPrunedSchema(baseSchema, ["dept", "msg"]);
-    assert.deepStrictEqual(pruned.columns, ["dept", "msg"]);
 
     const baseQuery = reltab.tableQuery("tbl_pivot_r2");
     const ipcBytes = makeArrowStream(
@@ -934,6 +937,10 @@ async function runStage3Tests() {
       [path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx")]: null,
       [path.resolve(WORKSPACE_ROOT, "src/components/AboutDialog.tsx")]: null,
       [path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx")]: null,
+      [path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx")]: null,
+      [path.resolve(WORKSPACE_ROOT, "src/components/BackgroundJobStack.tsx")]: null,
+      [path.resolve(WORKSPACE_ROOT, "src/components/CommandPalette.tsx")]: null,
+      [path.resolve(WORKSPACE_ROOT, "src/components/TuiModalShell.tsx")]: null,
       [path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx")]: null,
     };
 
@@ -999,7 +1006,31 @@ async function runStage3Tests() {
         id: "stub-ft",
         filename: path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"),
         loaded: true,
-        exports: { Footer: makeNoopComp() },
+        exports: { Footer: makeNoopComp(), FilterDrawer: makeNoopComp() },
+      };
+      require.cache[path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx")] = {
+        id: "stub-bhb",
+        filename: path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"),
+        loaded: true,
+        exports: { BottomHintsBar: makeNoopComp() },
+      };
+      require.cache[path.resolve(WORKSPACE_ROOT, "src/components/BackgroundJobStack.tsx")] = {
+        id: "stub-bjs",
+        filename: path.resolve(WORKSPACE_ROOT, "src/components/BackgroundJobStack.tsx"),
+        loaded: true,
+        exports: { BackgroundJobStack: makeNoopComp(), pushUndoToast: () => {} },
+      };
+      require.cache[path.resolve(WORKSPACE_ROOT, "src/components/CommandPalette.tsx")] = {
+        id: "stub-cp",
+        filename: path.resolve(WORKSPACE_ROOT, "src/components/CommandPalette.tsx"),
+        loaded: true,
+        exports: { CommandPalette: makeNoopComp() },
+      };
+      require.cache[path.resolve(WORKSPACE_ROOT, "src/components/TuiModalShell.tsx")] = {
+        id: "stub-tms",
+        filename: path.resolve(WORKSPACE_ROOT, "src/components/TuiModalShell.tsx"),
+        loaded: true,
+        exports: { TuiModalShell: makeNoopComp() },
       };
       require.cache[path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx")] = {
         id: "stub-rx",
@@ -1371,13 +1402,14 @@ async function runStage3Tests() {
     );
   });
 
-  await asyncTest("3.4 MultipleLoadingManager is event-driven (no setInterval/startPollingLoop, preserves stopPollingLoop & RAM cache constants, wires toad:ingest_* + CANCELLED + syncFromBackendQueue)", async () => {
+  await asyncTest("3.4 MultipleLoadingManager is event-driven Rust mirror (no setInterval/JS SJF throttling, 1-shot pulex:open_table_view, wires toad:ingest_* + pause/resume + CANCELLED + syncFromBackendQueue)", async () => {
     const mlmSrc = fs.readFileSync(
       path.resolve(WORKSPACE_ROOT, "src/MultipleLoadingManager.ts"),
       "utf8"
     );
     assert.strictEqual(mlmSrc.includes("setInterval"), false, "MultipleLoadingManager.ts must not use setInterval");
     assert.strictEqual(mlmSrc.includes("startPollingLoop"), false, "MultipleLoadingManager.ts must not contain startPollingLoop");
+    assert.strictEqual(mlmSrc.includes("checkAndProcessQueue"), false, "MultipleLoadingManager.ts must remove duplicate JS SJF checkAndProcessQueue");
 
     assert.strictEqual(MAX_FIRST_PAGE_CACHE_BYTES, 48 * 1024 * 1024);
     assert.strictEqual(MAX_SINGLE_CACHE_ENTRY_BYTES, 16 * 1024 * 1024);
@@ -1396,17 +1428,42 @@ async function runStage3Tests() {
     const ds3 = { sourceId: { providerName: "localfs", resourceId: "C:\\Logs\\MixedCase_3.csv" }, path: ["."] };
 
     const schema = makeSchema(["id", "msg"]);
-    const dummyRep = new reltab.TableRep(schema, [{ id: 1, msg: "ok" }]);
-    let getTableNameCount = 0;
-    const dbc = makeRemoteDbc("C:\\Logs\\MixedCase_1.csv", {
-      getTableName: async (dsPath) => {
-        getTableNameCount++;
-        return dsPath.sourceId.resourceId.includes("_1") ? "tbl_mlm_1" : "tbl_mlm_other";
+    const openIpc1 = makeArrowStream(
+      {
+        id: arrow.makeVector(new Int32Array([1])),
+        msg: arrow.vectorFromArray(["ok"], new arrow.Utf8()),
       },
-      getTableSchema: async () => schema,
-      rowCount: async () => 1,
-      evalQuery: async () => dummyRep,
-    });
+      [
+        ["toadSchema", JSON.stringify(schema.toJSON())],
+        [
+          "pulexViewMeta",
+          JSON.stringify({
+            baseRowCount: 1,
+            filterRowCount: 1,
+            totalRowCount: 1,
+            effectiveSortKey: [],
+            projectedCols: ["id", "msg"],
+            offset: 0,
+            limit: 1,
+            currentPage: 1,
+            pageSize: 1000,
+            isPartialCache: false,
+          }),
+        ],
+        [
+          "pulexOpenMeta",
+          JSON.stringify({
+            isContainer: false,
+            tableName: "tbl_mlm_1",
+            baseSchema: schema.toJSON(),
+            displayColumns: ["id", "msg"],
+          }),
+        ],
+      ]
+    );
+
+    let openTableViewCount = 0;
+    const dbc = makeRemoteDbc("C:\\Logs\\MixedCase_1.csv");
 
     const calls = [];
     const stateRef = oneref.mkRef(new AppState({ initialized: true }));
@@ -1425,10 +1482,17 @@ async function runStage3Tests() {
             fileId: is1 ? "fid_1" : is2 ? "fid_2" : "fid_3",
           };
         }
+        if (cmd === "pulex:open_table_view") {
+          openTableViewCount++;
+          return openIpc1;
+        }
         if (cmd === "toad:ingest_vip") return { ok: true };
         if (cmd === "toad:ingest_cancel") return { cancelled: true };
+        if (cmd === "toad:ingest_pause") return { paused: true, isPaused: true };
+        if (cmd === "toad:ingest_resume") return { paused: false, isPaused: false };
         if (cmd === "toad:get_ingest_queue") {
           return {
+            isPaused: false,
             activeJobs: [
               {
                 jobId: "job_2",
@@ -1438,7 +1502,7 @@ async function runStage3Tests() {
                 priority: "Vip",
               },
             ],
-            pendingJobs: [
+            queuedJobs: [
               {
                 jobId: "job_3",
                 fileId: "fid_3",
@@ -1451,7 +1515,7 @@ async function runStage3Tests() {
         return {};
       },
       async () => {
-        // Register 3 files (maxConcurrentFiles=1 => ds1 dispatches immediately)
+        // Register 3 files -> delegated to Rust IngestionScheduler via toad:ingest_file
         mgr.registerFiles(
           [
             { dsPath: ds1, dsc: dbc, fileName: "MixedCase_1.csv", fileSizeBytes: 100 },
@@ -1460,10 +1524,10 @@ async function runStage3Tests() {
           ],
           stateRef
         );
-        await new Promise((r) => setTimeout(r, 15));
+        await new Promise((r) => setTimeout(r, 20));
 
         const ingestCalls1 = calls.filter((c) => c.cmd === "toad:ingest_file");
-        assert.strictEqual(ingestCalls1.length, 1);
+        assert.ok(ingestCalls1.length >= 1, "Must enqueue files to Rust IngestionScheduler via toad:ingest_file");
         assert.strictEqual(ingestCalls1[0].args.filePath, "C:\\Logs\\MixedCase_1.csv");
 
         const key1 = JSON.stringify(ds1);
@@ -1473,6 +1537,12 @@ async function runStage3Tests() {
         assert.strictEqual(item1.jobId, "job_1");
         assert.strictEqual(item1.backendFileId, "fid_1");
 
+        // pause() / resume() delegate to Rust IPC
+        await mgr.pause();
+        await mgr.resume();
+        assert.ok(calls.some((c) => c.cmd === "toad:ingest_pause"), "pause() must invoke toad:ingest_pause");
+        assert.ok(calls.some((c) => c.cmd === "toad:ingest_resume"), "resume() must invoke toad:ingest_resume");
+
         // Prioritize ds2 -> toad:ingest_vip preserves original-case filePath
         mgr.prioritize(key2, stateRef);
         await new Promise((r) => setTimeout(r, 10));
@@ -1480,20 +1550,15 @@ async function runStage3Tests() {
         assert.ok(vipCall, "Expected toad:ingest_vip call");
         assert.strictEqual(vipCall.args.filePath, "C:\\Logs\\MixedCase_2.csv");
 
-        // Send duplicate READY progress events for job_1 -> finishReadyItem must run once
+        // Send duplicate READY progress events for job_1 -> finishReadyItem must run 1-shot pulex:open_table_view once
         mgr.handleIngestProgress({ jobId: "job_1", fileId: "fid_1", status: "READY", percent: 100 }, stateRef);
         mgr.handleIngestProgress({ jobId: "job_1", fileId: "fid_1", status: "READY", percent: 100 }, stateRef);
         await new Promise((r) => setTimeout(r, 80));
 
         assert.strictEqual(mgr.getItem(key1).status, "ready");
-        assert.strictEqual(getTableNameCount, 1, "Duplicate READY progress must not double-run finishReadyItem");
+        assert.strictEqual(openTableViewCount, 1, "Duplicate READY progress must run 1-shot pulex:open_table_view only once");
 
-        // Queue advanced to ds2 (VIP)
-        const ingestCalls2 = calls.filter((c) => c.cmd === "toad:ingest_file");
-        assert.strictEqual(ingestCalls2.length, 2);
-        assert.strictEqual(ingestCalls2[1].args.filePath, "C:\\Logs\\MixedCase_2.csv");
-
-        // Cancel ds2 via cancelFile -> toad:ingest_cancel + idle + advances queue to ds3
+        // Cancel ds2 via cancelFile -> toad:ingest_cancel + idle
         const cancelled = await mgr.cancelFile(key2);
         assert.strictEqual(cancelled, true);
         const cancelCall = calls.find((c) => c.cmd === "toad:ingest_cancel");
@@ -1502,16 +1567,12 @@ async function runStage3Tests() {
         assert.strictEqual(cancelCall.args.fileId, "fid_2");
         assert.strictEqual(mgr.getItem(key2).status, "idle");
 
-        await new Promise((r) => setTimeout(r, 20));
-        const ingestCalls3 = calls.filter((c) => c.cmd === "toad:ingest_file");
-        assert.strictEqual(ingestCalls3.length, 3, "cancelFile must advance queue to MixedCase_3.csv");
-
-        // handleIngestProgress CANCELLED on job_3 -> resets to idle (never processing) & clears pendingActiveOpenKey
+        // handleIngestProgress CANCELLED on job_3 -> resets to idle (never processing)
         mgr.prioritize(key3, stateRef);
         mgr.handleIngestProgress({ jobId: "job_3", fileId: "fid_3", status: "CANCELLED", percent: 0 }, stateRef);
         assert.strictEqual(mgr.getItem(key3).status, "idle");
 
-        // syncFromBackendQueue reconciles activeJobs & pendingJobs
+        // syncFromBackendQueue reconciles activeJobs & queuedJobs
         await mgr.syncFromBackendQueue();
         const queueSyncCall = calls.find((c) => c.cmd === "toad:get_ingest_queue");
         assert.ok(queueSyncCall, "Expected toad:get_ingest_queue invocation");

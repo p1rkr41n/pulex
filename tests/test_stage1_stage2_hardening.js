@@ -543,20 +543,33 @@ async function runStage1Stage2HardeningTests() {
     assert.ok(expandedHtml.includes("column-selector-wrapper"), "Expanded PivotSidebar must mount ColumnSelector");
   });
 
-  test("4.3 Footer.tsx enforces 180ms live-filter debounce, immediate flush on Apply, and unmount cleanup", () => {
+  test("4.3 FilterEditor/FilterDrawer enforces 180ms live-filter debounce, immediate flush on Apply, and unmount cleanup", () => {
     const footerSrc = fs.readFileSync(
       path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"),
       "utf8"
     );
-    assert.ok(footerSrc.includes("FILTER_DEBOUNCE_MS = 180"), "Footer.tsx must use 180ms filter debounce");
-    assert.ok(footerSrc.includes("clearPendingDebounce"), "Footer.tsx must clear pending debounce timer");
+    const filterEditorSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/FilterEditor.tsx"),
+      "utf8"
+    );
+    const debounceHostSrc = footerSrc.includes("FILTER_DEBOUNCE_MS = 180")
+      ? footerSrc
+      : filterEditorSrc;
     assert.ok(
-      /handleFilterApply[\s\S]{0,160}clearPendingDebounce\(\)/.test(footerSrc),
+      debounceHostSrc.includes("FILTER_DEBOUNCE_MS = 180"),
+      "Footer.tsx or FilterEditor.tsx must define 180ms filter debounce (FILTER_DEBOUNCE_MS = 180)"
+    );
+    assert.ok(
+      debounceHostSrc.includes("clearPendingDebounce"),
+      "FilterDrawer/FilterEditor must clear pending debounce timer"
+    );
+    assert.ok(
+      /handleFilterApply[\s\S]{0,200}clearPendingDebounce\(\)/.test(debounceHostSrc),
       "handleFilterApply must flush immediately and clear pending debounce"
     );
     assert.ok(
-      /useEffect\(\(\)\s*=>\s*\{\s*return\s*\(\)\s*=>\s*\{\s*clearPendingDebounce\(\)/.test(footerSrc),
-      "Footer.tsx must clear debounce timer on unmount"
+      /useEffect\(\(\)\s*=>\s*\{\s*return\s*\(\)\s*=>\s*\{\s*clearPendingDebounce\(\)/.test(debounceHostSrc),
+      "FilterDrawer/FilterEditor must clear debounce timer on unmount"
     );
   });
 

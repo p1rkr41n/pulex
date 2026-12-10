@@ -148,7 +148,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
       onChange={() => actions.toggleShowColumnHistograms(stateRef)}
     >
       <span className="pulex-label-with-badge">
-        <span>Show Numeric Column Histograms</span>
+        <span>Show numeric column histograms</span>
         <KeyBadge keys="h" group="transform" scope="local" zone="pivot" />
       </span>
     </Checkbox>
@@ -162,10 +162,15 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
     setTabResetCounter((prev) => prev + 1);
   };
 
+  const noPivotSelected = viewParams.vpivots.length === 0;
+
   return (
     <Sidebar expanded={expanded} zone="pivot">
-      <div className="ui-block">
-        <h5 className="bp4-heading">General</h5>
+      <h2 className="sr-only">Pivot and column settings</h2>
+      <section className="ui-block" aria-labelledby="pulex-pivot-general-heading">
+        <h3 id="pulex-pivot-general-heading" className="bp4-heading">
+          General
+        </h3>
         <div className="root-check-group">
           {columnHistoCheckElem}
           <Checkbox
@@ -174,14 +179,16 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
             onChange={() => actions.toggleShowRoot(stateRef)}
           >
             <span className="pulex-label-with-badge">
-              <span>Show Global Aggregations as Top Row</span>
+              <span>Show global aggregations as top row</span>
               <KeyBadge keys="g" group="transform" scope="local" zone="pivot" />
             </span>
           </Checkbox>
         </div>
-      </div>
-      <div className="ui-block">
-        <h5 className="bp4-heading">Columns</h5>
+      </section>
+      <section className="ui-block" aria-labelledby="pulex-pivot-columns-heading">
+        <h3 id="pulex-pivot-columns-heading" className="bp4-heading">
+          Columns
+        </h3>
         <ColumnSelector
           schema={schema}
           viewParams={viewParams}
@@ -192,17 +199,35 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
         />
         <SingleColumnSelect
           schema={schema}
-          label="Pivot Tree Leaf Level"
+          label="Pivot tree leaf level"
           value={viewParams.pivotLeafColumn}
-          disabled={viewParams.vpivots.length === 0}
+          disabled={noPivotSelected}
           onChange={(e) => onLeafColumnSelect(e)}
         />
-      </div>
-      <div className="ui-block addl-col-props">
-        <h5 className="bp4-heading pulex-heading-with-badge">
-          <span>Additional Properties</span>
+        {noPivotSelected && (
+          <p
+            className="pulex-inline-hint"
+            style={{
+              margin: "4px 0 0",
+              fontSize: 11,
+              color: "var(--pulex-muted-text, #3f4f61)",
+            }}
+          >
+            Select at least one pivot column to enable leaf level grouping.
+          </p>
+        )}
+      </section>
+      <section
+        className="ui-block addl-col-props"
+        aria-labelledby="pulex-pivot-addl-heading"
+      >
+        <h3
+          id="pulex-pivot-addl-heading"
+          className="bp4-heading pulex-heading-with-badge"
+        >
+          <span>Additional properties</span>
           <KeyBadge keys="←/→" group="transform" scope="local" zone="pivot" />
-        </h5>
+        </h3>
         <Tabs
           animate={false}
           id="ColumnPropTabs"
@@ -215,7 +240,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
           <Tab id="aggColumnsTab" title="Aggregations" panel={aggPanel} />
           <Tab id="formatColumnsTab" title="Format" panel={formatPanel} />
         </Tabs>
-      </div>
+      </section>
     </Sidebar>
   );
 };

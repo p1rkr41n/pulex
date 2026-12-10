@@ -511,7 +511,7 @@ async function runStage4Tests() {
       "eval_ui_conn_cancellable must not bind ui_query_active so concurrent UI queries cannot abort exports"
     );
 
-    // Query & System watchdog wiring
+    // Query & System watchdog wiring + atomic .tmp export lifecycle
     assert.ok(queryRs.includes("extract_timeout_ms(&payload, 30_000)"), "query.rs must default SQL watchdog to 30_000 ms");
     assert.ok(
       queryRs.includes("pool.eval_ui_conn_cancellable(timeout_ms"),
@@ -519,9 +519,11 @@ async function runStage4Tests() {
     );
     assert.ok(
       sysRs.includes(".unwrap_or(600_000)") &&
-        sysRs.includes("eval_ui_conn_cancellable(timeout_ms") &&
-        sysRs.includes("std::fs::remove_file(&target_path)"),
-      "system.rs handle_export_file must default to 600_000 ms and clean up partial export file on error/timeout"
+        sysRs.includes("eval_ui_conn_cancellable_with_token") &&
+        sysRs.includes(".pulex_export_") &&
+        sysRs.includes("std::fs::remove_file(&tmp_path)") &&
+        sysRs.includes("std::fs::rename(&tmp_path, &target_path)"),
+      "system.rs handle_export_file must default to 600_000 ms, stream to .tmp, clean up .tmp on cancel/error, and atomically rename to target_path on success"
     );
     assert.strictEqual(sysRs.includes("3.0.4"), false, "system.rs must use dynamic CARGO_PKG_VERSION instead of 3.0.4");
     assert.ok(sysRs.includes('env!("CARGO_PKG_VERSION")'), "system.rs must reference env!(\"CARGO_PKG_VERSION\")");

@@ -133,6 +133,11 @@ export interface FirstPageCacheEntry {
   bufferPages: number;
   cachedAt: number;
   estimatedBytes?: number;
+  effectiveSortKey?: [string, boolean][];
+  projectedCols?: string[];
+  isPartialCache?: boolean;
+  baseRowCount?: number;
+  filterRowCount?: number;
 }
 
 export interface PendingTabOpenEntry {
@@ -216,14 +221,10 @@ function extractRawResourceId(dsPath: reltab.DataSourcePath): string {
 
 /**
  * MultipleLoadingManager:
- * Event-driven background multi-file ingestion scheduler using Shortest Job First (SJF) & Dynamic Data Size Budget:
- * - Dispatches and advances the queue purely on registration, prioritization, cancellation, and progress events.
- * - Queue priority order: User Click Priority (VIP) > Smallest Size First (SJF) > FIFO.
- * - Processes up to N files concurrently (default 4) within M GB total in-flight budget (default 1 GB).
- * - Exclusive Big File Mode: when idle, a file > 1 GB runs safely alone.
- * - Supports VIP Jump Queue preemption when the user clicks a file.
- * - Ready files clear progress indicators; failed files display error badges.
- * - Immutable State updates & Canonical Path synchronization.
+ * Thin reactive UI store, Multi-Tab event router, and byte-capped LRU RAM First-Page micro-cache.
+ * All queue scheduling (SJF, concurrency limits, byte budgets, VIP preemption, pause/resume)
+ * is owned by the Rust backend `IngestionScheduler` and mirrored via `toad:ingest-progress`
+ * and `toad:ingest_queue` events.
  */
 export class MultipleLoadingManager {
   private static instance: MultipleLoadingManager | null = null;
@@ -237,7 +238,6 @@ export class MultipleLoadingManager {
 
   private files: Map<string, FileIngestItem> = new Map();
   private canonicalMap: Map<string, Set<string>> = new Map();
-  private activeItems: Map<string, FileIngestItem> = new Map();
   private listeners: Set<QueueChangeListener> = new Set();
   private stateRef: StateRef<AppState> | null = null;
   private pendingActiveOpenKey: string | null = null;
@@ -249,13 +249,11 @@ export class MultipleLoadingManager {
   private activeDispatchTokens: Map<string, string> = new Map();
   private finishedDispatchTokens: Set<string> = new Set();
   private cancelledKeys: Set<string> = new Set();
-
-  private maxConcurrentFiles: number = 4;
-  private maxConcurrentGB: number = 1;
+  private queueListenerBound: boolean = false;
 
   private constructor() {
     (globalThis as any).multipleLoadingManagerInstance = this;
-    this.loadConfig();
+    this.ensureQueueListenerBound();
   }
 
   private isTauriRuntimeBridge(): boolean {
@@ -278,85 +276,52 @@ export class MultipleLoadingManager {
     }
   }
 
-  private isTauriQueueRuntime(dsc?: reltab.DataSourceConnection | null): boolean {
-    if (!dsc || !this.isTauriRuntimeBridge()) {
-      return false;
-    }
-    const RemoteCtor = (reltab as any).RemoteDataSourceConnection;
-    return typeof RemoteCtor === "function"
-      ? dsc instanceof RemoteCtor
-      : Boolean((dsc as any).sourceId && (dsc as any).tconn);
-  }
-
-  private async loadConfig() {
+  private ensureQueueListenerBound(): void {
+    if (this.queueListenerBound) return;
     try {
       const bridge = getHostBridge();
-      const cfg = await bridge.getConfig();
-      if (cfg && cfg.general) {
-        this.setConfig({
-          maxConcurrentFiles: cfg.general.max_concurrent_files,
-          maxConcurrentGB: cfg.general.max_concurrent_gb,
-        });
+      if (bridge && typeof bridge.onEvent === "function") {
+        if (typeof window !== "undefined" && (window as any).__TAURI__?.event?.listen) {
+          this.queueListenerBound = true;
+          bridge.onEvent("toad:ingest_queue", (snap: any) => {
+            this.applyQueueSnapshot(snap);
+          });
+        }
       }
-    } catch (err) {
-      // Fallback defaults
+    } catch {
+      // Ignore in headless environments without Tauri event API
     }
   }
 
-  public setConfig(cfg: { maxConcurrentFiles?: number | string; maxConcurrentGB?: number | string }) {
-    if (cfg.maxConcurrentFiles !== undefined) {
-      const n = Number(cfg.maxConcurrentFiles);
-      if (!isNaN(n) && n >= 1) {
-        this.maxConcurrentFiles = Math.min(32, Math.floor(n));
-      }
-    }
-    if (cfg.maxConcurrentGB !== undefined) {
-      const gb = Number(cfg.maxConcurrentGB);
-      if (!isNaN(gb) && gb > 0) {
-        this.maxConcurrentGB = gb;
-      }
-    }
-    log.info(
-      `[MultipleLoadingManager] Config updated: max_concurrent_files=${this.maxConcurrentFiles}, max_concurrent_gb=${this.maxConcurrentGB}GB`
-    );
-    this.checkAndProcessQueue();
+  public setConfig(_cfg: { maxConcurrentFiles?: number | string; maxConcurrentGB?: number | string }) {
+    // Queue concurrency limits are owned by Rust `IngestionScheduler` via live config.ini.
   }
 
-  public getQueueConfig(): { maxFiles: number; maxBytes: number } {
-    const maxFiles = Math.max(1, this.maxConcurrentFiles);
-    const maxBytes = Math.max(1024 * 1024, this.maxConcurrentGB * 1024 * 1024 * 1024);
-    return { maxFiles, maxBytes };
-  }
-
-  public get currentInFlightBytes(): number {
-    let total = 0;
-    for (const item of this.activeItems.values()) {
-      if (item.fileSizeBytes && item.fileSizeBytes > 0) {
-        total += item.fileSizeBytes;
-      }
-    }
-    return total;
-  }
-
-  public get activeItem(): FileIngestItem | null {
-    return this.activeItems.values().next().value || null;
-  }
-
-  public getActiveItems(): FileIngestItem[] {
-    return Array.from(this.activeItems.values());
-  }
-
-  public pause() {
+  public async pause(): Promise<void> {
     this.isPaused = true;
+    if (this.isTauriRuntimeBridge()) {
+      try {
+        await getHostBridge().invoke("toad:ingest_pause", {});
+      } catch (err) {
+        log.debug("[MultipleLoading] toad:ingest_pause non-fatal error:", err);
+      }
+    }
   }
 
-  public resume() {
+  public async resume(): Promise<void> {
     this.isPaused = false;
-    this.checkAndProcessQueue();
+    if (this.isTauriRuntimeBridge()) {
+      try {
+        await getHostBridge().invoke("toad:ingest_resume", {});
+      } catch (err) {
+        log.debug("[MultipleLoading] toad:ingest_resume non-fatal error:", err);
+      }
+    }
   }
 
   public setStateRef(stateRef: StateRef<AppState>) {
     this.stateRef = stateRef;
+    this.ensureQueueListenerBound();
   }
 
   private normalizeCanonPath(pathOrKey: string): string {
@@ -591,14 +556,12 @@ export class MultipleLoadingManager {
     if (keySet) {
       for (const k of keySet) {
         this.files.delete(k);
-        this.activeItems.delete(k);
         this.activeDispatchTokens.delete(k);
         this.cancelledKeys.delete(k);
       }
       this.canonicalMap.delete(canon);
     }
     this.files.delete(filePathOrKey);
-    this.activeItems.delete(filePathOrKey);
     this.activeDispatchTokens.delete(filePathOrKey);
     this.cancelledKeys.delete(filePathOrKey);
     this.collectAndConsumePendingTabOpensForCanon(canon);
@@ -612,7 +575,6 @@ export class MultipleLoadingManager {
   public clearAllItems(): void {
     this.files.clear();
     this.canonicalMap.clear();
-    this.activeItems.clear();
     this.firstPageCache.clear();
     this.activeDispatchTokens.clear();
     this.finishedDispatchTokens.clear();
@@ -652,7 +614,7 @@ export class MultipleLoadingManager {
   }
 
   /**
-   * Registers files into the periodic background inspection queue.
+   * Registers files and delegates scheduling/ingestion to the Rust IngestionScheduler.
    */
   public registerFiles(
     items: {
@@ -666,15 +628,11 @@ export class MultipleLoadingManager {
     if (stateRef) {
       this.stateRef = stateRef;
     }
+    this.ensureQueueListenerBound();
     let hasNew = false;
     const now = Date.now();
-    const MAX_IMMEDIATE_PRELOAD = 8;
-    let pendingCount = 0;
-    for (const f of this.files.values()) {
-      if (f.status === "pending" || f.status === "processing") {
-        pendingCount++;
-      }
-    }
+    const toEnqueue: FileIngestItem[] = [];
+    const enqueuedCanons = new Set<string>();
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -705,7 +663,6 @@ export class MultipleLoadingManager {
           } catch {}
         }
       } else {
-        // Check whether this file is already ready under another source reference (cache hit)
         let isAlreadyReady = false;
         for (const existingKey of keySet) {
           const ex = this.files.get(existingKey);
@@ -715,21 +672,20 @@ export class MultipleLoadingManager {
           }
         }
 
-        // DOUBLE-VALID PARQUET LEDGER CHECK:
         let cacheStatus: reltab.CacheValidityStatus = "UNPROCESSED";
         if (item.dsc && typeof (item.dsc as any).getCacheStatus === "function") {
           try {
             cacheStatus = (item.dsc as any).getCacheStatus(item.dsPath);
-          } catch { }
+          } catch {}
         } else if (item.dsc && typeof (item.dsc as any).isCacheReady === "function") {
           try {
             if ((item.dsc as any).isCacheReady(item.dsPath)) {
               cacheStatus = "VALID";
             }
-          } catch { }
+          } catch {}
         }
 
-        let initialStatus: FileIngestStatus = "idle";
+        let initialStatus: FileIngestStatus = "pending";
         let initialPercent = 0;
 
         if (cacheStatus === "VALID") {
@@ -741,13 +697,9 @@ export class MultipleLoadingManager {
         } else if (isAlreadyReady) {
           initialStatus = "ready";
           initialPercent = 100;
-        } else if (pendingCount < MAX_IMMEDIATE_PRELOAD) {
-          initialStatus = "pending";
-          initialPercent = 0;
-          pendingCount++;
         }
 
-        this.files.set(key, {
+        const newItem: FileIngestItem = {
           key,
           canonicalPath,
           dsPath: item.dsPath,
@@ -759,19 +711,35 @@ export class MultipleLoadingManager {
           priority: 0,
           addedTime: now + i,
           version: 1,
-        });
+        };
+        this.files.set(key, newItem);
         hasNew = true;
+
+        if (
+          initialStatus === "pending" &&
+          !this.cancelledKeys.has(key) &&
+          !enqueuedCanons.has(canonicalPath)
+        ) {
+          enqueuedCanons.add(canonicalPath);
+          toEnqueue.push(newItem);
+        }
       }
     }
 
     if (hasNew) {
       this.notify();
-      this.checkAndProcessQueue();
+    }
+
+    if (toEnqueue.length > 0 && this.isTauriRuntimeBridge()) {
+      for (const entry of toEnqueue) {
+        const siblingKeys = this.canonicalMap.get(entry.canonicalPath);
+        void this.enqueueFileToBackend(entry, siblingKeys);
+      }
     }
   }
 
   /**
-   * User clicked on file: boost to highest priority for immediate loading.
+   * User clicked on file: boost to highest priority for immediate loading on Rust IngestionScheduler.
    */
   public prioritize(
     keyOrCanon: string,
@@ -781,6 +749,7 @@ export class MultipleLoadingManager {
     if (stateRef) {
       this.stateRef = stateRef;
     }
+    this.ensureQueueListenerBound();
     const normKeyOrCanon = keyOrCanon.replace(/[\/\\]+/g, "\\").toLowerCase();
     const resolvedCacheKey = this.resolveCacheKey(keyOrCanon);
     const item =
@@ -794,9 +763,9 @@ export class MultipleLoadingManager {
     if (!item) return;
     const key = item.key;
     this.cancelledKeys.delete(key);
-    const siblingKeysForCancel = this.canonicalMap.get(item.canonicalPath);
-    if (siblingKeysForCancel) {
-      for (const sKey of siblingKeysForCancel) {
+    const siblingKeys = this.canonicalMap.get(item.canonicalPath);
+    if (siblingKeys) {
+      for (const sKey of siblingKeys) {
         this.cancelledKeys.delete(sKey);
       }
     }
@@ -808,17 +777,14 @@ export class MultipleLoadingManager {
       this.pendingActiveOpenKey = key;
     }
 
-    // If this file or any sibling sharing canonicalPath is already processing,
-    // bump priority, record pendingActiveOpenKey / pendingTabOpens, and return without demoting to pending.
-    const siblingKeys = this.canonicalMap.get(item.canonicalPath);
-    let isAlreadyProcessing = item.status === "processing" || this.activeItems.has(item.key);
-    let activeSibling: FileIngestItem | undefined = this.activeItems.get(item.key);
+    let isAlreadyProcessing = item.status === "processing";
+    let activeSibling: FileIngestItem | undefined = isAlreadyProcessing ? item : undefined;
     if (!isAlreadyProcessing && siblingKeys) {
       for (const sKey of siblingKeys) {
         const sib = this.files.get(sKey);
-        if (sib && (sib.status === "processing" || this.activeItems.has(sKey))) {
+        if (sib && sib.status === "processing") {
           isAlreadyProcessing = true;
-          activeSibling = this.activeItems.get(sKey) || sib;
+          activeSibling = sib;
           break;
         }
       }
@@ -831,13 +797,10 @@ export class MultipleLoadingManager {
         version: (item.version || 0) + 1,
       };
       this.files.set(key, updated);
-      if (this.activeItems.has(key)) {
-        this.activeItems.set(key, updated);
-      }
       if (!targetTabId) {
         this.pendingActiveOpenKey = item.key;
       }
-      if (this.isTauriQueueRuntime(item.dsc)) {
+      if (this.isTauriRuntimeBridge()) {
         const targetJobId = item.jobId || activeSibling?.jobId;
         const targetFileId = item.backendFileId || activeSibling?.backendFileId;
         getHostBridge()
@@ -854,9 +817,10 @@ export class MultipleLoadingManager {
       return;
     }
 
-    // If marked "modified", force re-ingestion from source (forceReopen)
     if (item.status === "modified") {
       log.info(`[MultipleLoading] File ${item.fileName} marked MODIFIED, prioritizing reload with forceReopen=true`);
+      this.clearFirstPageCache(item.canonicalPath);
+      this.clearFirstPageCache(item.key);
       const processingItem: FileIngestItem = {
         ...item,
         status: "processing",
@@ -866,15 +830,17 @@ export class MultipleLoadingManager {
         backendFileId: undefined,
         version: (item.version || 0) + 1,
       };
-      this.activeItems.set(item.key, processingItem);
       this.files.set(item.key, processingItem);
-      const siblingKeys = this.canonicalMap.get(processingItem.canonicalPath);
       this.notify();
-      this.dispatchWorker(processingItem, siblingKeys, { forceReopen: true });
+      if (this.isTauriRuntimeBridge()) {
+        void this.enqueueFileToBackend(processingItem, siblingKeys, {
+          isVip: true,
+          forceReopen: true,
+        });
+      }
       return;
     }
 
-    // Already ready — open into targetTabId if requested, otherwise no need to re-queue
     if (item.status === "ready") {
       if (targetTabId && this.stateRef) {
         this.unregisterPendingTabOpen(targetTabId);
@@ -885,7 +851,6 @@ export class MultipleLoadingManager {
       return;
     }
 
-    // Double-Valid Parquet Ledger check: mark ready immediately if cache is valid
     if (item.dsc && typeof (item.dsc as any).getCacheStatus === "function") {
       try {
         const cStatus = (item.dsc as any).getCacheStatus(item.dsPath);
@@ -904,7 +869,7 @@ export class MultipleLoadingManager {
           this.prioritize(key, stateRef, targetTabId);
           return;
         }
-      } catch { }
+      } catch {}
     } else if (item.dsc && typeof (item.dsc as any).isCacheReady === "function") {
       try {
         if ((item.dsc as any).isCacheReady(item.dsPath)) {
@@ -917,37 +882,37 @@ export class MultipleLoadingManager {
           }
           return;
         }
-      } catch { }
+      } catch {}
     }
 
-    if (this.isTauriQueueRuntime(item.dsc)) {
-      getHostBridge()
-        .invoke("toad:ingest_vip", {
-          jobId: item.jobId,
-          fileId: item.backendFileId,
-          filePath: rawResourceId,
-        })
-        .catch((err) => {
-          log.debug("[MultipleLoading] toad:ingest_vip non-fatal error:", err);
-        });
-    }
-
-    // Boost priority to highest with immutable update and pending status
     const updated: FileIngestItem = {
       ...item,
       status: "pending",
-      priority: Date.now(),
+      priority: Date.now() + 1000000,
       version: (item.version || 0) + 1,
     };
     this.files.set(key, updated);
     this.notify();
 
-    // Dispatch immediately if queue capacity is available
-    this.checkAndProcessQueue();
+    if (this.isTauriRuntimeBridge()) {
+      if (updated.jobId || updated.backendFileId) {
+        getHostBridge()
+          .invoke("toad:ingest_vip", {
+            jobId: updated.jobId,
+            fileId: updated.backendFileId,
+            filePath: rawResourceId,
+          })
+          .catch(() => {
+            void this.enqueueFileToBackend(updated, siblingKeys, { isVip: true });
+          });
+      } else {
+        void this.enqueueFileToBackend(updated, siblingKeys, { isVip: true });
+      }
+    }
   }
 
   /**
-   * Cancels an active or pending file ingestion job on both backend scheduler and local queue.
+   * Cancels an active or pending file ingestion job on both backend scheduler and local UI store.
    */
   public async cancelFile(keyOrPath: string): Promise<boolean> {
     if (!keyOrPath) return false;
@@ -976,7 +941,7 @@ export class MultipleLoadingManager {
     let targetFileId = item.backendFileId;
     if ((!targetJobId || !targetFileId) && siblingKeys) {
       for (const sKey of siblingKeys) {
-        const sib = this.files.get(sKey) || this.activeItems.get(sKey);
+        const sib = this.files.get(sKey);
         if (sib) {
           targetJobId = targetJobId || sib.jobId;
           targetFileId = targetFileId || sib.backendFileId;
@@ -984,7 +949,7 @@ export class MultipleLoadingManager {
       }
     }
 
-    if (this.isTauriQueueRuntime(item.dsc) && (targetJobId || targetFileId)) {
+    if (this.isTauriRuntimeBridge() && (targetJobId || targetFileId)) {
       try {
         await getHostBridge().invoke("toad:ingest_cancel", {
           jobId: targetJobId,
@@ -1003,7 +968,6 @@ export class MultipleLoadingManager {
     }
 
     for (const k of keysToReset) {
-      this.activeItems.delete(k);
       this.activeDispatchTokens.delete(k);
       this.cancelledKeys.add(k);
       const cur = this.files.get(k);
@@ -1042,30 +1006,26 @@ export class MultipleLoadingManager {
     }
 
     this.notify();
-    this.checkAndProcessQueue();
     return true;
   }
 
   /**
-   * Reconciles local queue state with the Rust IngestionScheduler snapshot.
+   * Applies a Rust IngestionScheduler queue snapshot (`toad:ingest_queue` or `toad:get_ingest_queue`).
    */
-  public async syncFromBackendQueue(): Promise<void> {
-    if (!this.isTauriRuntimeBridge()) {
-      return;
-    }
-    let snap: any = null;
-    try {
-      snap = await getHostBridge().invoke("toad:get_ingest_queue", {});
-    } catch (err) {
-      log.warn("[MultipleLoading] syncFromBackendQueue failed:", err);
-      return;
-    }
+  public applyQueueSnapshot(snap: any): void {
     if (!snap || typeof snap !== "object") {
       return;
     }
+    if (typeof snap.isPaused === "boolean") {
+      this.isPaused = snap.isPaused;
+    }
 
     const activeJobs: any[] = Array.isArray(snap.activeJobs) ? snap.activeJobs : [];
-    const pendingJobs: any[] = Array.isArray(snap.pendingJobs) ? snap.pendingJobs : [];
+    const pendingJobs: any[] = Array.isArray(snap.pendingJobs)
+      ? snap.pendingJobs
+      : Array.isArray(snap.queuedJobs)
+        ? snap.queuedJobs
+        : [];
 
     const findMatchingKeys = (job: any): string[] => {
       const matched = new Set<string>();
@@ -1107,7 +1067,6 @@ export class MultipleLoadingManager {
         typeof job.percent === "number"
           ? Math.min(100, Math.max(0, job.percent))
           : undefined;
-      let primaryAssigned = false;
       for (const k of keys) {
         const cur = this.files.get(k);
         if (!cur) continue;
@@ -1121,10 +1080,6 @@ export class MultipleLoadingManager {
           version: (cur.version || 0) + 1,
         };
         this.files.set(k, updated);
-        if (!primaryAssigned || this.activeItems.has(k)) {
-          this.activeItems.set(k, updated);
-          primaryAssigned = true;
-        }
         reconciledActiveKeys.add(k);
       }
     }
@@ -1137,7 +1092,6 @@ export class MultipleLoadingManager {
         if (reconciledActiveKeys.has(k)) continue;
         const cur = this.files.get(k);
         if (!cur) continue;
-        this.activeItems.delete(k);
         this.files.set(k, {
           ...cur,
           jobId: job.jobId || cur.jobId,
@@ -1151,31 +1105,43 @@ export class MultipleLoadingManager {
       }
     }
 
-    for (const [k, active] of Array.from(this.activeItems.entries())) {
+    for (const [k, cur] of Array.from(this.files.entries())) {
       if (
+        cur.status === "processing" &&
+        cur.jobId &&
         !reconciledActiveKeys.has(k) &&
-        !reconciledPendingKeys.has(k) &&
-        active.jobId &&
-        this.isTauriQueueRuntime(active.dsc)
+        !reconciledPendingKeys.has(k)
       ) {
-        this.activeItems.delete(k);
         this.activeDispatchTokens.delete(k);
-        const cur = this.files.get(k);
-        if (cur && cur.status === "processing") {
-          this.files.set(k, {
-            ...cur,
-            status: "idle",
-            percent: 0,
-            jobId: undefined,
-            backendFileId: undefined,
-            version: (cur.version || 0) + 1,
-          });
-        }
+        this.files.set(k, {
+          ...cur,
+          status: "idle",
+          percent: 0,
+          jobId: undefined,
+          backendFileId: undefined,
+          version: (cur.version || 0) + 1,
+        });
       }
     }
 
     this.notify();
-    this.checkAndProcessQueue();
+  }
+
+  /**
+   * Reconciles local queue state with the Rust IngestionScheduler snapshot.
+   */
+  public async syncFromBackendQueue(): Promise<void> {
+    if (!this.isTauriRuntimeBridge()) {
+      return;
+    }
+    let snap: any = null;
+    try {
+      snap = await getHostBridge().invoke("toad:get_ingest_queue", {});
+    } catch (err) {
+      log.warn("[MultipleLoading] syncFromBackendQueue failed:", err);
+      return;
+    }
+    this.applyQueueSnapshot(snap);
   }
 
   /**
@@ -1229,20 +1195,70 @@ export class MultipleLoadingManager {
         this.files.set(k, updated);
       }
 
-      if (this.activeItems.has(k)) {
-        this.activeItems.delete(k);
-      }
       if (this.pendingActiveOpenKey === k) {
         this.pendingActiveOpenKey = null;
       }
     }
 
     this.notify();
+  }
 
-    // Dispatch next queued file if not paused
-    if (!this.isPaused) {
-      setTimeout(() => this.checkAndProcessQueue(), 200);
+  public markError(dsPath: reltab.DataSourcePath, errMsg: string) {
+    const key = JSON.stringify(dsPath);
+    const canonicalPath = getCanonicalPathFromDSPath(dsPath);
+    const existing = this.files.get(key) || this.getItemByCanonical(canonicalPath);
+    if (existing) {
+      this.files.set(existing.key, {
+        ...existing,
+        status: "error",
+        error: errMsg,
+        percent: 0,
+        jobId: undefined,
+        backendFileId: undefined,
+        version: (existing.version || 0) + 1,
+      });
+      const siblingKeys = this.canonicalMap.get(existing.canonicalPath);
+      if (siblingKeys) {
+        for (const sKey of siblingKeys) {
+          if (sKey !== existing.key) {
+            const sib = this.files.get(sKey);
+            if (sib) {
+              this.files.set(sKey, {
+                ...sib,
+                status: "error",
+                error: errMsg,
+                percent: 0,
+                jobId: undefined,
+                backendFileId: undefined,
+                version: (sib.version || 0) + 1,
+              });
+            }
+          }
+        }
+      }
+    } else {
+      const seg = dsPath.path[dsPath.path.length - 1];
+      const fileName =
+        seg && seg !== "."
+          ? seg
+          : typeof (dsPath.sourceId as any)?.resourceId === "string"
+            ? (dsPath.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
+            : "dataset";
+      this.files.set(key, {
+        key,
+        canonicalPath,
+        dsPath,
+        dsc: null as any,
+        fileName,
+        status: "error",
+        error: errMsg,
+        percent: 0,
+        priority: 0,
+        addedTime: Date.now(),
+        version: 1,
+      });
     }
+    this.notify();
   }
 
   /**
@@ -1281,12 +1297,18 @@ export class MultipleLoadingManager {
         .pop()
         ?.toLowerCase() || "";
 
-    // Locate matching item across activeItems first, then registered files
+    // Locate matching item across processing items first, then all registered files
     // Priority: jobId -> backendFileId -> canonicalPath -> basename
     let matchedItem: FileIngestItem | undefined;
+    const processingItems: FileIngestItem[] = [];
+    for (const item of this.files.values()) {
+      if (item.status === "processing") {
+        processingItems.push(item);
+      }
+    }
 
     if (info.jobId) {
-      for (const item of this.activeItems.values()) {
+      for (const item of processingItems) {
         if (item.jobId === info.jobId) {
           matchedItem = item;
           break;
@@ -1303,7 +1325,7 @@ export class MultipleLoadingManager {
     }
 
     if (!matchedItem && info.fileId) {
-      for (const item of this.activeItems.values()) {
+      for (const item of processingItems) {
         if (item.backendFileId === info.fileId || item.key === info.fileId) {
           matchedItem = item;
           break;
@@ -1320,7 +1342,7 @@ export class MultipleLoadingManager {
     }
 
     if (!matchedItem) {
-      for (const item of this.activeItems.values()) {
+      for (const item of processingItems) {
         const activeBase =
           (item.fileName || "")
             .split(/[\\/]/)
@@ -1357,8 +1379,8 @@ export class MultipleLoadingManager {
       }
     }
 
-    if (!matchedItem && !info.jobId && !info.fileId && this.activeItems.size === 1) {
-      matchedItem = this.activeItems.values().next().value;
+    if (!matchedItem && !info.jobId && !info.fileId && processingItems.length === 1) {
+      matchedItem = processingItems[0];
     }
 
     if (!matchedItem) {
@@ -1392,7 +1414,6 @@ export class MultipleLoadingManager {
         statusText: cancelText,
         version: (matchedItem.version || 0) + 1,
       };
-      this.activeItems.delete(updated.key);
       this.activeDispatchTokens.delete(updated.key);
       this.cancelledKeys.add(updated.key);
       this.files.set(updated.key, updated);
@@ -1400,7 +1421,6 @@ export class MultipleLoadingManager {
       if (siblingKeys) {
         for (const sKey of siblingKeys) {
           if (sKey !== updated.key) {
-            this.activeItems.delete(sKey);
             this.activeDispatchTokens.delete(sKey);
             this.cancelledKeys.add(sKey);
             const sib = this.files.get(sKey);
@@ -1446,7 +1466,6 @@ export class MultipleLoadingManager {
       }
 
       this.notify();
-      this.checkAndProcessQueue();
       return;
     }
 
@@ -1462,7 +1481,6 @@ export class MultipleLoadingManager {
         statusText: info.statusText || `Error: ${errMsg}`,
         version: (matchedItem.version || 0) + 1,
       };
-      this.activeItems.delete(updated.key);
       this.activeDispatchTokens.delete(updated.key);
       this.cancelledKeys.add(updated.key);
       this.files.set(updated.key, updated);
@@ -1470,7 +1488,6 @@ export class MultipleLoadingManager {
       if (siblingKeys) {
         for (const sKey of siblingKeys) {
           if (sKey !== updated.key) {
-            this.activeItems.delete(sKey);
             this.activeDispatchTokens.delete(sKey);
             this.cancelledKeys.add(sKey);
             const sib = this.files.get(sKey);
@@ -1540,119 +1557,36 @@ export class MultipleLoadingManager {
       }
 
       this.notify();
-      this.checkAndProcessQueue();
       return;
     }
 
     if (isReady) {
-      if (this.isTauriQueueRuntime(matchedItem.dsc)) {
-        if (matchedItem.status === "ready" && !this.activeItems.has(matchedItem.key)) {
-          return;
-        }
-        const preReady: FileIngestItem = {
-          ...matchedItem,
-          percent: 100,
-          speedMBs: info.speedMBs !== undefined ? info.speedMBs : matchedItem.speedMBs,
-          etaSec: info.etaSec !== undefined ? info.etaSec : matchedItem.etaSec,
-          statusText: info.statusText || "Ready",
-        };
-        this.files.set(preReady.key, preReady);
-        if (this.activeItems.has(preReady.key)) {
-          this.activeItems.set(preReady.key, preReady);
-        }
-        if (this.stateRef) {
-          const appState = mutableGet(this.stateRef);
-          if (appState.tabs && !appState.tabs.isEmpty()) {
-            const readyCanon = this.normalizeCanonPath(preReady.canonicalPath);
-            const pendingTabIds = this.getPendingTabIdsForCanon(readyCanon);
-            this.updateTabsLoadingStateByCanon(
-              readyCanon,
-              (prev) => ({
-                isLoading: true,
-                fileName: prev?.fileName || preReady.fileName,
-                dsPath: prev?.dsPath || preReady.dsPath,
-                percent: 100,
-                speedMBs: preReady.speedMBs,
-                etaSec: preReady.etaSec,
-                statusText: preReady.statusText,
-              }),
-              pendingTabIds
-            );
-          } else if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
-            const activeCanon = appState.activeLoadingFile.dsPath
-              ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
-              : "";
-            if (
-              activeCanon === preReady.canonicalPath ||
-              this.pendingActiveOpenKey === preReady.key
-            ) {
-              getActions().setActiveLoadingFile(
-                {
-                  ...appState.activeLoadingFile,
-                  percent: 100,
-                  speedMBs: preReady.speedMBs,
-                  etaSec: preReady.etaSec,
-                  statusText: preReady.statusText,
-                },
-                this.stateRef
-              );
-            }
-          }
-        }
-        void this.finishReadyItem(preReady, siblingKeys, {
-          dispatchToken: this.activeDispatchTokens.get(preReady.key),
-        });
+      if (matchedItem.status === "ready") {
         return;
       }
-
-      const updated: FileIngestItem = {
+      const preReady: FileIngestItem = {
         ...matchedItem,
         percent: 100,
-        status: "ready",
-        error: undefined,
         speedMBs: info.speedMBs !== undefined ? info.speedMBs : matchedItem.speedMBs,
         etaSec: info.etaSec !== undefined ? info.etaSec : matchedItem.etaSec,
         statusText: info.statusText || "Ready",
-        version: (matchedItem.version || 0) + 1,
       };
-      this.activeItems.delete(updated.key);
-      this.files.set(updated.key, updated);
-
-      if (siblingKeys) {
-        for (const sKey of siblingKeys) {
-          if (sKey !== updated.key) {
-            const sib = this.files.get(sKey);
-            if (sib) {
-              this.files.set(sKey, {
-                ...sib,
-                percent: 100,
-                status: "ready",
-                error: undefined,
-                speedMBs: updated.speedMBs,
-                etaSec: updated.etaSec,
-                statusText: updated.statusText,
-                version: (sib.version || 0) + 1,
-              });
-            }
-          }
-        }
-      }
-
+      this.files.set(preReady.key, preReady);
       if (this.stateRef) {
         const appState = mutableGet(this.stateRef);
         if (appState.tabs && !appState.tabs.isEmpty()) {
-          const readyCanon = this.normalizeCanonPath(updated.canonicalPath);
+          const readyCanon = this.normalizeCanonPath(preReady.canonicalPath);
           const pendingTabIds = this.getPendingTabIdsForCanon(readyCanon);
           this.updateTabsLoadingStateByCanon(
             readyCanon,
             (prev) => ({
               isLoading: true,
-              fileName: prev?.fileName || updated.fileName,
-              dsPath: prev?.dsPath || updated.dsPath,
+              fileName: prev?.fileName || preReady.fileName,
+              dsPath: prev?.dsPath || preReady.dsPath,
               percent: 100,
-              speedMBs: updated.speedMBs,
-              etaSec: updated.etaSec,
-              statusText: updated.statusText,
+              speedMBs: preReady.speedMBs,
+              etaSec: preReady.etaSec,
+              statusText: preReady.statusText,
             }),
             pendingTabIds
           );
@@ -1660,31 +1594,26 @@ export class MultipleLoadingManager {
           const activeCanon = appState.activeLoadingFile.dsPath
             ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
             : "";
-          const activeBase = (matchedItem.fileName || "")
-            .split(/[\\/]/)
-            .pop()
-            ?.toLowerCase() || "";
           if (
-            activeCanon === updated.canonicalPath ||
-            appState.activeLoadingFile.fileName.toLowerCase() === activeBase ||
-            this.pendingActiveOpenKey === matchedItem.key
+            activeCanon === preReady.canonicalPath ||
+            this.pendingActiveOpenKey === preReady.key
           ) {
             getActions().setActiveLoadingFile(
               {
                 ...appState.activeLoadingFile,
                 percent: 100,
-                speedMBs: updated.speedMBs,
-                etaSec: updated.etaSec,
-                statusText: updated.statusText,
+                speedMBs: preReady.speedMBs,
+                etaSec: preReady.etaSec,
+                statusText: preReady.statusText,
               },
               this.stateRef
             );
           }
         }
       }
-
-      this.notify();
-      this.checkAndProcessQueue();
+      void this.finishReadyItem(preReady, siblingKeys, {
+        dispatchToken: this.activeDispatchTokens.get(preReady.key),
+      });
       return;
     }
 
@@ -1707,9 +1636,6 @@ export class MultipleLoadingManager {
       statusText: computedStatusText,
       version: (matchedItem.version || 0) + 1,
     };
-    if (this.activeItems.has(updated.key)) {
-      this.activeItems.set(updated.key, updated);
-    }
     this.files.set(updated.key, updated);
 
     if (siblingKeys) {
@@ -1786,229 +1712,70 @@ export class MultipleLoadingManager {
 
   public stopPollingLoop(): void {}
 
-  /**
-   * Inspects and dispatches queued files concurrently within thread and byte budgets
-   */
-  private async checkAndProcessQueue() {
-    if (this.isPaused) {
+  private async enqueueFileToBackend(
+    targetItem: FileIngestItem,
+    siblingKeys?: Set<string>,
+    options?: { isVip?: boolean; forceReopen?: boolean }
+  ): Promise<void> {
+    if (!this.isTauriRuntimeBridge()) {
       return;
     }
+    const dispatchToken = `${targetItem.key}#${++this.dispatchSeq}`;
+    this.activeDispatchTokens.set(targetItem.key, dispatchToken);
+    const rawResourceId =
+      extractRawResourceId(targetItem.dsPath) || targetItem.canonicalPath;
+    const isVip = Boolean(options?.isVip) || (targetItem.priority || 0) > 0;
 
-    const { maxFiles, maxBytes } = this.getQueueConfig();
-
-    while (this.activeItems.size < maxFiles) {
-      // Filter items currently in pending state (skip items already queued on Tauri backend)
-      const pendingList: FileIngestItem[] = [];
-      for (const item of this.files.values()) {
-        if (item.status === "pending") {
-          if (item.jobId && this.isTauriQueueRuntime(item.dsc)) {
-            continue;
-          }
-          pendingList.push(item);
-        }
-      }
-
-      if (pendingList.length === 0) {
-        // When no pending items remain and queue is completely idle,
-        // gradually promote up to 2 idle files
-        if (this.activeItems.size === 0) {
-          let promoted = 0;
-          for (const item of this.files.values()) {
-            if (item.status === "idle" && !this.cancelledKeys.has(item.key)) {
-              const updatedItem: FileIngestItem = {
-                ...item,
-                status: "pending",
-                version: (item.version || 0) + 1,
-              };
-              this.files.set(item.key, updatedItem);
-              pendingList.push(updatedItem);
-              promoted++;
-              if (promoted >= 2) break;
-            }
-          }
-        }
-        if (pendingList.length === 0) {
-          break;
-        }
-      }
-
-      // Sort queue by:
-      // 1. User Priority Jump Queue
-      // 2. Smallest Size First (Shortest Job First - SJF)
-      // 3. Arrival Time (FIFO)
-      pendingList.sort((a, b) => {
-        if (b.priority !== a.priority) {
-          return b.priority - a.priority;
-        }
-        const sizeA = a.fileSizeBytes !== undefined ? a.fileSizeBytes : 0;
-        const sizeB = b.fileSizeBytes !== undefined ? b.fileSizeBytes : 0;
-        if (sizeA !== sizeB) {
-          return sizeA - sizeB;
-        }
-        return a.addedTime - b.addedTime;
+    try {
+      const res: any = await getHostBridge().invoke("toad:ingest_file", {
+        filePath: rawResourceId,
+        fileId: targetItem.key,
+        priority: isVip ? "vip" : "normal",
+        isVip,
       });
 
-      const currentBytes = this.currentInFlightBytes;
-
-      // Track canonicalPaths currently processed by active workers to prevent duplicate execution
-      const activeCanonicals = new Set<string>();
-      for (const active of this.activeItems.values()) {
-        if (active.canonicalPath) {
-          activeCanonicals.add(active.canonicalPath);
-        }
+      const latest = this.files.get(targetItem.key);
+      if (!latest || latest.status === "idle") {
+        return;
       }
 
-      // Enforce Data Size Budget:
-      // - When queue is idle (activeItems.size === 0): allow the first file even if > maxBytes (Exclusive Big File Mode)
-      // - When workers are active: pick the first file fitting currentBytes + candidateSize <= maxBytes
-      let candidateIndex = -1;
-      for (let i = 0; i < pendingList.length; i++) {
-        const candidate = pendingList[i];
-        if (candidate.canonicalPath && activeCanonicals.has(candidate.canonicalPath)) {
-          continue; // Never spawn multiple workers for the same physical file
-        }
-        const candidateSize = candidate.fileSizeBytes !== undefined ? candidate.fileSizeBytes : 0;
-        if (this.activeItems.size === 0 || currentBytes + candidateSize <= maxBytes) {
-          candidateIndex = i;
-          break;
-        }
-      }
-
-      if (candidateIndex === -1) {
-        // No pending file currently fits budget or deduplication constraints; wait for active worker completion.
-        break;
-      }
-
-      const targetItem = pendingList[candidateIndex];
-
-      const processingItem: FileIngestItem = {
-        ...targetItem,
-        status: "processing",
-        percent: 0,
-        version: (targetItem.version || 0) + 1,
+      const updatedWithIds: FileIngestItem = {
+        ...latest,
+        jobId: res?.jobId ?? latest.jobId,
+        backendFileId: res?.fileId ?? latest.backendFileId,
       };
-      this.activeItems.set(processingItem.key, processingItem);
-      this.files.set(processingItem.key, processingItem);
-
-      // Synchronize processing status across siblings
-      const siblingKeys = this.canonicalMap.get(processingItem.canonicalPath);
+      this.files.set(updatedWithIds.key, updatedWithIds);
       if (siblingKeys) {
         for (const sKey of siblingKeys) {
-          if (sKey !== processingItem.key) {
+          if (sKey !== updatedWithIds.key) {
             const sib = this.files.get(sKey);
             if (sib) {
               this.files.set(sKey, {
                 ...sib,
-                status: "processing",
-                percent: 0,
-                version: (sib.version || 0) + 1,
+                jobId: updatedWithIds.jobId,
+                backendFileId: updatedWithIds.backendFileId,
               });
             }
           }
         }
       }
 
-      this.notify();
-
-      // Dispatch parallel async worker
-      this.dispatchWorker(processingItem, siblingKeys);
-    }
-  }
-
-  /**
-   * Independent background worker for each data file
-   */
-  private async dispatchWorker(
-    processingItem: FileIngestItem,
-    siblingKeys?: Set<string>,
-    options?: { forceReopen?: boolean }
-  ) {
-    const targetItem = processingItem;
-    const dispatchToken = `${processingItem.key}#${++this.dispatchSeq}`;
-    this.activeDispatchTokens.set(processingItem.key, dispatchToken);
-    const sizeMb = ((processingItem.fileSizeBytes || 0) / (1024 * 1024)).toFixed(2);
-    log.info(
-      `[MultipleLoading] Starting background worker: ${processingItem.fileName} (${sizeMb} MB) [Active: ${this.activeItems.size}, In-Flight: ${(this.currentInFlightBytes / (1024 * 1024)).toFixed(2)} MB]`
-    );
-
-    if (this.isTauriQueueRuntime(processingItem.dsc)) {
-      try {
-        const rawResourceId =
-          extractRawResourceId(processingItem.dsPath) || processingItem.canonicalPath;
-        const isVip = (processingItem.priority || 0) > 0;
-        const res: any = await getHostBridge().invoke("toad:ingest_file", {
-          filePath: rawResourceId,
-          fileId: processingItem.key,
-          priority: isVip ? "vip" : "normal",
-          isVip,
+      const resStatus =
+        typeof res?.status === "string" ? res.status.toUpperCase() : "";
+      if (resStatus === "READY") {
+        await this.finishReadyItem(updatedWithIds, siblingKeys, {
+          forceReopen: options?.forceReopen,
+          dispatchToken,
         });
-
-        const latest = this.files.get(processingItem.key);
-        if (!latest || (latest.status === "idle" && !this.activeItems.has(processingItem.key))) {
-          return;
-        }
-
-        const updatedWithIds: FileIngestItem = {
-          ...latest,
-          jobId: res?.jobId ?? latest.jobId,
-          backendFileId: res?.fileId ?? latest.backendFileId,
-        };
-        this.files.set(updatedWithIds.key, updatedWithIds);
-        if (this.activeItems.has(updatedWithIds.key)) {
-          this.activeItems.set(updatedWithIds.key, updatedWithIds);
-        }
-        if (siblingKeys) {
-          for (const sKey of siblingKeys) {
-            if (sKey !== updatedWithIds.key) {
-              const sib = this.files.get(sKey);
-              if (sib) {
-                this.files.set(sKey, {
-                  ...sib,
-                  jobId: updatedWithIds.jobId,
-                  backendFileId: updatedWithIds.backendFileId,
-                });
-              }
-            }
-          }
-        }
-
-        const resStatus =
-          typeof res?.status === "string" ? res.status.toUpperCase() : "";
-        if (resStatus === "READY") {
-          await this.finishReadyItem(updatedWithIds, siblingKeys, {
-            forceReopen: options?.forceReopen,
-            dispatchToken,
-          });
-        } else if (resStatus === "FAILED") {
-          this.failWorkerItem(
-            updatedWithIds,
-            siblingKeys,
-            res?.errorMessage || "Ingestion failed"
-          );
-        } else if (resStatus === "CANCELLED" || resStatus === "CANCELED") {
-          this.cancelWorkerItem(updatedWithIds, siblingKeys);
-        }
-      } catch (err: any) {
+      } else if (resStatus === "FAILED") {
         this.failWorkerItem(
-          targetItem,
+          updatedWithIds,
           siblingKeys,
-          err?.message || String(err)
+          res?.errorMessage || "Ingestion failed"
         );
+      } else if (resStatus === "CANCELLED" || resStatus === "CANCELED") {
+        this.cancelWorkerItem(updatedWithIds, siblingKeys);
       }
-      return;
-    }
-
-    try {
-      // Invoke getTableName to import file into DuckDB and generate Parquet cache
-      const tableName = await processingItem.dsc.getTableName(processingItem.dsPath, {
-        isBackground: true,
-        forceReopen: options?.forceReopen === true,
-      } as any);
-      await this.finishReadyItem(processingItem, siblingKeys, {
-        forceReopen: options?.forceReopen,
-        dispatchToken,
-        preloadedTableName: tableName,
-      });
     } catch (err: any) {
       this.failWorkerItem(
         targetItem,
@@ -2018,13 +1785,89 @@ export class MultipleLoadingManager {
     }
   }
 
+  private async openTableViewForCache(
+    dsPath: reltab.DataSourcePath,
+    pageSize: number,
+    forceReopen: boolean = false
+  ): Promise<FirstPageCacheEntry | null> {
+    if (!this.isTauriRuntimeBridge()) {
+      return null;
+    }
+    const bridge = getHostBridge();
+    if (typeof bridge.invokeBinary !== "function") {
+      return null;
+    }
+    const showRecordCount = Boolean(
+      this.stateRef ? mutableGet(this.stateRef).showRecordCount : true
+    );
+    const u8 = await bridge.invokeBinary("pulex:open_table_view", {
+      dsPath,
+      forceReopen,
+      showRecordCount,
+      pageSize,
+    });
+    if (!u8 || u8.byteLength === 0) {
+      return null;
+    }
+    let tableRep = reltab.arrowIPCToTableRep(u8);
+    const rawMeta = (tableRep as any).arrowTable?.schema?.metadata;
+    const getMeta = (metaKey: string): string | undefined =>
+      rawMeta instanceof Map ? rawMeta.get(metaKey) : rawMeta?.[metaKey];
+
+    const openMetaStr = getMeta("pulexOpenMeta");
+    const viewMetaStr = getMeta("pulexViewMeta");
+    if (!openMetaStr || !viewMetaStr) {
+      return null;
+    }
+    const openMeta = JSON.parse(openMetaStr);
+    if (openMeta.isContainer || !openMeta.tableName || !openMeta.baseSchema) {
+      return null;
+    }
+    const viewMeta = JSON.parse(viewMetaStr);
+    const baseSchema = reltab.Schema.fromJSON(openMeta.baseSchema);
+    if (baseSchema && tableRep.schema) {
+      let nextSchema = tableRep.schema;
+      for (const cid of tableRep.schema.columns) {
+        const baseDn = baseSchema.displayName(cid);
+        if (baseDn && baseDn !== cid) {
+          nextSchema = nextSchema.withDisplayName(cid, baseDn);
+        }
+      }
+      if (nextSchema !== tableRep.schema) {
+        tableRep =
+          typeof (tableRep as any).withSchema === "function"
+            ? (tableRep as any).withSchema(nextSchema)
+            : new reltab.TableRep(nextSchema, tableRep.rowData);
+      }
+    }
+
+    const colCount = baseSchema.columns.length;
+    const effectiveColCount = colCount > 100 ? 100 : colCount;
+    const bufferPages = effectiveColCount <= 50 ? 3 : 1;
+
+    return {
+      tableName: openMeta.tableName,
+      schema: tableRep.schema,
+      fullSchema: baseSchema,
+      tableRep,
+      totalRowCount: viewMeta.totalRowCount ?? viewMeta.baseRowCount ?? 0,
+      pageSize: viewMeta.pageSize || pageSize,
+      bufferPages,
+      cachedAt: Date.now(),
+      effectiveSortKey: viewMeta.effectiveSortKey || [],
+      projectedCols: viewMeta.projectedCols || openMeta.displayColumns || [],
+      isPartialCache: Boolean(viewMeta.isPartialCache),
+      baseRowCount: viewMeta.baseRowCount,
+      filterRowCount: viewMeta.filterRowCount,
+    };
+  }
+
   private async finishReadyItem(
     processingItem: FileIngestItem,
     siblingKeys?: Set<string>,
     options?: {
       forceReopen?: boolean;
       dispatchToken?: string;
-      preloadedTableName?: string;
     }
   ): Promise<void> {
     const token =
@@ -2048,88 +1891,26 @@ export class MultipleLoadingManager {
     const resolvedSiblings =
       siblingKeys || this.canonicalMap.get(processingItem.canonicalPath);
 
-    let tableName = options?.preloadedTableName;
-    if (!tableName) {
-      try {
-        tableName = await processingItem.dsc.getTableName(processingItem.dsPath, {
-          isBackground: true,
-          forceReopen: options?.forceReopen === true,
-        } as any);
-      } catch (err: any) {
-        this.failWorkerItem(
-          processingItem,
-          resolvedSiblings,
-          err?.message || String(err)
-        );
-        return;
-      }
-    }
-
-    const postTableCheck = this.files.get(processingItem.key);
-    if (
-      !postTableCheck ||
-      (postTableCheck.status === "idle" && !this.activeItems.has(processingItem.key))
-    ) {
+    const postCheck = this.files.get(processingItem.key);
+    if (!postCheck || postCheck.status === "idle") {
       return;
     }
 
-    log.info(
-      `[MultipleLoading] Completed loading ${processingItem.fileName} -> Table: ${tableName}`
-    );
-
-    // RAM Micro-Cache: Adaptive cell-budget pre-warm into RAM buffer cache (< 5ms instant open)
+    // 1-shot pulex:open_table_view RAM micro-cache warm-up
     try {
       const pSize = getDefaultPageSize();
-      const baseQuery = reltab.tableQuery(tableName);
-      let colCount = 0;
-      let schema: reltab.Schema | undefined;
-      try {
-        if (typeof processingItem.dsc.getTableSchema === "function") {
-          schema = await processingItem.dsc.getTableSchema(tableName);
-        } else if (typeof (processingItem.dsc as any).getSchema === "function") {
-          schema = await (processingItem.dsc as any).getSchema(baseQuery);
-        }
-        if (schema && schema.columns) {
-          colCount = schema.columns.length;
-        }
-      } catch (schemaErr) {
-        log.warn(`[MultipleLoading] Failed to read schema for ${tableName}:`, schemaErr);
+      const cacheEntry = await this.openTableViewForCache(
+        processingItem.dsPath,
+        pSize,
+        options?.forceReopen === true
+      );
+      if (cacheEntry) {
+        this.setFirstPageCache(processingItem.canonicalPath, cacheEntry);
+        this.setFirstPageCache(processingItem.key, cacheEntry);
+        log.info(
+          `[MultipleLoading] Pre-warmed RAM Cache via pulex:open_table_view for ${processingItem.fileName} (${cacheEntry.totalRowCount} rows, ${cacheEntry.tableRep.rowData.length} cached rows, pageSize: ${cacheEntry.pageSize})`
+        );
       }
-
-      const totalRowCount = await processingItem.dsc.rowCount(baseQuery);
-      const effectiveColCount = schema && colCount > 100 ? 100 : colCount;
-      const preloadQuery =
-        schema && colCount > 100
-          ? baseQuery.project(schema.columns.slice(0, 100))
-          : baseQuery;
-
-      const maxRowsByCellBudget = Math.max(
-        100,
-        Math.floor(250_000 / Math.max(1, effectiveColCount))
-      );
-      const bufferPages = effectiveColCount <= 50 ? 3 : 1;
-      const preloadLimit = Math.min(
-        totalRowCount,
-        pSize * bufferPages,
-        maxRowsByCellBudget
-      );
-
-      const tableRep = await processingItem.dsc.evalQuery(preloadQuery, 0, preloadLimit);
-      const cacheEntry: FirstPageCacheEntry = {
-        tableName,
-        schema: tableRep.schema,
-        fullSchema: schema || tableRep.schema,
-        tableRep,
-        totalRowCount,
-        pageSize: pSize,
-        bufferPages,
-        cachedAt: Date.now(),
-      };
-      this.setFirstPageCache(processingItem.canonicalPath, cacheEntry);
-      this.setFirstPageCache(processingItem.key, cacheEntry);
-      log.info(
-        `[MultipleLoading] Pre-warmed RAM Cache for ${processingItem.fileName} (${totalRowCount} rows, ${tableRep.rowData.length} cached rows, cols: ${colCount}, pageSize: ${pSize}, bufferPages: ${bufferPages})`
-      );
     } catch (cacheErr: any) {
       log.warn(
         `[MultipleLoading] Failed to pre-warm RAM cache for ${processingItem.fileName}:`,
@@ -2138,7 +1919,7 @@ export class MultipleLoadingManager {
     }
 
     const latest = this.files.get(processingItem.key) || processingItem;
-    if (latest.status === "idle" && !this.activeItems.has(processingItem.key)) {
+    if (latest.status === "idle") {
       return;
     }
 
@@ -2155,7 +1936,6 @@ export class MultipleLoadingManager {
     if (resolvedSiblings) {
       for (const sKey of resolvedSiblings) {
         if (sKey !== readyItem.key) {
-          this.activeItems.delete(sKey);
           const sib = this.files.get(sKey);
           if (sib) {
             this.files.set(sKey, {
@@ -2171,7 +1951,6 @@ export class MultipleLoadingManager {
       }
     }
 
-    this.activeItems.delete(processingItem.key);
     this.notify();
 
     // Route ready completion to any waiting tabs (and fallback to legacy single-view open)
@@ -2209,7 +1988,6 @@ export class MultipleLoadingManager {
           targetTabId: tabId,
         });
       }
-      setTimeout(() => this.checkAndProcessQueue(), 300);
       return;
     }
 
@@ -2242,11 +2020,6 @@ export class MultipleLoadingManager {
       this.pendingActiveOpenKey = null;
       getActions().setActiveLoadingFile(null, this.stateRef);
       await getActions().openDataSourcePath(processingItem.dsPath, this.stateRef);
-      // Delay 300ms after opening active file so DataGrid finishes first paint
-      setTimeout(() => this.checkAndProcessQueue(), 300);
-    } else {
-      // Dispatch next queued file immediately
-      setTimeout(() => this.checkAndProcessQueue(), 50);
     }
   }
 
@@ -2270,14 +2043,12 @@ export class MultipleLoadingManager {
       version: (latest.version || 0) + 1,
     };
     this.files.set(errorItem.key, errorItem);
-    this.activeItems.delete(targetItem.key);
     this.activeDispatchTokens.delete(targetItem.key);
     this.cancelledKeys.add(targetItem.key);
 
     if (siblingKeys) {
       for (const sKey of siblingKeys) {
         if (sKey !== targetItem.key) {
-          this.activeItems.delete(sKey);
           this.activeDispatchTokens.delete(sKey);
           this.cancelledKeys.add(sKey);
           const sib = this.files.get(sKey);
@@ -2335,9 +2106,6 @@ export class MultipleLoadingManager {
         );
       }
     }
-
-    // Dispatch next queued file
-    setTimeout(() => this.checkAndProcessQueue(), 50);
   }
 
   private cancelWorkerItem(
@@ -2355,14 +2123,12 @@ export class MultipleLoadingManager {
       statusText: "Cancelled",
       version: (latest.version || 0) + 1,
     });
-    this.activeItems.delete(targetItem.key);
     this.activeDispatchTokens.delete(targetItem.key);
     this.cancelledKeys.add(targetItem.key);
 
     if (siblingKeys) {
       for (const sKey of siblingKeys) {
         if (sKey !== targetItem.key) {
-          this.activeItems.delete(sKey);
           this.activeDispatchTokens.delete(sKey);
           this.cancelledKeys.add(sKey);
           const sib = this.files.get(sKey);
@@ -2402,16 +2168,18 @@ export class MultipleLoadingManager {
     }
 
     this.notify();
-    setTimeout(() => this.checkAndProcessQueue(), 50);
   }
 
   /**
-   * Re-warm RAM 3-Page Buffer Cache for all ready files when pageSize is changed
+   * Re-warm RAM Buffer Cache for all ready files via 1-shot pulex:open_table_view when pageSize changes
    */
   public async rewarmAllReadyCaches(newSize: number): Promise<void> {
     this.currentRewarmSize = newSize;
+    if (!this.isTauriRuntimeBridge()) {
+      return;
+    }
     const readyItems = Array.from(this.files.values()).filter(
-      (it) => it.status === "ready" && it.dsc
+      (it) => it.status === "ready"
     );
     const seenCanons = new Set<string>();
     for (const it of readyItems) {
@@ -2426,77 +2194,26 @@ export class MultipleLoadingManager {
       try {
         const existing =
           this.getFirstPageCache(it.canonicalPath) || this.getFirstPageCache(it.key);
-        const tableName =
-          existing?.tableName ||
-          (await it.dsc.getTableName(it.dsPath, { isBackground: true } as any));
-        const baseQuery = reltab.tableQuery(tableName);
-
-        let schema: reltab.Schema | undefined = existing?.fullSchema || existing?.schema;
-        if (!existing?.fullSchema && typeof it.dsc.getTableSchema === "function") {
-          try {
-            const sc = await it.dsc.getTableSchema(tableName);
-            if (sc && sc.columns) {
-              schema = sc;
-            }
-          } catch {}
-        } else if (!schema && typeof (it.dsc as any).getSchema === "function") {
-          try {
-            const sc = await (it.dsc as any).getSchema(baseQuery);
-            if (sc && sc.columns) {
-              schema = sc;
-            }
-          } catch {}
-        }
-        const colCount = schema?.columns ? schema.columns.length : 0;
-        const effectiveColCount = schema && colCount > 100 ? 100 : colCount;
-        const preloadQuery =
-          schema && colCount > 100
-            ? baseQuery.project(schema.columns.slice(0, 100))
-            : baseQuery;
-
-        const totalRowCount =
-          existing?.totalRowCount ?? (await it.dsc.rowCount(baseQuery));
-
-        const maxRowsByCellBudget = Math.max(
-          100,
-          Math.floor(250_000 / Math.max(1, effectiveColCount))
-        );
-        const bufferPages = effectiveColCount <= 50 ? 3 : 1;
-        const limit = Math.min(
-          totalRowCount,
-          newSize * bufferPages,
-          maxRowsByCellBudget
-        );
-
         if (
           existing &&
           existing.pageSize === newSize &&
-          existing.tableRep.rowData.length === limit
+          existing.tableRep &&
+          existing.tableRep.rowData.length > 0
         ) {
           continue;
         }
 
-        const tableRep = await it.dsc.evalQuery(preloadQuery, 0, limit);
-
+        const updated = await this.openTableViewForCache(it.dsPath, newSize, false);
         if (this.currentRewarmSize !== newSize) {
           return;
         }
-
-        const updated: FirstPageCacheEntry = {
-          tableName,
-          schema: tableRep.schema,
-          fullSchema: schema || tableRep.schema,
-          tableRep,
-          totalRowCount,
-          pageSize: newSize,
-          bufferPages,
-          cachedAt: Date.now(),
-        };
-        this.setFirstPageCache(it.canonicalPath, updated);
-        this.setFirstPageCache(it.key, updated);
-        log.info(
-          `[MultipleLoading] Re-warmed RAM Cache for ${it.fileName} (${totalRowCount} rows, ${tableRep.rowData.length} cached rows, cols: ${colCount}, pageSize: ${newSize}, bufferPages: ${bufferPages})`
-        );
+        if (updated) {
+          this.setFirstPageCache(it.canonicalPath, updated);
+          this.setFirstPageCache(it.key, updated);
+          log.info(
+            `[MultipleLoading] Re-warmed RAM Cache via pulex:open_table_view for ${it.fileName} (${updated.totalRowCount} rows, ${updated.tableRep.rowData.length} cached rows, pageSize: ${newSize})`
+          );
+        }
       } catch (err) {
         log.warn(`[MultipleLoading] Error re-warming cache for ${it.fileName}:`, err);
       }
@@ -2510,7 +2227,6 @@ export class MultipleLoadingManager {
   public clear() {
     this.files.clear();
     this.canonicalMap.clear();
-    this.activeItems.clear();
     this.activeDispatchTokens.clear();
     this.finishedDispatchTokens.clear();
     this.cancelledKeys.clear();

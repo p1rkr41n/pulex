@@ -138,17 +138,24 @@ pub struct IngestionSchedulerState {
 pub struct IngestQueueSnapshot {
     pub active_jobs: Vec<IngestJob>,
     pub pending_jobs: Vec<IngestJob>,
+    pub queued_jobs: Vec<IngestJob>,
     pub active_count: usize,
     pub pending_count: usize,
+    pub queued_count: usize,
+    pub total_count: usize,
+    pub is_paused: bool,
     pub in_flight_bytes: u64,
     pub max_concurrent_files: usize,
     pub max_concurrent_bytes: u64,
+    pub max_concurrent_gb: f64,
 }
 
 #[derive(Clone)]
 pub struct IngestionScheduler {
     pub state: Arc<RwLock<IngestionSchedulerState>>,
     pub notify: Arc<Notify>,
+    pub paused: Arc<AtomicBool>,
+    pub pause_notify: Arc<Notify>,
     pub dispatcher: Arc<ProgressDispatcher>,
     pub ledger: Option<Arc<RwLock<ParquetLedger>>>,
     pub duckdb_pool: Option<Arc<DuckDbEnginePool>>,
@@ -197,6 +204,8 @@ impl IngestionScheduler {
         Self {
             state: Arc::new(RwLock::new(state)),
             notify: Arc::new(Notify::new()),
+            paused: Arc::new(AtomicBool::new(false)),
+            pause_notify: Arc::new(Notify::new()),
             dispatcher,
             ledger,
             duckdb_pool,
@@ -206,9 +215,64 @@ impl IngestionScheduler {
         }
     }
 
+    fn normalize_limits(max_files: usize, max_gb: f64) -> (usize, u64) {
+        let clamped_files = max_files.clamp(1, 32);
+        let bytes = if max_gb.is_finite() && max_gb > 0.0 {
+            ((max_gb * 1_073_741_824.0).round() as u64).max(1_048_576)
+        } else {
+            1_073_741_824
+        };
+        (clamped_files, bytes)
+    }
+
     /// Attach live shared `ToadConfig` so ingestion workers honor `config.ini` settings dynamically
     pub fn set_config(&mut self, cfg: Arc<RwLock<ToadConfig>>) {
+        if let Ok(c) = cfg.try_read() {
+            let (files, bytes) = Self::normalize_limits(
+                c.general.max_concurrent_files as usize,
+                c.general.max_concurrent_gb,
+            );
+            if let Ok(mut st) = self.state.try_write() {
+                st.max_concurrent_files = files;
+                st.max_concurrent_bytes = bytes;
+            }
+        }
         self.config = Some(cfg);
+    }
+
+    /// Synchronize concurrency limits (`max_concurrent_files`, `max_concurrent_bytes`) from live `AppState.config`.
+    pub async fn sync_limits_from_config(&self) {
+        let Some(ref cfg_rw) = self.config else {
+            return;
+        };
+        let (raw_files, raw_gb) = {
+            let cfg = cfg_rw.read().await;
+            (
+                cfg.general.max_concurrent_files as usize,
+                cfg.general.max_concurrent_gb,
+            )
+        };
+        let (files, bytes) = Self::normalize_limits(raw_files, raw_gb);
+        let mut st = self.state.write().await;
+        st.max_concurrent_files = files;
+        st.max_concurrent_bytes = bytes;
+    }
+
+    /// Pause queue dispatching. Active jobs continue cleanly; pending jobs remain queued without dropping.
+    pub fn pause(&self) {
+        self.paused.store(true, AtomicOrdering::SeqCst);
+    }
+
+    /// Resume queue dispatching and wake the dispatch loop immediately.
+    pub fn resume(&self) {
+        self.paused.store(false, AtomicOrdering::SeqCst);
+        self.pause_notify.notify_one();
+        self.notify.notify_one();
+    }
+
+    /// Returns whether the scheduler is currently paused.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(AtomicOrdering::SeqCst)
     }
 
     /// Spawns the background dispatcher worker loop if not already running
@@ -232,6 +296,7 @@ impl IngestionScheduler {
         file_path: &str,
         priority: IngestPriority,
     ) -> Result<IngestJob, String> {
+        self.sync_limits_from_config().await;
         self.ensure_dispatch_loop_started();
 
         let path = Path::new(file_path);
@@ -379,6 +444,7 @@ impl IngestionScheduler {
     /// Promote an existing pending job to VIP (jumping it to the front of the queue).
     /// Activates the Burst Lane (+1 concurrency limit) if all slots are occupied.
     pub async fn promote_to_vip(&self, file_id_or_path: &str) -> Result<IngestJob, String> {
+        self.sync_limits_from_config().await;
         let mut st = self.state.write().await;
         if let Some(pos) = st.pending.iter().position(|j| j.job_id == file_id_or_path || j.file_id == file_id_or_path || j.file_path == file_id_or_path) {
             st.pending[pos].priority = IngestPriority::Vip;
@@ -409,6 +475,7 @@ impl IngestionScheduler {
 
     /// Cancel an ingestion job. If running, triggers cooperative cancellation and purges `.tmp` files.
     pub async fn cancel_job(&self, job_or_file_id: &str) -> Result<bool, String> {
+        self.sync_limits_from_config().await;
         let mut st = self.state.write().await;
 
         // Check pending
@@ -514,27 +581,42 @@ impl IngestionScheduler {
 
     /// Snapshot of the current scheduler state for UI / IPC inspection
     pub async fn get_queue_snapshot(&self) -> IngestQueueSnapshot {
+        self.sync_limits_from_config().await;
         let st = self.state.read().await;
         let mut active_jobs: Vec<IngestJob> = st.active.values().map(|h| h.job.clone()).collect();
         active_jobs.sort_by(|a, b| a.cmp_sjf(b));
 
         let pending_jobs = st.pending.clone();
+        let queued_jobs = pending_jobs.clone();
+        let active_count = st.active.len();
+        let pending_count = st.pending.len();
         let in_flight_bytes: u64 = active_jobs.iter().map(|j| j.file_size).sum();
 
         IngestQueueSnapshot {
             active_jobs,
             pending_jobs,
-            active_count: st.active.len(),
-            pending_count: st.pending.len(),
+            queued_jobs,
+            active_count,
+            pending_count,
+            queued_count: pending_count,
+            total_count: active_count + pending_count,
+            is_paused: self.is_paused(),
             in_flight_bytes,
             max_concurrent_files: st.max_concurrent_files,
             max_concurrent_bytes: st.max_concurrent_bytes,
+            max_concurrent_gb: (st.max_concurrent_bytes as f64) / 1_073_741_824.0,
         }
     }
 
     /// Core scheduler dispatch loop
     async fn run_dispatch_loop(self: Arc<Self>) {
         loop {
+            while self.is_paused() {
+                self.pause_notify.notified().await;
+            }
+
+            self.sync_limits_from_config().await;
+
             // Find next job to dispatch based on dual bounds and SJF
             let candidate = {
                 let mut st = self.state.write().await;
@@ -991,6 +1073,163 @@ mod tests {
             .await
             .expect("enqueue_file should succeed when binary_guard=false");
         let _ = scheduler_unguarded.cancel_job(&job.job_id).await;
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_pause_resume_state_transitions() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_pause_state_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            4,
+            2_147_483_648, // 2.0 GB
+        ));
+
+        assert!(!scheduler.is_paused());
+        let snap0 = scheduler.get_queue_snapshot().await;
+        assert!(!snap0.is_paused);
+        assert_eq!(snap0.max_concurrent_files, 4);
+        assert!((snap0.max_concurrent_gb - 2.0).abs() < 1e-6);
+        assert_eq!(snap0.total_count, 0);
+
+        scheduler.pause();
+        assert!(scheduler.is_paused());
+        let snap_paused = scheduler.get_queue_snapshot().await;
+        assert!(snap_paused.is_paused);
+
+        scheduler.pause();
+        assert!(scheduler.is_paused());
+
+        scheduler.resume();
+        assert!(!scheduler.is_paused());
+        let snap_resumed = scheduler.get_queue_snapshot().await;
+        assert!(!snap_resumed.is_paused);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_pause_holds_queued_jobs_and_resumes_immediately() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_pause_hold_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let log_a = tmp_dir.join("a.log");
+        let log_b = tmp_dir.join("b.log");
+        std::fs::write(&log_a, "2026-12-10 08:00:00 [INFO] line a1\n2026-12-10 08:00:01 [INFO] line a2\n").expect("write a");
+        std::fs::write(&log_b, "2026-12-10 08:00:02 [INFO] line b1\n").expect("write b");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            2,
+            1_073_741_824,
+        ));
+
+        // Pause before enqueueing so the dispatch loop must hold queued jobs without dropping them
+        scheduler.pause();
+        assert!(scheduler.is_paused());
+
+        let job_a = scheduler
+            .enqueue_file("proj_pause", &log_a.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue a");
+        let job_b = scheduler
+            .enqueue_file("proj_pause", &log_b.to_string_lossy(), IngestPriority::Vip)
+            .await
+            .expect("enqueue b");
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        let snap_held = scheduler.get_queue_snapshot().await;
+        assert!(snap_held.is_paused);
+        assert_eq!(snap_held.active_count, 0, "No jobs may start while paused");
+        assert_eq!(snap_held.pending_count, 2, "Both queued jobs must be retained while paused");
+        assert_eq!(snap_held.queued_count, 2);
+        assert_eq!(snap_held.total_count, 2);
+        assert_eq!(snap_held.queued_jobs[0].job_id, job_b.job_id, "VIP job should remain first in queue");
+        assert_eq!(snap_held.queued_jobs[1].job_id, job_a.job_id);
+        {
+            let st = scheduler.state.read().await;
+            assert!(st.completed.is_empty(), "No queued job should be dropped or completed while paused");
+        }
+
+        // Resume and verify immediate wakeup + completion of all held jobs
+        scheduler.resume();
+        assert!(!scheduler.is_paused());
+
+        let mut finished = false;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let snap = scheduler.get_queue_snapshot().await;
+            if snap.active_count == 0 && snap.pending_count == 0 {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(finished, "Scheduler must wake immediately on resume and complete all queued jobs");
+
+        let st = scheduler.state.read().await;
+        assert_eq!(st.completed.get(&job_a.job_id).map(|j| j.status), Some(IngestStatus::Ready));
+        assert_eq!(st.completed.get(&job_b.job_id).map(|j| j.status), Some(IngestStatus::Ready));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_syncs_limits_from_config() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_cfg_sync_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let mut cfg = ToadConfig::default();
+        cfg.general.max_concurrent_files = 6;
+        cfg.general.max_concurrent_gb = 2.5;
+        let cfg_arc = Arc::new(RwLock::new(cfg));
+
+        let mut scheduler = IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            1,
+            1_000,
+        );
+        scheduler.set_config(cfg_arc.clone());
+        let scheduler = Arc::new(scheduler);
+
+        let snap_init = scheduler.get_queue_snapshot().await;
+        assert_eq!(snap_init.max_concurrent_files, 6);
+        assert!((snap_init.max_concurrent_gb - 2.5).abs() < 1e-6);
+
+        {
+            let mut w = cfg_arc.write().await;
+            w.general.max_concurrent_files = 3;
+            w.general.max_concurrent_gb = 1.5;
+        }
+
+        let snap_updated = scheduler.get_queue_snapshot().await;
+        assert_eq!(snap_updated.max_concurrent_files, 3);
+        assert!((snap_updated.max_concurrent_gb - 1.5).abs() < 1e-6);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -18,14 +18,23 @@ export const PivotOrderPanel: React.FC<PivotOrderPanelProps> = ({
   stateRef,
 }) => (
   <div className="ui-block">
-    <h6 className="bp4-heading">
-      Pivot Columns <span className="bp4-ui-text">(drag to reorder)</span>
-    </h6>
+    <h4 className="bp4-heading">
+      Pivot columns{" "}
+      <span className="bp4-ui-text">(drag or use move controls)</span>
+    </h4>
     <ColumnList
       schema={schema}
       columnListType={ColumnListTypes.PIVOT}
       items={viewParams.vpivots}
       stateRef={stateRef}
+      reorderable={true}
+      moveLabels={{
+        top: "Move to top",
+        up: "Move up",
+        down: "Move down",
+        bottom: "Move to bottom",
+      }}
+      emptyMessage="No pivot columns selected. Check Pivot on a column above to group rows."
     />
   </div>
 );

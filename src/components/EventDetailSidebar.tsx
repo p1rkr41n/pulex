@@ -15,6 +15,7 @@ import {
 import {
   FocusZone,
   getFocusZone,
+  getGridNavController,
   isEditableTarget,
   isHintOverlayOpen,
   isKeymapOverlayOpen,
@@ -23,6 +24,10 @@ import {
   subscribeFocusZone,
 } from "../keyboardNav";
 import { KeyBadge } from "./KeyBadge";
+import { PanelSplitter } from "./PanelSplitter";
+import * as actions from "../actions";
+import { StateRef } from "oneref";
+import { AppState } from "../AppState";
 
 export interface EventDetailSidebarProps {
   schema: reltab.Schema;
@@ -34,7 +39,14 @@ export interface EventDetailSidebarProps {
   fullRowError?: string | null;
   onClose: () => void;
   clipboard?: SimpleClipboard;
-  onAddFilter?: (cid: string, value: any, displayName: string) => void;
+  onAddFilter?: (
+    cid: string,
+    value: any,
+    displayName: string,
+    op?: "EQ" | "NEQ"
+  ) => void;
+  onExcludeFilter?: (cid: string, value: any, displayName: string) => void;
+  stateRef?: StateRef<AppState>;
 }
 
 interface FieldEntry {
@@ -92,20 +104,48 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   onClose,
   clipboard,
   onAddFilter,
+  onExcludeFilter,
+  stateRef,
 }) => {
   const [sidebarWidth, setSidebarWidth] = useState<number>(440);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440
+  );
   const [searchTerm, setSearchTerm] = useState<string>("");
   const isWideSchema = Boolean(schema?.columns && schema.columns.length > 100);
   const [hideEmptyFields, setHideEmptyFields] = useState<boolean>(isWideSchema);
   const [copiedAll, setCopiedAll] = useState<boolean>(false);
   const [copiedCid, setCopiedCid] = useState<string | null>(null);
-  const [addedFilterCid, setAddedFilterCid] = useState<string | null>(null);
+  const [addedFilterState, setAddedFilterState] = useState<{
+    cid: string;
+    op: "EQ" | "NEQ";
+  } | null>(null);
   const [activeDecoded, setActiveDecoded] = useState<{ [cid: string]: DecodeResult }>({});
   const [capsByCid, setCapsByCid] = useState<Record<string, ForensicCapabilities>>({});
   const [copiedDecodedCid, setCopiedDecodedCid] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string>("");
   const [activeZone, setActiveZone] = useState<FocusZone>(() => getFocusZone());
   const scanReqIdRef = useRef<number>(0);
   const decodeReqIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const maxSidebarWidth =
+    viewportWidth >= 700
+      ? Math.max(280, Math.min(720, viewportWidth - 420))
+      : Math.max(240, Math.floor(viewportWidth * 0.55));
+  const minSidebarWidth = Math.min(280, Math.max(220, Math.floor(viewportWidth * 0.35)));
+  const effectiveWidth = Math.max(
+    minSidebarWidth,
+    Math.min(maxSidebarWidth, sidebarWidth)
+  );
 
   useEffect(() => subscribeFocusZone(setActiveZone), []);
 
@@ -180,86 +220,83 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
     });
   }, []);
 
+  const handleCloseWithFocusReturn = useCallback(() => {
+    setFocusZone("grid");
+    try {
+      getGridNavController()?.focusGrid?.();
+    } catch {
+      // Ignore focus errors in headless tests
+    }
+    onClose();
+  }, [onClose]);
+
   const handleAddFilter = useCallback(
     (cid: string, value: any, displayName: string) => {
-      onAddFilter?.(cid, value, displayName);
-      setAddedFilterCid(cid);
+      onAddFilter?.(cid, value, displayName, "EQ");
+      setAddedFilterState({ cid, op: "EQ" });
+      setLiveStatus(`Added filter ${displayName} equals ${value === null || value === undefined ? "null" : String(value)}`);
       setTimeout(() => {
-        setAddedFilterCid((prev) => (prev === cid ? null : prev));
+        setAddedFilterState((prev) =>
+          prev && prev.cid === cid && prev.op === "EQ" ? null : prev
+        );
       }, 1500);
     },
     [onAddFilter]
   );
 
-  const isDraggingRef = useRef(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(440);
+  const handleExcludeFilter = useCallback(
+    (cid: string, value: any, displayName: string) => {
+      if (onExcludeFilter) {
+        onExcludeFilter(cid, value, displayName);
+      } else if (stateRef) {
+        actions.addFilterRuleWithOp(cid, "NEQ", value, stateRef);
+      } else {
+        onAddFilter?.(cid, value, displayName, "NEQ");
+      }
+      setAddedFilterState({ cid, op: "NEQ" });
+      setLiveStatus(`Added filter ${displayName} not equals ${value === null || value === undefined ? "null" : String(value)}`);
+      setTimeout(() => {
+        setAddedFilterState((prev) =>
+          prev && prev.cid === cid && prev.op === "NEQ" ? null : prev
+        );
+      }, 1500);
+    },
+    [onExcludeFilter, onAddFilter, stateRef]
+  );
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Close on Escape key
+  // Close on Escape key and return focus to grid
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.defaultPrevented ||
         isHintOverlayOpen() ||
-        isKeymapOverlayOpen() ||
-        isEditableTarget(e.target)
+        isKeymapOverlayOpen()
       ) {
         return;
       }
       if (e.key === "Escape") {
-        onClose();
+        if (searchInputRef.current && e.target === searchInputRef.current) {
+          if (searchTerm) {
+            e.preventDefault();
+            setSearchTerm("");
+            return;
+          }
+          e.preventDefault();
+          handleCloseWithFocusReturn();
+          return;
+        }
+        if (isEditableTarget(e.target)) {
+          return;
+        }
+        e.preventDefault();
+        handleCloseWithFocusReturn();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
-
-  // Handle panel resizing from left border
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    isDraggingRef.current = true;
-    startXRef.current = e.clientX;
-    startWidthRef.current = sidebarWidth;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-
-    const handleMouseMove = (moveEvent: MouseEvent) => {
-      if (!isDraggingRef.current) return;
-      const delta = startXRef.current - moveEvent.clientX;
-      const newWidth = Math.max(
-        320,
-        Math.min(window.innerWidth * 0.75, startWidthRef.current + delta)
-      );
-      setSidebarWidth(newWidth);
-    };
-
-    const handleMouseUp = () => {
-      isDraggingRef.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-      window.removeEventListener("blur", handleMouseUp);
-      document.removeEventListener("mouseleave", handleMouseUp);
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-    window.addEventListener("blur", handleMouseUp);
-    document.addEventListener("mouseleave", handleMouseUp);
-  }, [sidebarWidth]);
-
-  // Safety cleanup on unmount if user presses Esc while dragging
-  useEffect(() => {
-    return () => {
-      if (isDraggingRef.current) {
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-      }
-    };
-  }, []);
+  }, [handleCloseWithFocusReturn, searchTerm]);
 
   // Extract all fields in event row
   const fieldEntries: FieldEntry[] = useMemo(() => {
@@ -403,6 +440,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
     const jsonStr = JSON.stringify(obj, null, 2);
     copyText(jsonStr);
     setCopiedAll(true);
+    setLiveStatus("Copied event JSON to clipboard");
     setTimeout(() => setCopiedAll(false), 1600);
   }, [fieldEntries, copyText]);
 
@@ -433,6 +471,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       const text = val === null || val === undefined ? "" : String(val);
       copyText(text);
       setCopiedCid(cid);
+      setLiveStatus(`Copied value for ${cid}`);
       setTimeout(() => setCopiedCid(null), 1400);
     },
     [copyText]
@@ -489,26 +528,55 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       ? (rowIndex + 1).toLocaleString()
       : null;
 
+  const splitterPresets = useMemo(
+    () => [
+      { label: "Compact", value: minSidebarWidth },
+      { label: "Default", value: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, 440)) },
+      { label: "Wide", value: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, 620)) },
+    ],
+    [minSidebarWidth, maxSidebarWidth]
+  );
+
   return (
     <div
+      id="pulex-event-detail-sidebar"
       className={`event-detail-sidebar${activeZone === "detail" ? " is-zone-focused" : ""}`}
-      style={{ width: `${sidebarWidth}px` }}
+      style={{ width: `${effectiveWidth}px`, maxWidth: "100%" }}
       data-testid="event-detail-sidebar"
       data-pulex-zone="detail"
       onMouseDown={() => setFocusZone("detail")}
     >
-      <div
+      <PanelSplitter
+        orientation="vertical"
+        value={effectiveWidth}
+        min={minSidebarWidth}
+        max={maxSidebarWidth}
+        defaultValue={Math.min(maxSidebarWidth, Math.max(minSidebarWidth, 440))}
+        collapsedValue={minSidebarWidth}
+        step={24}
+        shiftStep={48}
+        inverted={true}
+        showPresets={true}
+        presets={splitterPresets}
+        ariaLabel="Resize event details panel"
+        controlsId="pulex-event-detail-sidebar"
         className="event-detail-resizer"
-        onMouseDown={handleMouseDown}
-        onDoubleClick={() => setSidebarWidth(440)}
-        title="Drag horizontally to resize (Double-click to reset 440px)"
+        onChange={setSidebarWidth}
       />
+      <span role="status" aria-live="polite" className="sr-only">
+        {liveStatus}
+      </span>
 
       {/* Header */}
       <div className="event-detail-header">
         <div className="event-detail-header-left">
-          <span className="bp4-icon bp4-icon-properties event-detail-title-icon" />
-          <span className="event-detail-title">Event Details</span>
+          <span
+            className="bp4-icon bp4-icon-properties event-detail-title-icon"
+            aria-hidden="true"
+          />
+          <h2 className="event-detail-title" style={{ margin: 0 }}>
+            Event details
+          </h2>
           {rowNumber !== null && (
             <span className="event-detail-badge" title={`Row index in current view: ${rowNumber}`}>
               Row #{rowNumber}
@@ -519,7 +587,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
               minimal
               intent={Intent.PRIMARY}
               icon={<Spinner size={10} />}
-              style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}
+              style={{ fontSize: 11, padding: "1px 6px", flexShrink: 0 }}
             >
               {totalSchemaCols
                 ? `Loading all ${totalSchemaCols.toLocaleString()} fields...`
@@ -532,9 +600,11 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             type="button"
             className="event-detail-btn-action"
             onClick={handleCopyAll}
+            aria-label="Copy event data as JSON"
             title="Copy event data as formatted JSON (y)"
           >
             <span
+              aria-hidden="true"
               className={
                 copiedAll
                   ? "bp4-icon bp4-icon-tick event-icon-success"
@@ -542,19 +612,20 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
               }
             />
             <span className="event-btn-text">
-              {copiedAll ? "Copied!" : "Copy JSON"}
+              {copiedAll ? "Copied" : "Copy JSON"}
             </span>
             <KeyBadge keys="y" group="data" zone="detail" />
           </button>
           <button
             type="button"
             className="event-detail-btn-close"
-            onClick={onClose}
+            onClick={handleCloseWithFocusReturn}
+            aria-label="Close event details"
             title="Close event details (Esc)"
             data-testid="btn-close-event-detail"
             style={{ width: "auto", minWidth: 26, padding: "0 5px", gap: 4 }}
           >
-            <span className="bp4-icon bp4-icon-cross" />
+            <span className="bp4-icon bp4-icon-cross" aria-hidden="true" />
             <KeyBadge keys="Esc" group="data" zone="detail" />
           </button>
         </div>
@@ -564,6 +635,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       {fullRowError && !isLoadingFullRow && (
         <div
           className="event-detail-error-banner"
+          role="alert"
           title={fullRowError}
           style={{
             display: "flex",
@@ -572,11 +644,11 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             padding: "4px 10px",
             fontSize: 11,
             backgroundColor: "rgba(219, 55, 55, 0.12)",
-            color: "#c23030",
+            color: "var(--pulex-status-danger-text, #991b1b)",
             borderBottom: "1px solid rgba(219, 55, 55, 0.25)",
           }}
         >
-          <span className="bp4-icon bp4-icon-warning-sign" />
+          <span className="bp4-icon bp4-icon-warning-sign" aria-hidden="true" />
           <span
             style={{
               overflow: "hidden",
@@ -590,8 +662,18 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       )}
 
       {/* Search Filter Bar */}
-      <div className="event-detail-search-bar">
+      <section
+        className="event-detail-search-bar"
+        aria-labelledby="pulex-event-detail-filter-heading"
+      >
+        <h3 id="pulex-event-detail-filter-heading" className="sr-only">
+          Filter fields
+        </h3>
+        <label htmlFor="pulex-event-detail-search" className="sr-only">
+          Filter fields or values
+        </label>
         <InputGroup
+          id="pulex-event-detail-search"
           className="event-detail-search-input"
           inputRef={searchInputRef}
           leftIcon="search"
@@ -612,6 +694,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                   icon="cross"
                   minimal
                   small
+                  aria-label="Clear field filter"
                   onClick={() => setSearchTerm("")}
                   title="Clear search"
                 />
@@ -626,13 +709,19 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             small
             minimal
             active={!hideEmptyFields}
+            aria-pressed={!hideEmptyFields}
+            aria-label={
+              hideEmptyFields
+                ? `Show ${emptyFieldCount} empty fields`
+                : "Hide empty fields"
+            }
             onClick={() => setHideEmptyFields((prev) => !prev)}
             title={
               hideEmptyFields
                 ? `Show ${emptyFieldCount} empty/null fields (e)`
                 : "Hide empty/null fields (e)"
             }
-            style={{ fontSize: 10, whiteSpace: "nowrap", flexShrink: 0 }}
+            style={{ fontSize: 11, whiteSpace: "nowrap", flexShrink: 0 }}
           >
             {hideEmptyFields ? `Show empty (${emptyFieldCount})` : "Hide empty"}{" "}
             <KeyBadge keys="e" group="data" zone="detail" />
@@ -641,19 +730,28 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
         <span className="event-detail-count-badge">
           {filteredEntries.length} / {fieldEntries.length}
         </span>
-      </div>
+      </section>
 
       {/* Table Body */}
-      <div className="event-detail-body">
+      <section
+        className="event-detail-body"
+        aria-labelledby="pulex-event-detail-fields-heading"
+      >
+        <h3 id="pulex-event-detail-fields-heading" className="sr-only">
+          Event field values
+        </h3>
         {filteredEntries.length === 0 ? (
           <div className="event-detail-empty">
-            <span className="bp4-icon bp4-icon-search event-detail-empty-icon" />
-            <p>
+            <span
+              className="bp4-icon bp4-icon-search event-detail-empty-icon"
+              aria-hidden="true"
+            />
+            <p className="pulex-prose-measure">
               {searchTerm
-                ? `No ${hideEmptyFields ? "non-empty " : ""}fields match "${searchTerm}"`
+                ? `No ${hideEmptyFields ? "non-empty " : ""}fields match "${searchTerm}".`
                 : hideEmptyFields && emptyFieldCount > 0
-                ? `All ${fieldEntries.length} fields are empty/null`
-                : "No fields to display"}
+                ? `All ${fieldEntries.length} fields are empty or null.`
+                : "No fields to display."}
             </p>
             {hideEmptyFields && emptyFieldCount > 0 && (
               <Button
@@ -671,8 +769,8 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
           <table className="event-detail-table">
             <thead>
               <tr>
-                <th className="th-field-name">Field Name</th>
-                <th className="th-field-val">Field Content</th>
+                <th scope="col" className="th-field-name">Field name</th>
+                <th scope="col" className="th-field-val">Field content</th>
               </tr>
             </thead>
             <tbody>
@@ -844,9 +942,10 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                                     onClick={() =>
                                       handleCloseDecoded(entry.cid)
                                     }
+                                    aria-label={`Close decoded preview for ${entry.displayName}`}
                                     title="Close decoded preview"
                                   >
-                                    <span className="bp4-icon bp4-icon-cross" />
+                                    <span className="bp4-icon bp4-icon-cross" aria-hidden="true" />
                                   </button>
                                 </div>
                               </div>
@@ -860,7 +959,10 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                           <button
                             type="button"
                             className={`event-btn-add-filter${
-                              addedFilterCid === entry.cid ? " added" : ""
+                              addedFilterState?.cid === entry.cid &&
+                              addedFilterState.op === "EQ"
+                                ? " added"
+                                : ""
                             }`}
                             onClick={() =>
                               handleAddFilter(
@@ -869,14 +971,20 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                                 entry.displayName
                               )
                             }
+                            aria-label={`Filter ${entry.displayName} equals ${
+                              entry.value === null || entry.value === undefined
+                                ? "null"
+                                : String(entry.value)
+                            }`}
                             title={
-                              addedFilterCid === entry.cid
-                                ? `Added to filter: ${entry.displayName} = ${
+                              addedFilterState?.cid === entry.cid &&
+                              addedFilterState.op === "EQ"
+                                ? `Added filter == value: ${entry.displayName} = ${
                                     entry.value === null
                                       ? "NULL"
                                       : String(entry.value)
                                   }`
-                                : `Add to filter: ${entry.displayName} = ${
+                                : `Filter == value: ${entry.displayName} = ${
                                     entry.value === null
                                       ? "NULL"
                                       : String(entry.value)
@@ -884,10 +992,57 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                             }
                           >
                             <span
+                              aria-hidden="true"
                               className={
-                                addedFilterCid === entry.cid
+                                addedFilterState?.cid === entry.cid &&
+                                addedFilterState.op === "EQ"
                                   ? "bp4-icon bp4-icon-tick event-icon-success"
                                   : "bp4-icon bp4-icon-plus"
+                              }
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className={`event-btn-add-filter event-btn-exclude-filter${
+                              addedFilterState?.cid === entry.cid &&
+                              addedFilterState.op === "NEQ"
+                                ? " added"
+                                : ""
+                            }`}
+                            onClick={() =>
+                              handleExcludeFilter(
+                                entry.cid,
+                                entry.value,
+                                entry.displayName
+                              )
+                            }
+                            aria-label={`Filter ${entry.displayName} not equals ${
+                              entry.value === null || entry.value === undefined
+                                ? "null"
+                                : String(entry.value)
+                            }`}
+                            title={
+                              addedFilterState?.cid === entry.cid &&
+                              addedFilterState.op === "NEQ"
+                                ? `Added filter != value: ${entry.displayName} != ${
+                                    entry.value === null
+                                      ? "NULL"
+                                      : String(entry.value)
+                                  }`
+                                : `Filter != value: ${entry.displayName} != ${
+                                    entry.value === null
+                                      ? "NULL"
+                                      : String(entry.value)
+                                  }`
+                            }
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={
+                                addedFilterState?.cid === entry.cid &&
+                                addedFilterState.op === "NEQ"
+                                  ? "bp4-icon bp4-icon-tick event-icon-success"
+                                  : "bp4-icon bp4-icon-minus"
                               }
                             />
                           </button>
@@ -897,9 +1052,11 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                             onClick={() =>
                               handleCopyFieldVal(entry.value, entry.cid)
                             }
-                            title="Copy field value"
+                            aria-label={`Copy value for ${entry.displayName}`}
+                            title={`Copy value (${entry.displayName})`}
                           >
                             <span
+                              aria-hidden="true"
                               className={
                                 isCopied
                                   ? "bp4-icon bp4-icon-tick event-icon-success"
@@ -916,12 +1073,12 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             </tbody>
           </table>
         )}
-      </div>
+      </section>
 
       {/* Footer info */}
       <div className="event-detail-footer">
         <span className="event-footer-hint">
-          {fieldEntries.length} total fields &bull; Press <strong>Esc</strong> to collapse
+          {fieldEntries.length} total fields &bull; Press <strong>Esc</strong> to close
         </span>
       </div>
     </div>
@@ -950,10 +1107,17 @@ class EventDetailErrorBoundary extends React.Component<
       return (
         <div className="event-detail-sidebar" style={{ width: 340, padding: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontWeight: 600, color: "#d9534f" }}>Detail View Error</span>
+            <h2 style={{ margin: 0, fontSize: 13, fontWeight: 600, color: "var(--pulex-status-danger-text, #991b1b)" }}>
+              Detail view error
+            </h2>
             <button
+              type="button"
               className="bp4-button bp4-minimal bp4-icon-cross"
-              onClick={this.props.onClose}
+              onClick={() => {
+                setFocusZone("grid");
+                this.props.onClose();
+              }}
+              aria-label="Close event details"
               title="Close sidebar"
             />
           </div>

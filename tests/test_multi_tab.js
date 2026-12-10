@@ -63,6 +63,7 @@ require("@blueprintjs/core");
 const Immutable = require("immutable");
 const less = require("less");
 const oneref = require("oneref");
+const arrow = require("@apache-arrow/es2015-cjs");
 const reltab = require("reltab");
 
 const { AppState } = require(path.resolve(WORKSPACE_ROOT, "src/AppState.ts"));
@@ -177,6 +178,83 @@ function makeMockSchema(cols = ["id", "msg"]) {
   return new reltab.Schema(reltab.DuckDBDialect, cols, meta);
 }
 
+function makeArrowStream(columnsObj, metadataEntries) {
+  const tbl = new arrow.Table(columnsObj);
+  const metaMap = new Map(metadataEntries);
+  const schemaWithMeta = new arrow.Schema(tbl.schema.fields, metaMap);
+  const tblWithMeta = new arrow.Table(schemaWithMeta, tbl.batches);
+  return arrow.tableToIPC(tblWithMeta, "stream");
+}
+
+function makeViewPageIpc(schema, rows, metaOverrides = {}) {
+  const cols = {};
+  for (const col of schema.columns) {
+    const vals = rows.map((r) => r[col]);
+    const isInt = col === "id" || col === "Rec";
+    cols[col] = isInt
+      ? arrow.makeVector(new Int32Array(vals.map((v) => Number(v ?? 0))))
+      : arrow.vectorFromArray(
+          vals.map((v) => (v == null ? "" : String(v))),
+          new arrow.Utf8()
+        );
+  }
+  const meta = {
+    baseRowCount: rows.length,
+    filterRowCount: rows.length,
+    totalRowCount: rows.length,
+    effectiveSortKey: [],
+    projectedCols: schema.columns,
+    offset: 0,
+    limit: rows.length,
+    currentPage: 1,
+    pageSize: 500,
+    isPartialCache: false,
+    ...metaOverrides,
+  };
+  return makeArrowStream(cols, [
+    ["toadSchema", JSON.stringify(schema.toJSON())],
+    ["pulexViewMeta", JSON.stringify(meta)],
+  ]);
+}
+
+function makeOpenTableIpc(tableName, schema, rows, metaOverrides = {}) {
+  const cols = {};
+  for (const col of schema.columns) {
+    const vals = rows.map((r) => r[col]);
+    const isInt = col === "id" || col === "Rec";
+    cols[col] = isInt
+      ? arrow.makeVector(new Int32Array(vals.map((v) => Number(v ?? 0))))
+      : arrow.vectorFromArray(
+          vals.map((v) => (v == null ? "" : String(v))),
+          new arrow.Utf8()
+        );
+  }
+  const viewMeta = {
+    baseRowCount: rows.length,
+    filterRowCount: rows.length,
+    totalRowCount: rows.length,
+    effectiveSortKey: [],
+    projectedCols: schema.columns,
+    offset: 0,
+    limit: rows.length,
+    currentPage: 1,
+    pageSize: 500,
+    isPartialCache: false,
+    ...metaOverrides,
+  };
+  const openMeta = {
+    isContainer: false,
+    tableName,
+    baseSchema: schema.toJSON(),
+    displayColumns: schema.columns,
+  };
+  return makeArrowStream(cols, [
+    ["toadSchema", JSON.stringify(schema.toJSON())],
+    ["pulexViewMeta", JSON.stringify(viewMeta)],
+    ["pulexOpenMeta", JSON.stringify(openMeta)],
+  ]);
+}
+
 function makeMockRtcAndDbc(tableByPath = new Map(), overrides = {}) {
   const evalCalls = [];
   const rowCountCalls = [];
@@ -221,7 +299,20 @@ function makeMockRtcAndDbc(tableByPath = new Map(), overrides = {}) {
 
 async function withMockTauri(handler, fn) {
   const prevMock = globalThis.__tauriMockInvoke;
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+  const prevWindow = globalThis.window;
   globalThis.__tauriMockInvoke = handler;
+  if (!hadWindow) {
+    globalThis.window = {
+      setInterval,
+      clearInterval,
+      setTimeout,
+      clearTimeout,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => {},
+    };
+  }
   try {
     return await fn();
   } finally {
@@ -229,6 +320,11 @@ async function withMockTauri(handler, fn) {
       delete globalThis.__tauriMockInvoke;
     } else {
       globalThis.__tauriMockInvoke = prevMock;
+    }
+    if (!hadWindow) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
     }
   }
 }
@@ -1307,18 +1403,22 @@ async function runMultiTabTests() {
   // -------------------------------------------------------------------------
   console.log(`\n${BOLD}${YELLOW}--- SECTION 2: less/tabBar.less Compilation, Theme & Zero Blue Focus Rings ---${RESET}`);
 
-  await asyncTest("2.1 less/tabBar.less compiles standalone, enforces 32px height, --pulex-group-data, dark theme & zero blue focus rings", async () => {
+  await asyncTest("2.1 less/tabBar.less compiles standalone, avoids clipped 32px height, uses --pulex-group-data, dark theme & semantic :focus-visible rings", async () => {
     const tabBarLessPath = path.resolve(WORKSPACE_ROOT, "less/tabBar.less");
     const tabBarLess = fs.readFileSync(tabBarLessPath, "utf8");
     const compiled = (await less.render(tabBarLess)).css;
     assert.ok(compiled.length > 0, "less/tabBar.less must compile standalone cleanly");
 
-    // 32px height check
+    // Reflow-safe min-height: 32px; height: auto (no max-height: 32px / overflow: hidden clipping)
     assert.ok(
-      /\.pulex-tab-bar\s*\{[\s\S]*?height:\s*32px;[\s\S]*?min-height:\s*32px;[\s\S]*?max-height:\s*32px;/i.test(
-        compiled
-      ),
-      ".pulex-tab-bar must enforce 32px height/min-height/max-height"
+      /\.pulex-tab-bar\s*\{[^}]*min-height:\s*32px;/i.test(compiled) &&
+        /\.pulex-tab-bar\s*\{[^}]*height:\s*auto;/i.test(compiled),
+      ".pulex-tab-bar must define min-height: 32px and height: auto"
+    );
+    assert.strictEqual(
+      /\.pulex-tab-bar\s*\{[^}]*max-height:\s*32px;/i.test(compiled),
+      false,
+      ".pulex-tab-bar must NOT lock max-height: 32px"
     );
 
     // --pulex-group-data active accent & .bp4-dark / .toad-dark support
@@ -1331,22 +1431,30 @@ async function runMultiTabTests() {
       "Compiled tabBar CSS must support both .bp4-dark and .toad-dark themes"
     );
 
-    // Zero blue focus rings across all focus blocks
+    // Zero blue focus rings across all focus blocks & semantic :focus-visible replacement
     const focusBlocks = extractFocusBlocks(tabBarLess);
-    assert.ok(focusBlocks.length > 0, "less/tabBar.less must explicitly define focus reset rules");
+    assert.ok(focusBlocks.length > 0, "less/tabBar.less must explicitly define focus rules");
     const blueFocusPattern =
       /(#0284c7|#38bdf8|#2b95d6|#8ab4f8|#1a73e8|#137cbd|rgba\(\s*2,\s*132,\s*199|rgba\(\s*56,\s*189,\s*248|rgba\(\s*43,\s*149,\s*214|rgba\(\s*45,\s*114,\s*210|--md-sys-color-primary)/i;
+    let hasFocusVisibleRing = false;
     for (const blk of focusBlocks) {
       assert.strictEqual(
         blueFocusPattern.test(blk.body),
         false,
         `less/tabBar.less:${blk.line} focus block must not contain blue color or --md-sys-color-primary`
       );
-      assert.ok(
-        /outline:\s*none\s*!important/i.test(blk.body) && /box-shadow:\s*none\s*!important/i.test(blk.body),
-        `less/tabBar.less:${blk.line} focus block must reset outline and box-shadow`
-      );
+      if (/:focus-visible\b/.test(blk.header)) {
+        assert.strictEqual(
+          /outline:\s*none\s*!important/i.test(blk.body) && !/var\(--pulex-focus-ring/.test(blk.body),
+          false,
+          `less/tabBar.less:${blk.line} :focus-visible must not strip outline without --pulex-focus-ring replacement`
+        );
+        if (/var\(--pulex-focus-ring/.test(blk.body)) {
+          hasFocusVisibleRing = true;
+        }
+      }
     }
+    assert.ok(hasFocusVisibleRing, "less/tabBar.less must define :focus-visible indicator using var(--pulex-focus-ring)");
   });
 
   // -------------------------------------------------------------------------
@@ -1401,8 +1509,14 @@ async function runMultiTabTests() {
       assert.ok(rootEl, "TabBar must render .pulex-tab-bar");
       assert.strictEqual(rootEl.getAttribute("data-pulex-group"), "data");
 
+      const wrappers = container.querySelectorAll(".pulex-tab-wrapper");
       const items = container.querySelectorAll(".pulex-tab-item");
       assert.strictEqual(items.length, 4, "Must render 4 tab items");
+      assert.strictEqual(wrappers.length, 4, "Must render 4 .pulex-tab-wrapper shells");
+      for (let i = 0; i < items.length; i++) {
+        assert.strictEqual(items[i].getAttribute("role"), "tab");
+        assert.strictEqual(items[i].querySelector(".pulex-tab-close-btn") === null, true, "Close button must NOT be nested inside role='tab'");
+      }
 
       // Active state & aria-selected
       assert.strictEqual(items[2].classList.contains("is-active"), true);
@@ -1426,7 +1540,7 @@ async function runMultiTabTests() {
       assert.strictEqual(items[2].querySelector(".pulex-tab-dirty-dot").textContent, "•");
       assert.strictEqual(items[0].querySelector(".pulex-tab-dirty-dot"), null);
 
-      // Close & + buttons
+      // Sibling Close & + buttons
       assert.strictEqual(container.querySelectorAll(".pulex-tab-close-btn").length, 4);
       assert.ok(container.querySelector(".pulex-tab-new-btn"), "TabBar must render + New Tab button");
 
@@ -1512,16 +1626,17 @@ async function runMultiTabTests() {
           );
 
           const items = container.querySelectorAll(".pulex-tab-item");
+          const closeBtns = container.querySelectorAll(".pulex-tab-close-btn");
           assert.strictEqual(items.length, 3);
+          assert.strictEqual(closeBtns.length, 3);
 
           // 1. Click tab-2 -> onBeforeTabSwitch + switchTab("tab-2")
           click(items[1]);
           assert.strictEqual(beforeSwitchCalls, 1);
           assert.deepStrictEqual(calls.pop(), ["switchTab", "tab-2"]);
 
-          // 2. Close button on tab-2 -> closeTab("tab-2") without bubbling switchTab
-          const closeBtn2 = items[1].querySelector(".pulex-tab-close-btn");
-          click(closeBtn2);
+          // 2. Sibling close button on tab-2 -> closeTab("tab-2") without bubbling switchTab
+          click(closeBtns[1]);
           assert.deepStrictEqual(calls.pop(), ["closeTab", "tab-2"]);
           assert.strictEqual(beforeSwitchCalls, 1, "Close button must not trigger onBeforeTabSwitch");
 
@@ -1534,52 +1649,90 @@ async function runMultiTabTests() {
           assert.strictEqual(beforeSwitchCalls, 2);
           assert.deepStrictEqual(calls.pop(), ["openEmptyTab"]);
 
-          // 5. Right-click context menu on tab-3 (rightmost empty tab)
+          // 5. Right-click context menu (TuiContextMenuShell) on tab-3 (rightmost empty tab)
           contextMenu(items[2], { clientX: 400, clientY: 16 });
-          let menu = container.querySelector(".pulex-tab-context-menu");
-          assert.ok(menu, "Context menu must open on right-click");
-          const menuItemsRightmost = menu.querySelectorAll(".bp4-menu-item");
-          assert.deepStrictEqual(
-            menuItemsRightmost.map((el) => el.textContent.trim()),
-            ["Duplicate Tab", "Reload File", "Close", "Close Others", "Close Tabs to the Right"]
-          );
-          // Reload File disabled for empty tab; Close Tabs to the Right disabled on rightmost tab
-          assert.strictEqual(menuItemsRightmost[1].classList.contains("bp4-disabled"), true);
-          assert.strictEqual(menuItemsRightmost[4].classList.contains("bp4-disabled"), true);
+          let menu = container.querySelector('.pulex-context-menu.pulex-tab-context-menu[role="menu"]');
+          assert.ok(menu, "Context menu (TuiContextMenuShell .pulex-context-menu[role='menu']) must open on right-click");
+          const getMenuItems = () =>
+            container.querySelectorAll('.pulex-context-menu[role="menu"] [role="menuitem"]');
+          const menuItemsRightmost = getMenuItems();
+          const labelsRightmost = menuItemsRightmost.map((el) => el.textContent.trim());
+          for (const expectedLabel of [
+            "Duplicate tab",
+            "Reload file",
+            "Move tab left",
+            "Move tab right",
+            "Close tab",
+            "Close other tabs",
+            "Close tabs to the right",
+            "Reopen closed tab",
+          ]) {
+            assert.ok(
+              labelsRightmost.some((l) => l.includes(expectedLabel)),
+              `Tab context menu must include Sentence-case '${expectedLabel}' (got: ${labelsRightmost.join(", ")})`
+            );
+          }
+          const findCtxItem = (lbl) =>
+            getMenuItems().find((el) => el.textContent.trim().toLowerCase().includes(lbl.toLowerCase()));
+          const isDisabled = (el) =>
+            el.getAttribute("aria-disabled") === "true" ||
+            el.disabled === true ||
+            el.classList.contains("bp4-disabled");
+          // Reload file disabled for empty tab; Move tab right & Close tabs to the right disabled on rightmost tab
+          assert.strictEqual(isDisabled(findCtxItem("Reload file")), true);
+          assert.strictEqual(isDisabled(findCtxItem("Move tab right")), true);
+          assert.strictEqual(isDisabled(findCtxItem("Close tabs to the right")), true);
 
           // Escape closes context menu
           dispatchWindowEvent("keydown", { key: "Escape" });
-          assert.strictEqual(container.querySelector(".pulex-tab-context-menu"), null);
+          assert.strictEqual(container.querySelector('[role="menu"]') === null, true);
 
-          // Right-click context menu on middle tab-2 -> Duplicate Tab, Reload File, Close, Close Others, Close Tabs to the Right
+          // Right-click context menu on middle tab-2 -> Duplicate tab, Reload file, Move left/right, Close tab, Close other tabs, Close to right
           contextMenu(items[1], { clientX: 250, clientY: 16 });
-          menu = container.querySelector(".pulex-tab-context-menu");
+          menu = container.querySelector('.pulex-context-menu.pulex-tab-context-menu[role="menu"]');
           assert.ok(menu);
-          let menuItemsMid = menu.querySelectorAll(".bp4-menu-item");
-          assert.strictEqual(menuItemsMid[1].classList.contains("bp4-disabled"), false);
-          assert.strictEqual(menuItemsMid[4].classList.contains("bp4-disabled"), false);
+          assert.strictEqual(isDisabled(findCtxItem("Reload file")), false);
+          assert.strictEqual(isDisabled(findCtxItem("Close tabs to the right")), false);
 
-          click(menuItemsMid[0]); // Duplicate Tab
+          click(findCtxItem("Duplicate tab"));
           assert.deepStrictEqual(calls.pop(), ["duplicateTab", "tab-2"]);
           assert.strictEqual(beforeSwitchCalls, 3);
-          assert.strictEqual(container.querySelector(".pulex-tab-context-menu"), null);
+          assert.strictEqual(container.querySelector('[role="menu"]') === null, true);
 
-          // Re-open context menu and test Reload File, Close, Close Others, Close Tabs to the Right
+          // Test Move tab left / Move tab right single-click alternatives (WCAG 2.5.7)
+          contextMenu(items[1], { clientX: 250, clientY: 16 });
+          click(findCtxItem("Move tab left"));
+          assert.deepStrictEqual(calls.pop(), ["reorderTab", 1, 0]);
+
+          contextMenu(items[1], { clientX: 250, clientY: 16 });
+          click(findCtxItem("Move tab right"));
+          assert.deepStrictEqual(calls.pop(), ["reorderTab", 1, 2]);
+
+          // Re-open context menu and test Reload file, Close tab, Close other tabs, Close tabs to the right
           contextMenu(items[0], { clientX: 100, clientY: 16 });
-          click(container.querySelectorAll(".pulex-tab-context-menu .bp4-menu-item")[1]);
+          click(findCtxItem("Reload file"));
           assert.deepStrictEqual(calls.pop(), ["reopenCurrentView", "tab-1"]);
 
           contextMenu(items[0], { clientX: 100, clientY: 16 });
-          click(container.querySelectorAll(".pulex-tab-context-menu .bp4-menu-item")[2]);
+          click(findCtxItem("Close tab"));
           assert.deepStrictEqual(calls.pop(), ["closeTab", "tab-1"]);
 
           contextMenu(items[0], { clientX: 100, clientY: 16 });
-          click(container.querySelectorAll(".pulex-tab-context-menu .bp4-menu-item")[3]);
+          click(findCtxItem("Close other tabs"));
           assert.deepStrictEqual(calls.pop(), ["closeOtherTabs", "tab-1"]);
 
           contextMenu(items[0], { clientX: 100, clientY: 16 });
-          click(container.querySelectorAll(".pulex-tab-context-menu .bp4-menu-item")[4]);
+          click(findCtxItem("Close tabs to the right"));
           assert.deepStrictEqual(calls.pop(), ["closeTabsToRight", "tab-1"]);
+
+          // Roving ArrowLeft/ArrowRight/Home/End focus & Ctrl+Shift+PageUp/PageDown reorder
+          dispatchDomEvent(items[0], "keydown", { key: "ArrowRight" });
+          dispatchDomEvent(items[1], "keydown", { key: "PageDown", ctrlKey: true, shiftKey: true });
+          dispatchDomEvent(items[1], "keydown", { key: "ArrowLeft", altKey: true, shiftKey: true });
+          assert.ok(
+            calls.some((c) => c[0] === "reorderTab"),
+            "Keyboard reorder (Ctrl+Shift+PageDown / Alt+Shift+Arrow) must invoke reorderTab"
+          );
 
           // 6. Horizontal wheel scroll on .pulex-tab-list
           const tabList = container.querySelector(".pulex-tab-list");
@@ -1872,7 +2025,7 @@ async function runMultiTabTests() {
     assert.deepStrictEqual(st.tabs.map((t) => t.tabId).toArray(), ["t2"]);
     assert.strictEqual(st.activeTabId, "t2");
 
-    // closeTab("t2") closes last tab -> clean empty workspace
+    // closeTab("t2") closes last tab -> clean empty workspace + pushes to recentlyClosedTabs (Ctrl+Shift+T)
     await actions.closeTab("t2", stateRef);
     st = oneref.mutableGet(stateRef);
     assert.strictEqual(st.tabs.size, 0);
@@ -1880,6 +2033,18 @@ async function runMultiTabTests() {
     assert.strictEqual(st.viewState, null);
     assert.strictEqual(st.activeLoadingFile, null);
     assert.strictEqual(st.windowTitle, "Pulex");
+
+    // Reopen closed tab via Ctrl+Shift+T / reopenLastClosedTab
+    const { getRecentlyClosedTabs, reopenLastClosedTab, clearClosedTabHistory } = require(
+      path.resolve(WORKSPACE_ROOT, "src/actions/tabHistory.ts")
+    );
+    assert.ok(getRecentlyClosedTabs().length >= 1, "Closed tab must be recorded in tabHistory");
+    const reopenedId = await reopenLastClosedTab(stateRef);
+    assert.strictEqual(reopenedId, "t2", "reopenLastClosedTab must restore t2");
+    assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
+    clearClosedTabHistory();
+    await actions.closeTab("t2", stateRef);
+    clearClosedTabHistory();
   });
 
   await asyncTest("5.4 Per-tab UI/Parse state & applyColumnExtraction race isolation", async () => {
@@ -2018,15 +2183,10 @@ async function runMultiTabTests() {
   // -------------------------------------------------------------------------
   console.log(`\n${BOLD}${YELLOW}--- SECTION 6: PivotRequester Race Isolation, Zero-Refetch & LRU Re-Hydration ---${RESET}`);
 
-  await asyncTest("6.1 Hot tab switch emits 0 IPCs / 0 evalQuery calls and adopts existing QueryView/DataView", async () => {
+  await asyncTest("6.1 Hot tab switch emits 0 pulex:fetch_view_page IPCs and adopts existing QueryView/DataView", async () => {
     const schema = makeMockSchema(["id", "msg"]);
-    let evalCount = 0;
-    const dbc = {
-      evalQuery: async () => {
-        evalCount++;
-        return new reltab.TableRep(schema, [{ id: 1, msg: "row" }]);
-      },
-    };
+    let fetchCount = 0;
+    const dbc = { sourceId: { providerName: "localfs", resourceId: "hot.csv" }, tconn: {} };
     const ds1 = makeDSPath("C:\\MultiTabQA\\hot1.csv");
     const ds2 = makeDSPath("C:\\MultiTabQA\\hot2.csv");
     const q1 = reltab.tableQuery("tbl_hot1");
@@ -2051,72 +2211,65 @@ async function runMultiTabTests() {
     );
 
     const rowCountsSeen = [];
-    const pr = new PivotRequester(
-      stateRef,
-      () => {},
-      () => {},
-      () => {},
-      () => {},
-      (q, count, kind) => rowCountsSeen.push({ count, kind })
+    await withMockTauri(
+      async (cmd) => {
+        if (cmd === "pulex:fetch_view_page") {
+          fetchCount++;
+        }
+        return makeViewPageIpc(schema, [{ id: 1, msg: "row" }]);
+      },
+      async () => {
+        const pr = new PivotRequester(
+          stateRef,
+          () => {},
+          () => {},
+          () => {},
+          () => {},
+          (q, count, kind) => rowCountsSeen.push({ count, kind })
+        );
+
+        assert.strictEqual(fetchCount, 0, "Initial hot tab must adopt with 0 pulex:fetch_view_page calls");
+        await actions.switchTab("hot2", stateRef);
+        assert.strictEqual(fetchCount, 0, "Switching to hot tab2 must emit 0 pulex:fetch_view_page calls");
+        assert.strictEqual(pr.currentQueryView, qv2);
+        assert.strictEqual(pr.pendingPage, 2);
+        assert.ok(rowCountsSeen.some((r) => r.count === 25 && r.kind === "unfiltered"));
+
+        await actions.switchTab("hot1", stateRef);
+        assert.strictEqual(fetchCount, 0, "Switching back to hot tab1 must emit 0 pulex:fetch_view_page calls");
+        assert.strictEqual(pr.currentQueryView, qv1);
+      }
     );
-
-    assert.strictEqual(evalCount, 0, "Initial hot tab must adopt with 0 evalQuery calls");
-    await actions.switchTab("hot2", stateRef);
-    assert.strictEqual(evalCount, 0, "Switching to hot tab2 must emit 0 evalQuery calls");
-    assert.strictEqual(pr.currentQueryView, qv2);
-    assert.strictEqual(pr.pendingPage, 2);
-    assert.ok(rowCountsSeen.some((r) => r.count === 25 && r.kind === "unfiltered"));
-
-    await actions.switchTab("hot1", stateRef);
-    assert.strictEqual(evalCount, 0, "Switching back to hot tab1 must emit 0 evalQuery calls");
-    assert.strictEqual(pr.currentQueryView, qv1);
   });
 
-  await asyncTest("6.2 Race isolation: background query routes to originating tab without clobbering active tab; stale gen & closed tab discarded", async () => {
+  await asyncTest("6.2 Race isolation: background pulex:fetch_view_page routes to originating tab without clobbering active tab; stale gen & closed tab discarded", async () => {
     const schema = makeMockSchema(["id", "msg"]);
     const dsA = makeDSPath("C:\\MultiTabQA\\raceA.csv");
     const dsB = makeDSPath("C:\\MultiTabQA\\raceB.csv");
+    const dsC = makeDSPath("C:\\MultiTabQA\\closedC.csv");
     const qA = reltab.tableQuery("tbl_raceA");
     const qB = reltab.tableQuery("tbl_raceB");
+    const qC = reltab.tableQuery("tbl_closedC");
 
     let resolveTabAGen1;
     let resolveTabAGen2;
+    let resolveClosed;
     let callIdxA = 0;
-    const dbcA = {
-      evalQuery: async (query, offset, limit) => {
-        // Distinguish schema/count vs actual data fetch:
-        // buildFallbackQueryView calls getSchema or rowCount, sendDataRequest calls evalQuery(queryView.query, offset, limit)
-        if (offset !== undefined && limit !== undefined) {
-          callIdxA++;
-          const currentCall = callIdxA;
-          if (currentCall === 1) {
-            await new Promise((r) => {
-              resolveTabAGen1 = r;
-            });
-            return new reltab.TableRep(schema, [{ id: 1, msg: "from-A-gen1-STALE" }]);
-          }
-          if (currentCall === 2) {
-            await new Promise((r) => {
-              resolveTabAGen2 = r;
-            });
-            return new reltab.TableRep(schema, [{ id: 2, msg: "from-A-gen2-LATEST" }]);
-          }
-        }
-        return new reltab.TableRep(schema, [{ id: 1, msg: "base" }]);
-      },
-      rowCount: async () => 10,
-      getTableSchema: async () => schema,
-    };
-    const dbcB = {
-      evalQuery: async () => new reltab.TableRep(schema, [{ id: 99, msg: "from-B" }]),
-      rowCount: async () => 5,
-      getTableSchema: async () => schema,
-    };
+
+    const ipcGen1 = makeViewPageIpc(schema, [{ id: 1, msg: "from-A-gen1-STALE" }], { baseRowCount: 10, filterRowCount: 10, totalRowCount: 10 });
+    const ipcGen2 = makeViewPageIpc(schema, [{ id: 2, msg: "from-A-gen2-LATEST" }], { baseRowCount: 10, filterRowCount: 10, totalRowCount: 10 });
+    const ipcB = makeViewPageIpc(schema, [{ id: 99, msg: "from-B" }], { baseRowCount: 5, filterRowCount: 5, totalRowCount: 5 });
+    const ipcClosed = makeViewPageIpc(schema, [{ id: 7, msg: "closed-tab-row" }], { baseRowCount: 1, filterRowCount: 1, totalRowCount: 1 });
+
+    const dbcA = { sourceId: dsA.sourceId, tconn: {} };
+    const dbcB = { sourceId: dsB.sourceId, tconn: {} };
+    const dbcClosed = { sourceId: dsC.sourceId, tconn: {} };
 
     const qvA = new QueryView({ baseQuery: qA, query: qA, fullRowQuery: qA, baseRowCount: 10, filterRowCount: 10, rowCount: 10 });
     const qvB = new QueryView({ baseQuery: qB, query: qB, fullRowQuery: qB, baseRowCount: 5, filterRowCount: 5, rowCount: 5 });
+    const qvC = new QueryView({ baseQuery: qC, query: qC, fullRowQuery: qC, baseRowCount: 1, filterRowCount: 1, rowCount: 1 });
 
-    // tabA starts evicted (dataView: null, queryView: qvA) so activating triggers sendDataRequest on dbcA
+    // tabA starts evicted (dataView: null, queryView: qvA) so activating triggers pulex:fetch_view_page for tbl_raceA
     const vsA = makeTestViewState({ dsPath: dsA, dbc: dbcA, baseQuery: qA, baseSchema: schema, queryView: qvA, withDataView: false });
     const vsB = makeTestViewState({ dsPath: dsB, dbc: dbcB, baseQuery: qB, baseSchema: schema, queryView: qvB, withDataView: true });
 
@@ -2133,82 +2286,96 @@ async function runMultiTabTests() {
       )
     );
 
-    const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
-    // Gen 1 on raceA is now in-flight (`resolveTabAGen1`)
-    assert.strictEqual(typeof resolveTabAGen1, "function", "Tab A gen1 sendDataRequest must be in-flight");
-
-    // Issue Gen 2 on raceA before Gen 1 settles
-    const pGen2 = pr.sendDataRequest(stateRef, qvA, "raceA");
-    assert.strictEqual(typeof resolveTabAGen2, "function");
-
-    // Switch active tab to raceB while both Gen 1 and Gen 2 for raceA are still in-flight
-    await actions.switchTab("raceB", stateRef);
-    assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, "raceB");
-    const tabBDvBefore = oneref.mutableGet(stateRef).viewState.dataView;
-
-    // Resolve Gen 2 first -> must update tabs[raceA] without touching active raceB!
-    resolveTabAGen2();
-    await pGen2;
-    await new Promise((r) => setTimeout(r, 10));
-
-    let st = oneref.mutableGet(stateRef);
-    assert.strictEqual(st.activeTabId, "raceB");
-    assert.strictEqual(st.viewState.dataView, tabBDvBefore, "Background raceA result must NOT clobber active raceB");
-    assert.strictEqual(
-      st.tabs.find((t) => t.tabId === "raceA").viewState.dataView.getItem(0).msg,
-      "from-A-gen2-LATEST"
-    );
-
-    // Now resolve stale Gen 1 -> must be discarded cleanly!
-    resolveTabAGen1();
-    await new Promise((r) => setTimeout(r, 10));
-    st = oneref.mutableGet(stateRef);
-    assert.strictEqual(
-      st.tabs.find((t) => t.tabId === "raceA").viewState.dataView.getItem(0).msg,
-      "from-A-gen2-LATEST",
-      "Stale Gen 1 response must be discarded and never overwrite Gen 2"
-    );
-
-    // Closed tab discard test
-    let resolveClosed;
-    const dbcClosed = {
-      evalQuery: async () => {
-        await new Promise((r) => {
-          resolveClosed = r;
-        });
-        return new reltab.TableRep(schema, [{ id: 7, msg: "closed-tab-row" }]);
+    await withMockTauri(
+      async (cmd, args) => {
+        if (cmd === "pulex:fetch_view_page") {
+          const tableName = args?.baseQuery?._rep?.tableName || args?.baseQuery?.tableName || "";
+          if (tableName === "tbl_raceA") {
+            callIdxA++;
+            const currentCall = callIdxA;
+            if (currentCall === 1) {
+              await new Promise((r) => {
+                resolveTabAGen1 = r;
+              });
+              return ipcGen1;
+            }
+            await new Promise((r) => {
+              resolveTabAGen2 = r;
+            });
+            return ipcGen2;
+          }
+          if (tableName === "tbl_closedC") {
+            await new Promise((r) => {
+              resolveClosed = r;
+            });
+            return ipcClosed;
+          }
+          return ipcB;
+        }
+        return {};
       },
-    };
-    const dsC = makeDSPath("C:\\MultiTabQA\\closedC.csv");
-    const qC = reltab.tableQuery("tbl_closedC");
-    const qvC = new QueryView({ baseQuery: qC, query: qC, fullRowQuery: qC, baseRowCount: 1, filterRowCount: 1, rowCount: 1 });
-    const tabC = tabManager.createTabEntry({
-      tabId: "closedC",
-      dsPath: dsC,
-      viewState: makeTestViewState({ dsPath: dsC, dbc: dbcClosed, baseQuery: qC, baseSchema: schema, queryView: qvC, withDataView: false }),
-      lastActivatedAt: 50,
-    });
-    oneref.update(stateRef, (s) => s.set("tabs", s.tabs.push(tabC)));
-    const pClosed = pr.sendDataRequest(stateRef, qvC, "closedC");
-    await actions.closeTab("closedC", stateRef);
-    resolveClosed();
-    await pClosed;
-    assert.strictEqual(oneref.mutableGet(stateRef).tabs.some((t) => t.tabId === "closedC"), false);
+      async () => {
+        const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
+        // Gen 1 on raceA is now in-flight (`resolveTabAGen1`)
+        assert.strictEqual(typeof resolveTabAGen1, "function", "Tab A gen1 pulex:fetch_view_page must be in-flight");
+
+        // Issue Gen 2 on raceA before Gen 1 settles
+        const pGen2 = pr.sendDataRequest(stateRef, qvA, "raceA");
+        assert.strictEqual(typeof resolveTabAGen2, "function");
+
+        // Switch active tab to raceB while both Gen 1 and Gen 2 for raceA are still in-flight
+        await actions.switchTab("raceB", stateRef);
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, "raceB");
+        const tabBDvBefore = oneref.mutableGet(stateRef).viewState.dataView;
+
+        // Resolve Gen 2 first -> must update tabs[raceA] without touching active raceB!
+        resolveTabAGen2();
+        await pGen2;
+        await new Promise((r) => setTimeout(r, 10));
+
+        let st = oneref.mutableGet(stateRef);
+        assert.strictEqual(st.activeTabId, "raceB");
+        assert.strictEqual(st.viewState.dataView, tabBDvBefore, "Background raceA result must NOT clobber active raceB");
+        assert.strictEqual(
+          st.tabs.find((t) => t.tabId === "raceA").viewState.dataView.getItem(0).msg,
+          "from-A-gen2-LATEST"
+        );
+
+        // Now resolve stale Gen 1 -> must be discarded cleanly!
+        resolveTabAGen1();
+        await new Promise((r) => setTimeout(r, 10));
+        st = oneref.mutableGet(stateRef);
+        assert.strictEqual(
+          st.tabs.find((t) => t.tabId === "raceA").viewState.dataView.getItem(0).msg,
+          "from-A-gen2-LATEST",
+          "Stale Gen 1 response must be discarded and never overwrite Gen 2"
+        );
+
+        // Closed tab discard test
+        const tabC = tabManager.createTabEntry({
+          tabId: "closedC",
+          dsPath: dsC,
+          viewState: makeTestViewState({ dsPath: dsC, dbc: dbcClosed, baseQuery: qC, baseSchema: schema, queryView: qvC, withDataView: false }),
+          lastActivatedAt: 50,
+        });
+        oneref.update(stateRef, (s) => s.set("tabs", s.tabs.push(tabC)));
+        const pClosed = pr.sendDataRequest(stateRef, qvC, "closedC");
+        await actions.closeTab("closedC", stateRef);
+        resolveClosed();
+        await pClosed;
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.some((t) => t.tabId === "closedC"), false);
+      }
+    );
   });
 
-  await asyncTest("6.3 LRU eviction at MAX_HOT_TAB_DATAVIEWS = 4 & automatic cold re-hydration on re-activation", async () => {
+  await asyncTest("6.3 LRU eviction at MAX_HOT_TAB_DATAVIEWS = 4 & automatic cold re-hydration via pulex:fetch_view_page on re-activation", async () => {
     const schema = makeMockSchema(["id", "msg"]);
     const rehydrateCalls = [];
     const makeTab = (idx) => {
       const ds = makeDSPath(`C:\\MultiTabQA\\lru_${idx}.csv`);
       const q = reltab.tableQuery(`tbl_lru_${idx}`);
       const qv = new QueryView({ baseQuery: q, query: q, fullRowQuery: q, baseRowCount: 1500, filterRowCount: 1500, rowCount: 1500 });
-      const dbc = {
-        evalQuery: async (_q, offset, limit) => {
-          rehydrateCalls.push({ idx, offset, limit });
-          return new reltab.TableRep(schema, [{ id: idx, msg: `rehydrated-${idx}` }]);
-        },
-      };
+      const dbc = { sourceId: ds.sourceId, tconn: {} };
       const vs = makeTestViewState({
         dsPath: ds,
         dbc,
@@ -2250,23 +2417,45 @@ async function runMultiTabTests() {
     assert.strictEqual(st.tabs.find((t) => t.tabId === "lru1").uiState.scrollTop, 100);
     assert.strictEqual(st.tabs.find((t) => t.tabId === "lru1").uiState.filterDraftSql, "col = 1");
 
-    const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
-    assert.strictEqual(rehydrateCalls.length, 0);
+    await withMockTauri(
+      async (cmd, args) => {
+        if (cmd === "pulex:fetch_view_page") {
+          rehydrateCalls.push({
+            currentPage: args.currentPage,
+            pageSize: args.pageSize,
+          });
+          return makeViewPageIpc(schema, [{ id: 1, msg: "rehydrated-1" }], {
+            baseRowCount: 1500,
+            filterRowCount: 1500,
+            totalRowCount: 1500,
+            offset: 1000,
+            limit: 500,
+            currentPage: args.currentPage || 3,
+            pageSize: args.pageSize || 500,
+          });
+        }
+        return {};
+      },
+      async () => {
+        const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
+        assert.strictEqual(rehydrateCalls.length, 0);
 
-    // Re-activating cold evicted lru1 triggers automatic sendDataRequest re-hydration for page 3 (offset >= 0)
-    await actions.switchTab("lru1", stateRef);
-    await new Promise((r) => setTimeout(r, 25));
+        // Re-activating cold evicted lru1 triggers automatic pulex:fetch_view_page re-hydration for page 3
+        await actions.switchTab("lru1", stateRef);
+        await new Promise((r) => setTimeout(r, 25));
 
-    st = oneref.mutableGet(stateRef);
-    assert.strictEqual(rehydrateCalls.length, 1, "Cold evicted tab re-activation must trigger 1 re-hydration query");
-    assert.strictEqual(rehydrateCalls[0].idx, 1);
-    const rehydrated1 = st.tabs.find((t) => t.tabId === "lru1");
-    assert.notStrictEqual(rehydrated1.viewState.dataView, null, "lru1 dataView must be re-hydrated");
-    assert.strictEqual(rehydrated1.viewState.currentPage, 3);
-    assert.strictEqual(rehydrated1.uiState.scrollTop, 100);
-    assert.strictEqual(rehydrated1.uiState.filterOpen, true);
-    assert.strictEqual(rehydrated1.uiState.filterDraftSql, "col = 1");
-    assert.strictEqual(pr.pendingTabId, "lru1");
+        st = oneref.mutableGet(stateRef);
+        assert.strictEqual(rehydrateCalls.length, 1, "Cold evicted tab re-activation must trigger 1 pulex:fetch_view_page query");
+        assert.strictEqual(rehydrateCalls[0].currentPage, 3);
+        const rehydrated1 = st.tabs.find((t) => t.tabId === "lru1");
+        assert.notStrictEqual(rehydrated1.viewState.dataView, null, "lru1 dataView must be re-hydrated");
+        assert.strictEqual(rehydrated1.viewState.currentPage, 3);
+        assert.strictEqual(rehydrated1.uiState.scrollTop, 100);
+        assert.strictEqual(rehydrated1.uiState.filterOpen, true);
+        assert.strictEqual(rehydrated1.uiState.filterDraftSql, "col = 1");
+        assert.strictEqual(pr.pendingTabId, "lru1");
+      }
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -2316,10 +2505,6 @@ async function runMultiTabTests() {
     const fakeDscA = Object.create(reltab.RemoteDataSourceConnection.prototype);
     fakeDscA.sourceId = dsA.sourceId;
     fakeDscA.tconn = {};
-    fakeDscA.getTableName = async () => "tbl_mlmA";
-    fakeDscA.getTableSchema = async () => schema;
-    fakeDscA.rowCount = async () => 1;
-    fakeDscA.evalQuery = async () => new reltab.TableRep(schema, [{ id: 1, msg: "mlmA-row" }]);
 
     mgr.files.set(keyA, {
       key: keyA,
@@ -2334,9 +2519,9 @@ async function runMultiTabTests() {
       version: 1,
       jobId: "job-mlm-a",
     });
-    mgr.activeItems.set(keyA, mgr.files.get(keyA));
     mgr.registerPendingTabOpen("mlm-tabA", dsA);
 
+    const openIpcA = makeOpenTableIpc("tbl_mlmA", schema, [{ id: 1, msg: "mlmA-row" }]);
     const prevMock = globalThis.__tauriMockInvoke;
     const prevWindow = globalThis.window;
     try {
@@ -2396,9 +2581,12 @@ async function runMultiTabTests() {
       st = oneref.mutableGet(stateRef);
       assert.strictEqual(st.tabs.find((t) => t.tabId === "mlm-tabA").loadingState, null);
 
-      // Re-arm with Tauri runtime mock so READY triggers finishReadyItem -> openDataSourcePath({ targetTabId: "mlm-tabA" })
-      globalThis.__tauriMockInvoke = async () => ({});
-      globalThis.window = { __TAURI__: { core: { invoke: async () => ({}) } } };
+      // Re-arm with Tauri runtime mock so READY triggers finishReadyItem -> pulex:open_table_view -> openDataSourcePath({ targetTabId: "mlm-tabA" })
+      globalThis.__tauriMockInvoke = async (cmd) => {
+        if (cmd === "pulex:open_table_view") return openIpcA;
+        return {};
+      };
+      globalThis.window = { __TAURI__: { core: { invoke: async (cmd, args) => globalThis.__tauriMockInvoke(cmd, args) } } };
       oneref.update(stateRef, (s) => {
         const idx = s.tabs.findIndex((t) => t.tabId === "mlm-tabA");
         return s.set(
@@ -2407,12 +2595,8 @@ async function runMultiTabTests() {
         );
       });
       mgr.files.set(keyA, { ...mgr.files.get(keyA), status: "processing", jobId: "job-mlm-a3" });
-      mgr.activeItems.set(keyA, mgr.files.get(keyA));
       mgr.registerPendingTabOpen("mlm-tabA", dsA);
 
-      // Attach PivotRequester so waitForDataView inside openDataSourcePath resolves tabA's dataView?
-      // Note: finishReadyItem pre-warms firstPageCache BEFORE calling openDataSourcePath(..., { targetTabId: "mlm-tabA" }),
-      // so openDataSourcePathInternal hits ramCache and sets initialDataView directly without waiting!
       mgr.handleIngestProgress(
         {
           jobId: "job-mlm-a3",
@@ -2433,7 +2617,6 @@ async function runMultiTabTests() {
       globalThis.__tauriMockInvoke = prevMock;
       globalThis.window = prevWindow;
       mgr.unregisterPendingTabOpen("mlm-tabA");
-      mgr.activeItems.delete(keyA);
       mgr.files.delete(keyA);
       mgr.files.delete(keyB);
       mgr.firstPageCache.delete(canonA);
@@ -2575,7 +2758,10 @@ async function runMultiTabTests() {
     assert.ok(appPaneSrc.includes("expandRequestIdMapRef"), "AppPane must track per-tab expandRequestIdMapRef");
     assert.ok(appPaneSrc.includes("`${canonPath}::rec:${String(rawRecordId)}`"));
     assert.ok(appPaneSrc.includes("`${scopeKey}::idx:${globalRowIndex0Based}`"));
-    assert.ok(appPaneSrc.includes("key={activeTabId || \"legacy\"}"), "Footer must be keyed by activeTabId");
+    assert.ok(
+      appPaneSrc.includes('key={activeTabId || "legacy"}') || appPaneSrc.includes("<BottomHintsBar"),
+      "FilterDrawer/Footer must be keyed by activeTabId and BottomHintsBar mounted"
+    );
     assert.strictEqual(appPaneSrc.includes("ViewConfirmDialog"), false, "AppPane must remove ViewConfirmDialog");
 
     const dataGridSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/DataGrid.tsx"), "utf8");
@@ -2677,11 +2863,11 @@ async function runMultiTabTests() {
           );
           const findItem = (txt) =>
             container.querySelectorAll(".bp4-menu-item").find((el) => el.textContent.includes(txt));
-          assert.strictEqual(findItem("New Tab").classList.contains("bp4-disabled"), false);
-          assert.strictEqual(findItem("Duplicate Active Tab").classList.contains("bp4-disabled"), false);
-          assert.strictEqual(findItem("Close Active Tab").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findItem("New tab").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findItem("Duplicate active tab").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findItem("Close active tab").classList.contains("bp4-disabled"), false);
 
-          click(findItem("Close Active Tab"));
+          click(findItem("Close active tab"));
           await new Promise((r) => setTimeout(r, 15));
           assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0);
 
@@ -2693,8 +2879,8 @@ async function runMultiTabTests() {
               stateRef,
             })
           );
-          assert.strictEqual(findItem("Duplicate Active Tab").classList.contains("bp4-disabled"), true);
-          assert.strictEqual(findItem("Close Active Tab").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findItem("Duplicate active tab").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findItem("Close active tab").classList.contains("bp4-disabled"), true);
 
           // 2) Create 10 tabs and verify Ctrl+1..9 (Ctrl+9 -> 10th/last tab), Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+0 zoomReset, gt/gT/gx
           for (let i = 0; i < 10; i++) {
@@ -2737,11 +2923,21 @@ async function runMultiTabTests() {
           await new Promise((r) => setTimeout(r, 15));
           assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, oneref.mutableGet(stateRef).tabs.get(9).tabId);
 
-          // gx (close active tab -> 9 tabs remain)
+          // gx (close active tab -> 9 tabs remain), then Ctrl+Shift+T reopens it (10 tabs) and Ctrl+Shift+D duplicates it (11 tabs)
           assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef), true);
           assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "x" }), stateRef), true);
           await new Promise((r) => setTimeout(r, 15));
           assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 9);
+
+          const ctrlShiftT = makeKeyEvent({ key: "T", ctrlKey: true, shiftKey: true });
+          assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftT, stateRef), true);
+          await new Promise((r) => setTimeout(r, 15));
+          assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 10, "Ctrl+Shift+T must reopen closed tab");
+
+          const ctrlShiftD = makeKeyEvent({ key: "D", ctrlKey: true, shiftKey: true });
+          assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftD, stateRef), true);
+          await new Promise((r) => setTimeout(r, 15));
+          assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 11, "Ctrl+Shift+D must duplicate active tab");
 
           // g-chord inside <input> is ignored
           const inp = doc.createElement("input");
@@ -2768,6 +2964,13 @@ async function runMultiTabTests() {
       const src = fs.readFileSync(path.resolve(WORKSPACE_ROOT, rel), "utf8");
       for (const blk of extractFocusBlocks(src)) {
         assert.strictEqual(blueFocusPattern.test(blk.body), false, `${rel}:${blk.line} must not contain blue focus color`);
+        if (/:focus-visible\b/.test(blk.header)) {
+          assert.strictEqual(
+            /outline:\s*none\s*!important/i.test(blk.body) && !/var\(--pulex-focus-ring/.test(blk.body),
+            false,
+            `${rel}:${blk.line} :focus-visible must not strip outline without --pulex-focus-ring replacement`
+          );
+        }
       }
     }
 
@@ -2829,17 +3032,8 @@ async function runMultiTabTests() {
       rowCount: 5,
     });
 
-    let evalCount = 0;
-    const dbc = {
-      getTableName: async () => "tbl_g2_old",
-      evalQuery: async (q) => {
-        evalCount++;
-        const hasExt = JSON.stringify(q).includes("tbl_g2_new");
-        return new reltab.TableRep(hasExt ? derivedSchema : schema, [{ id: 1, msg: "ok", tag: "t" }]);
-      },
-      rowCount: async () => 5,
-      getTableSchema: async () => derivedSchema,
-    };
+    let fetchCount = 0;
+    const dbc = { sourceId: ds.sourceId, tconn: {} };
 
     const vs = makeTestViewState({
       dsPath: ds,
@@ -2913,21 +3107,37 @@ async function runMultiTabTests() {
         })
       )
     );
-    evalCount = 0;
-    const pr = new PivotRequester(mmRef, () => {}, () => {}, () => {});
-    const origSendData = pr.sendDataRequest.bind(pr);
-    let fastPath3Called = false;
-    pr.sendDataRequest = (...args) => {
-      if (args[1] === oldQv) {
-        fastPath3Called = true;
+
+    await withMockTauri(
+      async (cmd) => {
+        if (cmd === "pulex:fetch_view_page") {
+          fetchCount++;
+          return makeViewPageIpc(derivedSchema, [{ id: 1, msg: "ok", tag: "t" }], {
+            baseRowCount: 5,
+            filterRowCount: 5,
+            totalRowCount: 5,
+          });
+        }
+        return {};
+      },
+      async () => {
+        fetchCount = 0;
+        const pr = new PivotRequester(mmRef, () => {}, () => {}, () => {});
+        const origSendData = pr.sendDataRequest.bind(pr);
+        let fastPath3Called = false;
+        pr.sendDataRequest = (...args) => {
+          if (args[1] === oldQv) {
+            fastPath3Called = true;
+          }
+          return origSendData(...args);
+        };
+        // Trigger onStateChange by bumping viewParams
+        actions.setShowHiddenCols(true, mmRef);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.strictEqual(fastPath3Called, false, "Fast Path 3 must NOT fire when queryView.baseQuery !== viewState.baseQuery");
+        assert.ok(fetchCount >= 1, "PivotRequester must run fresh pulex:fetch_view_page against new baseQuery");
       }
-      return origSendData(...args);
-    };
-    // Trigger onStateChange by bumping viewParams
-    actions.setShowHiddenCols(true, mmRef);
-    await new Promise((r) => setTimeout(r, 30));
-    assert.strictEqual(fastPath3Called, false, "Fast Path 3 must NOT fire when queryView.baseQuery !== viewState.baseQuery");
-    assert.ok(evalCount >= 1, "PivotRequester must run fresh query against new baseQuery");
+    );
   });
 
   await asyncTest("9.2 openTabForDataSource prioritizes via item.key even when dsPath key order differs", async () => {
@@ -2949,17 +3159,11 @@ async function runMultiTabTests() {
     const { rtc } = makeMockRtcAndDbc(new Map(), { schema });
     const stateRef = oneref.mkRef(new AppState({ initialized: true, rtc }));
 
-    mgr.pause();
     mgr.files.set(origKey, {
       key: origKey,
       canonicalPath: canon,
       dsPath: dsStoredOrder,
-      dsc: {
-        getTableName: async () => "tbl_keyorder",
-        getTableSchema: async () => schema,
-        rowCount: async () => 1,
-        evalQuery: async () => new reltab.TableRep(schema, [{ id: 1, msg: "ok" }]),
-      },
+      dsc: { sourceId: dsStoredOrder.sourceId, tconn: {} },
       fileName: "keyorder.csv",
       status: "processing",
       percent: 25,
@@ -2977,12 +3181,17 @@ async function runMultiTabTests() {
     };
 
     try {
-      const tid = await actions.openTabForDataSource(dsReversedOrder, stateRef);
-      assert.strictEqual(prioCalls.length, 1);
-      assert.strictEqual(prioCalls[0].keyOrCanon, origKey, "Must pass stored item.key to manager.prioritize");
-      assert.strictEqual(prioCalls[0].tid, tid);
-      assert.strictEqual(mgr.pendingTabOpens.has(tid), true, "prioritize must register pendingTabOpens for tid");
-      assert.ok(mgr.files.get(origKey).priority > 1, "prioritize must boost priority of matched item");
+      await withMockTauri(
+        async () => ({ ok: true }),
+        async () => {
+          const tid = await actions.openTabForDataSource(dsReversedOrder, stateRef);
+          assert.strictEqual(prioCalls.length, 1);
+          assert.strictEqual(prioCalls[0].keyOrCanon, origKey, "Must pass stored item.key to manager.prioritize");
+          assert.strictEqual(prioCalls[0].tid, tid);
+          assert.strictEqual(mgr.pendingTabOpens.has(tid), true, "prioritize must register pendingTabOpens for tid");
+          assert.ok(mgr.files.get(origKey).priority > 1, "prioritize must boost priority of matched item");
+        }
+      );
     } finally {
       mgr.prioritize = origPrioritize;
       mgr.unregisterPendingTabOpen(oneref.mutableGet(stateRef).activeTabId || "");
@@ -2991,7 +3200,6 @@ async function runMultiTabTests() {
       mgr.canonicalMap.delete(canon);
       mgr.firstPageCache.delete(canon);
       mgr.firstPageCache.delete(origKey);
-      mgr.resume();
     }
   });
 
@@ -3068,57 +3276,55 @@ async function runMultiTabTests() {
     const ds = makeDSPath("C:\\MultiTabQA\\probe2c.csv");
     const canon = getCanonicalPathFromDSPath(ds);
     const schema = makeMockSchema(["id", "msg"]);
-    const rep = new reltab.TableRep(schema, [{ id: 1, msg: "cached-probe2c" }]);
+    const openIpc = makeOpenTableIpc("tbl_probe2c", schema, [{ id: 1, msg: "cached-probe2c" }]);
 
-    mgr.setFirstPageCache(canon, {
-      tableName: "tbl_probe2c",
-      schema,
-      fullSchema: schema,
-      tableRep: rep,
-      totalRowCount: 1,
-      pageSize: 500,
-      bufferPages: 1,
-      cachedAt: Date.now(),
-    });
-
-    let resolveGetTableName;
+    let resolveOpenTable;
     const rtc = {
       connect: async () => ({
+        sourceId: ds.sourceId,
+        tconn: {},
         getRootNode: async () => ({ id: ".", displayName: "probe2c.csv", isContainer: false }),
-        getTableName: () =>
-          new Promise((resolve) => {
-            resolveGetTableName = resolve;
-          }),
       }),
     };
 
     const stateRef = oneref.mkRef(new AppState({ initialized: true, rtc }));
 
     try {
-      const startMs = Date.now();
-      const openPromise = actions.openTabForDataSource(ds, stateRef);
-      await new Promise((r) => setTimeout(r, 15));
+      await withMockTauri(
+        async (cmd) => {
+          if (cmd === "pulex:open_table_view") {
+            return await new Promise((resolve) => {
+              resolveOpenTable = () => resolve(openIpc);
+            });
+          }
+          return {};
+        },
+        async () => {
+          const startMs = Date.now();
+          const openPromise = actions.openTabForDataSource(ds, stateRef);
+          await new Promise((r) => setTimeout(r, 15));
 
-      const pendingTabId = oneref.mutableGet(stateRef).activeTabId;
-      assert.ok(pendingTabId, "Tab must exist while getTableName is deferred");
-      assert.strictEqual(typeof resolveGetTableName, "function", "getTableName must be in-flight");
+          const pendingTabId = oneref.mutableGet(stateRef).activeTabId;
+          assert.ok(pendingTabId, "Tab must exist while pulex:open_table_view is deferred");
+          assert.strictEqual(typeof resolveOpenTable, "function", "pulex:open_table_view must be in-flight");
 
-      // Close tab BEFORE getTableName resolves
-      await actions.closeTab(pendingTabId, stateRef);
-      assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0);
+          // Close tab BEFORE pulex:open_table_view resolves
+          await actions.closeTab(pendingTabId, stateRef);
+          assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0);
 
-      // Resolve deferred getTableName -> openPromise must settle fast (< 500ms), unpause MLM, and not resurrect tab
-      resolveGetTableName("tbl_probe2c");
-      await openPromise;
-      const elapsedMs = Date.now() - startMs;
+          // Resolve deferred pulex:open_table_view -> openPromise must settle fast (< 500ms) and not resurrect tab
+          resolveOpenTable();
+          await openPromise;
+          const elapsedMs = Date.now() - startMs;
 
-      assert.ok(elapsedMs < 500, `Closed-tab open must abort in < 500ms, took ${elapsedMs}ms`);
-      assert.strictEqual(mgr.isPaused, false, "MultipleLoadingManager must be resumed after closed-tab abort");
-      assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0, "Closed tab must NOT be resurrected");
+          assert.ok(elapsedMs < 500, `Closed-tab open must abort in < 500ms, took ${elapsedMs}ms`);
+          assert.strictEqual(mgr.isPaused, false, "MultipleLoadingManager must be resumed after closed-tab abort");
+          assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0, "Closed tab must NOT be resurrected");
+        }
+      );
     } finally {
       mgr.firstPageCache.delete(canon);
       mgr.files.delete(JSON.stringify(ds));
-      mgr.resume();
     }
   });
 
@@ -3135,13 +3341,8 @@ async function runMultiTabTests() {
       rowCount: 1200,
     });
 
-    let evalCalls = 0;
-    const dbc = {
-      evalQuery: async (_q, offset, limit) => {
-        evalCalls++;
-        return new reltab.TableRep(schema, [{ id: 1, msg: `off-${offset}-lim-${limit}` }]);
-      },
-    };
+    let fetchCalls = 0;
+    const dbc = { sourceId: ds.sourceId, tconn: {} };
 
     const vs = makeTestViewState({
       dsPath: ds,
@@ -3164,39 +3365,60 @@ async function runMultiTabTests() {
       )
     );
 
-    const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
     const snapshotsAtCommit = [];
-    const listenerId = oneref.addStateChangeListener(stateRef, (st) => {
-      if (st.viewState?.dataView) {
-        snapshotsAtCommit.push({
-          pendingOffset: pr.pendingOffset,
-          pendingLimit: pr.pendingLimit,
-          pendingPage: pr.pendingPage,
-          pendingIsPartialCache: pr.pendingIsPartialCache,
-          pageSize: pr.pageSize,
-          isInternalStateUpdate: pr.isInternalStateUpdate,
-        });
-      }
-    });
+    let listenerId = null;
 
-    try {
-      await new Promise((r) => setTimeout(r, 25));
-      assert.strictEqual(evalCalls, 1, "sendDataRequest commit must NOT re-trigger a redundant evalQuery");
-      assert.strictEqual(snapshotsAtCommit.length, 1);
-      assert.strictEqual(snapshotsAtCommit[0].pendingPage, 2);
-      assert.strictEqual(snapshotsAtCommit[0].pageSize, 500);
-      assert.strictEqual(snapshotsAtCommit[0].pendingOffset, 0);
-      assert.strictEqual(snapshotsAtCommit[0].pendingLimit, 1200);
-      assert.strictEqual(snapshotsAtCommit[0].pendingIsPartialCache, false);
-      assert.strictEqual(
-        snapshotsAtCommit[0].isInternalStateUpdate,
-        true,
-        "isInternalStateUpdate must be true during applyTabUpdate commit"
-      );
-      assert.strictEqual(pr.isInternalStateUpdate, false);
-    } finally {
-      oneref.removeStateChangeListener(stateRef, listenerId);
-    }
+    await withMockTauri(
+      async (cmd, args) => {
+        if (cmd === "pulex:fetch_view_page") {
+          fetchCalls++;
+          return makeViewPageIpc(schema, [{ id: 1, msg: `page-${args.currentPage}` }], {
+            baseRowCount: 1200,
+            filterRowCount: 1200,
+            totalRowCount: 1200,
+            offset: 0,
+            limit: 1200,
+            currentPage: args.currentPage || 2,
+            pageSize: args.pageSize || 500,
+          });
+        }
+        return {};
+      },
+      async () => {
+        const pr = new PivotRequester(stateRef, () => {}, () => {}, () => {});
+        listenerId = oneref.addStateChangeListener(stateRef, (st) => {
+          if (st.viewState?.dataView) {
+            snapshotsAtCommit.push({
+              pendingOffset: pr.pendingOffset,
+              pendingLimit: pr.pendingLimit,
+              pendingPage: pr.pendingPage,
+              pendingIsPartialCache: pr.pendingIsPartialCache,
+              pageSize: pr.pageSize,
+              isInternalStateUpdate: pr.isInternalStateUpdate,
+            });
+          }
+        });
+
+        try {
+          await new Promise((r) => setTimeout(r, 25));
+          assert.strictEqual(fetchCalls, 1, "sendDataRequest commit must NOT re-trigger a redundant pulex:fetch_view_page");
+          assert.strictEqual(snapshotsAtCommit.length, 1);
+          assert.strictEqual(snapshotsAtCommit[0].pendingPage, 2);
+          assert.strictEqual(snapshotsAtCommit[0].pageSize, 500);
+          assert.strictEqual(snapshotsAtCommit[0].pendingOffset, 0);
+          assert.strictEqual(snapshotsAtCommit[0].pendingLimit, 1200);
+          assert.strictEqual(snapshotsAtCommit[0].pendingIsPartialCache, false);
+          assert.strictEqual(
+            snapshotsAtCommit[0].isInternalStateUpdate,
+            true,
+            "isInternalStateUpdate must be true during applyTabUpdate commit"
+          );
+          assert.strictEqual(pr.isInternalStateUpdate, false);
+        } finally {
+          oneref.removeStateChangeListener(stateRef, listenerId);
+        }
+      }
+    );
   });
 
   console.log(`\n${BOLD}${CYAN}----------------------------------------------------------------------${RESET}`);

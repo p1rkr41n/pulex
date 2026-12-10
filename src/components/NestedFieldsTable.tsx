@@ -267,12 +267,27 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
     }
   };
 
+  const getAriaSort = (col: SortColumn): "ascending" | "descending" | "none" => {
+    if (sortCol !== col) return "none";
+    return sortAsc ? "ascending" : "descending";
+  };
+
   return (
     <div className="nested-fields-table-container" ref={tableContainerRef}>
       {/* Toolbar: Search input, bulk actions, selection summary */}
       <div className="nested-fields-toolbar">
         <div className="nested-search-group">
-          <svg className="nested-search-icon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+          <label htmlFor="nested-field-search" className="sr-only">
+            Search nested JSON fields
+          </label>
+          <svg
+            aria-hidden="true"
+            className="nested-search-icon"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="currentColor"
+          >
             <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z" />
           </svg>
           <input
@@ -289,6 +304,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
               type="button"
               className="nested-search-clear"
               onClick={() => onSearchChange("")}
+              aria-label="Clear field search"
               title="Clear search"
             >
               ✕
@@ -324,7 +340,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           >
             Invert
           </button>
-          <span className="nested-selected-counter">
+          <span className="nested-selected-counter" role="status" aria-live="polite">
             Selected <strong>{enabledCount}</strong> of <strong>{fields.length}</strong>
           </span>
         </div>
@@ -337,36 +353,68 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
             <tr>
               <th
                 className="col-check"
-                onClick={() => handleHeaderSort("enabled")}
-                title="Sort by selection"
-                style={{ width: "32px", minWidth: "32px" }}
+                aria-sort={getAriaSort("enabled")}
+                style={{ width: "44px", minWidth: "44px" }}
               >
-                <input
-                  type="checkbox"
-                  checked={fields.length > 0 && enabledCount === fields.length}
-                  onChange={(e) => onToggleAll(e.target.checked)}
-                  title="Toggle all fields"
-                  onClick={(e) => e.stopPropagation()}
-                />
-                {sortCol === "enabled" && (
-                  <span className="sort-arrow">{sortAsc ? "▲" : "▼"}</span>
-                )}
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
+                  <input
+                    type="checkbox"
+                    checked={fields.length > 0 && enabledCount === fields.length}
+                    onChange={(e) => onToggleAll(e.target.checked)}
+                    aria-label="Toggle all nested fields"
+                    title="Toggle all fields"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleHeaderSort("enabled")}
+                    aria-label="Sort by selection state"
+                    title="Sort by selection"
+                    style={{
+                      background: "none",
+                      border: "none",
+                      padding: "0 2px",
+                      cursor: "pointer",
+                      color: "inherit",
+                      fontSize: "10px",
+                    }}
+                  >
+                    {sortCol === "enabled" ? (sortAsc ? "▲" : "▼") : "⇅"}
+                  </button>
+                </div>
               </th>
 
               <th
                 className="col-name"
-                onClick={() => handleHeaderSort("name")}
-                title="Click to sort by column name (drag edge to resize, double-click to auto-fit)"
+                aria-sort={getAriaSort("name")}
                 style={{
                   width: `${colWidths.name}px`,
                   minWidth: `${MIN_NESTED_COL_WIDTH}px`,
                   position: "relative",
                 }}
               >
-                <span>Column / Path</span>
-                {sortCol === "name" && (
-                  <span className="sort-arrow">{sortAsc ? "▲" : "▼"}</span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleHeaderSort("name")}
+                  title="Sort by column name (drag edge to resize, double-click to auto-fit)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <span>Column / path</span>
+                  {sortCol === "name" && (
+                    <span className="sort-arrow" aria-hidden="true">
+                      {sortAsc ? "▲" : "▼"}
+                    </span>
+                  )}
+                </button>
                 <div
                   className="col-resizer-handle"
                   title="Drag to resize, double-click to auto-fit"
@@ -391,18 +439,36 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
 
               <th
                 className="col-type"
-                onClick={() => handleHeaderSort("type")}
-                title="Click to sort by data type (drag edge to resize, double-click to auto-fit)"
+                aria-sort={getAriaSort("type")}
                 style={{
                   width: `${colWidths.type}px`,
                   minWidth: `${MIN_NESTED_COL_WIDTH}px`,
                   position: "relative",
                 }}
               >
-                <span>Type</span>
-                {sortCol === "type" && (
-                  <span className="sort-arrow">{sortAsc ? "▲" : "▼"}</span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleHeaderSort("type")}
+                  title="Sort by data type (drag edge to resize, double-click to auto-fit)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <span>Type</span>
+                  {sortCol === "type" && (
+                    <span className="sort-arrow" aria-hidden="true">
+                      {sortAsc ? "▲" : "▼"}
+                    </span>
+                  )}
+                </button>
                 <div
                   className="col-resizer-handle"
                   title="Drag to resize, double-click to auto-fit"
@@ -427,18 +493,36 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
 
               <th
                 className="col-fill"
-                onClick={() => handleHeaderSort("fill")}
-                title="Click to sort by occurrence fill rate (drag edge to resize, double-click to auto-fit)"
+                aria-sort={getAriaSort("fill")}
                 style={{
                   width: `${colWidths.fill}px`,
                   minWidth: `${MIN_NESTED_COL_WIDTH}px`,
                   position: "relative",
                 }}
               >
-                <span>Fill Rate</span>
-                {sortCol === "fill" && (
-                  <span className="sort-arrow">{sortAsc ? "▲" : "▼"}</span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleHeaderSort("fill")}
+                  title="Sort by occurrence fill rate (drag edge to resize, double-click to auto-fit)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <span>Fill rate</span>
+                  {sortCol === "fill" && (
+                    <span className="sort-arrow" aria-hidden="true">
+                      {sortAsc ? "▲" : "▼"}
+                    </span>
+                  )}
+                </button>
                 <div
                   className="col-resizer-handle"
                   title="Drag to resize, double-click to auto-fit"
@@ -463,18 +547,36 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
 
               <th
                 className="col-sample"
-                onClick={() => handleHeaderSort("sample")}
-                title="Click to sort by sample value (drag edge to resize, double-click to auto-fit)"
+                aria-sort={getAriaSort("sample")}
                 style={{
                   width: `${colWidths.sample}px`,
                   minWidth: `${MIN_NESTED_COL_WIDTH}px`,
                   position: "relative",
                 }}
               >
-                <span>Sample Value</span>
-                {sortCol === "sample" && (
-                  <span className="sort-arrow">{sortAsc ? "▲" : "▼"}</span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleHeaderSort("sample")}
+                  title="Sort by sample value (drag edge to resize, double-click to auto-fit)"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    font: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <span>Sample value</span>
+                  {sortCol === "sample" && (
+                    <span className="sort-arrow" aria-hidden="true">
+                      {sortAsc ? "▲" : "▼"}
+                    </span>
+                  )}
+                </button>
                 <div
                   className="col-resizer-handle"
                   title="Drag to resize, double-click to auto-fit"
@@ -521,11 +623,12 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                     className={`nested-row ${field.enabled ? "row-enabled" : "row-disabled"}`}
                   >
                     {/* Checkbox */}
-                    <td className="col-check" style={{ width: "32px" }}>
+                    <td className="col-check" style={{ width: "44px" }}>
                       <input
                         type="checkbox"
                         checked={field.enabled}
                         onChange={(e) => onToggleField(field.dotPath, e.target.checked)}
+                        aria-label={`Select field ${field.customColName || field.dotPath}`}
                         title={field.enabled ? "Field enabled for extraction" : "Field disabled"}
                       />
                     </td>
@@ -536,6 +639,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                         <input
                           type="text"
                           className="nested-inline-input"
+                          aria-label={`Rename output column for ${field.dotPath}`}
                           value={editingValue}
                           autoFocus
                           onChange={(e) => setEditingValue(e.target.value)}
@@ -543,10 +647,17 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                           onKeyDown={(e) => handleKeyDownRename(e, field.dotPath)}
                         />
                       ) : (
-                        <div
+                        <button
+                          type="button"
                           className="nested-name-display"
                           onClick={() => handleStartRename(field)}
                           title="Click to rename output column"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            padding: 0,
+                            textAlign: "left",
+                          }}
                         >
                           <span className="output-name">
                             {field.customColName || field.dotPath}
@@ -557,6 +668,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                             </span>
                           )}
                           <svg
+                            aria-hidden="true"
                             className="rename-icon"
                             width="10"
                             height="10"
@@ -565,7 +677,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                           >
                             <path d="M12.854.146a.5.5 0 0 0-.707 0L10.5 1.793 14.207 5.5l1.647-1.646a.5.5 0 0 0 0-.708l-3-3zm.646 6.061L9.793 2.5 3.293 9H3.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.207l6.5-6.5zm-7.468 7.468A.5.5 0 0 1 6 13.5V13h-.5a.5.5 0 0 1-.5-.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.5-.5V10h-.5a.499.499 0 0 1-.175-.032l-.179.178a.5.5 0 0 0-.11.168l-2 5a.5.5 0 0 0 .65.65l5-2a.5.5 0 0 0 .168-.11l.178-.178z" />
                           </svg>
-                        </div>
+                        </button>
                       )}
                     </td>
 
@@ -573,6 +685,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                     <td className="col-type" style={{ width: `${colWidths.type}px` }}>
                       <select
                         className="nested-type-select"
+                        aria-label={`Inferred type for ${field.customColName || field.dotPath}`}
                         value={field.inferredType}
                         onChange={(e) =>
                           onChangeType(field.dotPath, e.target.value as InferredDuckDbType)
@@ -633,7 +746,8 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
 
                         if (isExpanded && heightState.shouldExpand) {
                           return (
-                            <div
+                            <button
+                              type="button"
                               className={`sample-val-text is-expanded ${
                                 heightState.className || ""
                               }`}
@@ -641,8 +755,11 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                                 e.stopPropagation();
                                 setExpandedSamplePath(null); // Toggle collapse (Direction 1)
                               }}
-                              title="Click to collapse sample value"
+                              aria-expanded={true}
+                              title="Collapse sample value"
                               style={{
+                                width: "100%",
+                                textAlign: "left",
                                 height: `${heightState.height}px`,
                                 maxHeight: `${heightState.height}px`,
                                 overflowY: heightState.overflowY,
@@ -654,7 +771,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                                 boxSizing: "border-box",
                                 display: "block",
                                 borderRadius: "3px",
-                                border: "1px solid var(--md-sys-color-primary, #0284c7)",
+                                border: "1px solid var(--pulex-group-transform, #d97706)",
                                 background:
                                   "var(--md-sys-color-surface-container-high, #f1f5f9)",
                                 color: "var(--md-sys-color-on-surface, #0f172a)",
@@ -662,12 +779,13 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                               }}
                             >
                               {rawText}
-                            </div>
+                            </button>
                           );
                         }
 
                         return (
-                          <span
+                          <button
+                            type="button"
                             className={`sample-val-text ${
                               heightState.className || "cell-flat"
                             }`}
@@ -678,8 +796,13 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                                 isExpanded ? null : field.dotPath
                               );
                             }}
+                            aria-expanded={false}
                             title={field.sampleValue || "(null / empty)"}
                             style={{
+                              width: "100%",
+                              textAlign: "left",
+                              background: "transparent",
+                              border: "none",
                               cursor: "pointer",
                               whiteSpace: "nowrap",
                               overflow: "hidden",
@@ -692,7 +815,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                             }}
                           >
                             {rawText}
-                          </span>
+                          </button>
                         );
                       })()}
                     </td>

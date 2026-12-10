@@ -26,6 +26,8 @@ pub enum CommandAction {
     OpenFileDialog,
     BrowseExportPath,
     ExportFile,
+    ExportCancel,
+    RevealInFolder,
     SaveWorkspace,
     LoadWorkspaceFile,
     StatPath,
@@ -81,8 +83,11 @@ pub enum CommandAction {
 
     // Forensics & Ingestion Commands (Milestone M5)
     IngestFile,
+    IngestBatch,
     IngestCancel,
     IngestVip,
+    IngestPause,
+    IngestResume,
     IngestGetQueue,
 
     // Engine Control Stubs
@@ -110,7 +115,16 @@ pub fn route_command(cmd: &str) -> CommandAction {
         "toad:browse_export_path" | "dialog:showSaveDialog" | "browseExportPath" => {
             CommandAction::BrowseExportPath
         }
-        "toad:export_file" | "exportFile" | "export_file" => CommandAction::ExportFile,
+        "toad:export_file" | "pulex:export_file" | "exportFile" | "export_file" => {
+            CommandAction::ExportFile
+        }
+        "toad:export_cancel" | "pulex:export_cancel" | "exportCancel" | "export_cancel" => {
+            CommandAction::ExportCancel
+        }
+        "toad:reveal_in_folder"
+        | "pulex:reveal_in_folder"
+        | "revealInFolder"
+        | "reveal_in_folder" => CommandAction::RevealInFolder,
         "toad:save_workspace" | "saveWorkspace" | "save_workspace" => CommandAction::SaveWorkspace,
         "toad:load_workspace_file" | "loadWorkspaceFile" | "load_workspace_file" => {
             CommandAction::LoadWorkspaceFile
@@ -141,6 +155,7 @@ pub fn route_command(cmd: &str) -> CommandAction {
 
         "toad:schema"
         | "toad:get_table_schema"
+        | "pulex:get_table_schema"
         | "DataSourceConnection.getTableSchema"
         | "schema"
         | "getTableSchema"
@@ -273,12 +288,32 @@ pub fn route_command(cmd: &str) -> CommandAction {
         // ================================================================
         // Forensics & Ingestion Commands (Milestone M5)
         // ================================================================
-        "toad:ingest_file" | "ingestFile" | "ingest_file" => CommandAction::IngestFile,
-        "toad:ingest_cancel" | "cancelIngest" | "ingest_cancel" => CommandAction::IngestCancel,
-        "toad:ingest_vip" | "prioritizeIngest" | "ingest_vip" => CommandAction::IngestVip,
-        "toad:get_ingest_queue" | "getIngestQueue" | "get_ingest_queue" => {
-            CommandAction::IngestGetQueue
+        "toad:ingest_file" | "pulex:ingest_file" | "ingestFile" | "ingest_file" => {
+            CommandAction::IngestFile
         }
+        "toad:ingest_batch" | "pulex:ingest_batch" | "ingestBatch" | "ingest_batch" => {
+            CommandAction::IngestBatch
+        }
+        "toad:ingest_cancel"
+        | "pulex:ingest_cancel"
+        | "cancelIngest"
+        | "ingestCancel"
+        | "ingest_cancel" => CommandAction::IngestCancel,
+        "toad:ingest_vip"
+        | "pulex:ingest_vip"
+        | "prioritizeIngest"
+        | "ingestVip"
+        | "ingest_vip" => CommandAction::IngestVip,
+        "toad:ingest_pause" | "pulex:ingest_pause" | "ingestPause" | "ingest_pause" => {
+            CommandAction::IngestPause
+        }
+        "toad:ingest_resume" | "pulex:ingest_resume" | "ingestResume" | "ingest_resume" => {
+            CommandAction::IngestResume
+        }
+        "toad:get_ingest_queue"
+        | "pulex:get_ingest_queue"
+        | "getIngestQueue"
+        | "get_ingest_queue" => CommandAction::IngestGetQueue,
 
         // ================================================================
         // Engine Control Stubs
@@ -375,7 +410,30 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 let resolver = invoke.resolver;
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
-                    match system::handle_export_file(&state, payload).await {
+                    match system::handle_export_file_with_app(Some(&app), &state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::ExportCancel => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match system::handle_export_cancel_with_app(Some(&app), &state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::RevealInFolder => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    match system::handle_reveal_in_folder(payload).await {
                         Ok(res) => resolver.resolve(res),
                         Err(e) => resolver.reject(e),
                     }
@@ -1029,7 +1087,25 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     match ingest::handle_ingest_file(&state, payload).await {
-                        Ok(res) => resolver.resolve(res),
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::IngestBatch => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match ingest::handle_ingest_batch(&state, payload).await {
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
                         Err(e) => resolver.reject(e),
                     }
                 });
@@ -1041,7 +1117,10 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     match ingest::handle_ingest_cancel(&state, payload).await {
-                        Ok(res) => resolver.resolve(res),
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
                         Err(e) => resolver.reject(e),
                     }
                 });
@@ -1053,7 +1132,40 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     match ingest::handle_ingest_vip(&state, payload).await {
-                        Ok(res) => resolver.resolve(res),
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::IngestPause => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match ingest::handle_ingest_pause(&state, payload).await {
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::IngestResume => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match ingest::handle_ingest_resume(&state, payload).await {
+                        Ok(res) => {
+                            ingest::emit_ingest_queue_snapshot(&app, &state).await;
+                            resolver.resolve(res);
+                        }
                         Err(e) => resolver.reject(e),
                     }
                 });
@@ -1187,5 +1299,52 @@ mod tests {
             route_command("toad:get_setup_info"),
             CommandAction::GetSetupInfo
         );
+    }
+
+    #[test]
+    fn test_route_command_ingest_pause_resume_and_aliases() {
+        assert_eq!(route_command("toad:ingest_pause"), CommandAction::IngestPause);
+        assert_eq!(route_command("pulex:ingest_pause"), CommandAction::IngestPause);
+        assert_eq!(route_command("ingestPause"), CommandAction::IngestPause);
+        assert_eq!(route_command("ingest_pause"), CommandAction::IngestPause);
+
+        assert_eq!(route_command("toad:ingest_resume"), CommandAction::IngestResume);
+        assert_eq!(route_command("pulex:ingest_resume"), CommandAction::IngestResume);
+        assert_eq!(route_command("ingestResume"), CommandAction::IngestResume);
+        assert_eq!(route_command("ingest_resume"), CommandAction::IngestResume);
+
+        assert_eq!(route_command("toad:get_ingest_queue"), CommandAction::IngestGetQueue);
+        assert_eq!(route_command("pulex:get_ingest_queue"), CommandAction::IngestGetQueue);
+        assert_eq!(route_command("getIngestQueue"), CommandAction::IngestGetQueue);
+        assert_eq!(route_command("get_ingest_queue"), CommandAction::IngestGetQueue);
+
+        assert_eq!(route_command("toad:ingest_batch"), CommandAction::IngestBatch);
+        assert_eq!(route_command("pulex:ingest_batch"), CommandAction::IngestBatch);
+        assert_eq!(route_command("ingestBatch"), CommandAction::IngestBatch);
+    }
+
+    #[test]
+    fn test_route_command_export_cancel_reveal_and_get_table_schema() {
+        assert_eq!(route_command("toad:export_file"), CommandAction::ExportFile);
+        assert_eq!(route_command("pulex:export_file"), CommandAction::ExportFile);
+
+        assert_eq!(route_command("toad:export_cancel"), CommandAction::ExportCancel);
+        assert_eq!(route_command("pulex:export_cancel"), CommandAction::ExportCancel);
+        assert_eq!(route_command("exportCancel"), CommandAction::ExportCancel);
+        assert_eq!(route_command("export_cancel"), CommandAction::ExportCancel);
+
+        assert_eq!(
+            route_command("toad:reveal_in_folder"),
+            CommandAction::RevealInFolder
+        );
+        assert_eq!(
+            route_command("pulex:reveal_in_folder"),
+            CommandAction::RevealInFolder
+        );
+        assert_eq!(route_command("revealInFolder"), CommandAction::RevealInFolder);
+        assert_eq!(route_command("reveal_in_folder"), CommandAction::RevealInFolder);
+
+        assert_eq!(route_command("toad:get_table_schema"), CommandAction::Schema);
+        assert_eq!(route_command("pulex:get_table_schema"), CommandAction::Schema);
     }
 }

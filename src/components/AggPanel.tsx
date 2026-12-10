@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useId } from "react";
 import { ColumnList } from "./ColumnList";
 import { ColumnListType, ColumnListTypes } from "./defs";
 import { aggFns, Schema } from "reltab";
@@ -13,7 +14,9 @@ const aggSelect = (
   viewParams: ViewParams,
   schema: Schema,
   cid: string,
-  updater: any
+  updater: any,
+  selectId: string,
+  displayName: string
 ) => {
   const colAggFn = viewParams.getAggFn(schema, cid);
 
@@ -40,7 +43,12 @@ const aggSelect = (
   const aggOptions = aggFns(schema.columnType(cid)).map(mkOption);
   return (
     <div className="bp4-select bp4-minimal">
-      <select value={colAggFn} onChange={handleChange}>
+      <select
+        id={selectId}
+        aria-label={`Aggregation function for ${displayName}`}
+        value={colAggFn}
+        onChange={handleChange}
+      >
         {aggOptions}
       </select>
     </div>
@@ -48,13 +56,21 @@ const aggSelect = (
 };
 
 const aggRowFormatter =
-  (viewParams: ViewParams, stateRef: any) =>
+  (viewParams: ViewParams, stateRef: any, idPrefix: string) =>
   (schema: Schema, cid: string): JSX.Element[] => {
     const displayName = schema.displayName(cid);
-    const select = aggSelect(viewParams, schema, cid, stateRef);
+    const selectId = `${idPrefix}-agg-${cid.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    const select = aggSelect(
+      viewParams,
+      schema,
+      cid,
+      stateRef,
+      selectId,
+      displayName
+    );
     return [
       <td key={cid} className="col-colName">
-        {displayName}
+        <label htmlFor={selectId}>{displayName}</label>
       </td>,
       <td key={"aggFn-" + cid} className="aggFn">
         {select}
@@ -73,16 +89,17 @@ export const AggPanel: React.FC<AggPanelProps> = ({
   viewParams,
   stateRef,
 }) => {
+  const idPrefix = useId();
   const columnIds = schema.sortedColumns();
   return (
     <div className="ui-block">
-      <h6 className="bp4-heading">Aggregation Functions</h6>
+      <h6 className="bp4-heading">Aggregation functions</h6>
       <ColumnList
         schema={schema}
         columnListType={ColumnListTypes.AGG}
-        headerLabels={["Agg Fn"]}
+        headerLabels={["Agg fn"]}
         items={columnIds}
-        rowFormatter={aggRowFormatter(viewParams, stateRef)}
+        rowFormatter={aggRowFormatter(viewParams, stateRef, idPrefix)}
         stateRef={stateRef}
       />
     </div>

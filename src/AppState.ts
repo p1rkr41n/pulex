@@ -4,7 +4,7 @@ import * as reltab from "reltab";
 import { DataSourcePath, DataSourceId } from "reltab";
 import { Timer } from "./Timer";
 import { Activity } from "./components/defs";
-import { TabEntry } from "./tabManager";
+import { TabEntry, ClosedTabSnapshot } from "./tabManager";
 /**
  * Immutable representation of application state
  */
@@ -59,6 +59,28 @@ export const defaultActiveLoadingFileInfo: ActiveLoadingFileInfo = {
   error: "",
 };
 
+export interface BackgroundToastItem {
+  id: string;
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  kind?: "info" | "success" | "warning" | "error" | "undo";
+  createdAtMs: number;
+}
+
+export interface ExportJobItem {
+  jobId: string;
+  filePath: string;
+  fileName: string;
+  format: ExportFormat;
+  stage: string;
+  percent?: number;
+  bytesWritten?: number;
+  elapsedMs?: number;
+  status: "running" | "completed" | "failed" | "cancelled";
+  error?: string;
+}
+
 export interface AppStateProps {
   initialized: boolean; // Has main process initialization completed?
 
@@ -68,10 +90,12 @@ export interface AppStateProps {
 
   tabs: Immutable.List<TabEntry>;
   activeTabId: string | null;
+  recentlyClosedTabs: Immutable.List<ClosedTabSnapshot>;
 
   viewState: ViewState | null;
   regexDialogOpen: boolean;
   parseTargetCol: string | null;
+  commandPaletteOpen: boolean;
   exportBeginDialogOpen: boolean;
   exportProgressDialogOpen: boolean;
   exportFormat: ExportFormat;
@@ -84,6 +108,8 @@ export interface AppStateProps {
   showRecordCount: boolean;
   ingestProgress: IngestProgressInfo;
   activeLoadingFile: ActiveLoadingFileInfo | null;
+  backgroundToasts: Immutable.List<BackgroundToastItem>;
+  activeExportJobs: Immutable.List<ExportJobItem>;
 }
 
 const defaultAppStateProps: AppStateProps = {
@@ -92,9 +118,11 @@ const defaultAppStateProps: AppStateProps = {
   rtc: null,
   tabs: Immutable.List<TabEntry>(),
   activeTabId: null,
+  recentlyClosedTabs: Immutable.List<ClosedTabSnapshot>(),
   viewState: null,
   regexDialogOpen: false,
   parseTargetCol: null,
+  commandPaletteOpen: false,
   exportBeginDialogOpen: false,
   exportProgressDialogOpen: false,
   exportFormat: "parquet",
@@ -106,6 +134,8 @@ const defaultAppStateProps: AppStateProps = {
   showRecordCount: true,
   ingestProgress: defaultIngestProgressInfo,
   activeLoadingFile: null,
+  backgroundToasts: Immutable.List<BackgroundToastItem>(),
+  activeExportJobs: Immutable.List<ExportJobItem>(),
 };
 
 export class AppState extends Immutable.Record(defaultAppStateProps) {
@@ -117,10 +147,12 @@ export class AppState extends Immutable.Record(defaultAppStateProps) {
 
   public readonly declare tabs: Immutable.List<TabEntry>;
   public readonly declare activeTabId: string | null;
+  public readonly declare recentlyClosedTabs: Immutable.List<ClosedTabSnapshot>;
 
   public readonly declare viewState: ViewState | null;
   public readonly declare regexDialogOpen: boolean;
   public readonly declare parseTargetCol: string | null;
+  public readonly declare commandPaletteOpen: boolean;
   public readonly declare exportBeginDialogOpen: boolean;
   public readonly declare exportProgressDialogOpen: boolean;
   public readonly declare exportFormat: ExportFormat;
@@ -132,5 +164,7 @@ export class AppState extends Immutable.Record(defaultAppStateProps) {
   public readonly declare showRecordCount: boolean;
   public readonly declare ingestProgress: IngestProgressInfo;
   public readonly declare activeLoadingFile: ActiveLoadingFileInfo | null;
+  public readonly declare backgroundToasts: Immutable.List<BackgroundToastItem>;
+  public readonly declare activeExportJobs: Immutable.List<ExportJobItem>;
 }
 

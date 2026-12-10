@@ -7,7 +7,7 @@ import * as reltab from "reltab";
 import { ViewParams } from "../ViewParams";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { NumFormatOptions } from "../NumFormatOptions";
 import { TextFormatOptions } from "../TextFormatOptions";
 import { ColumnType, ColumnKind } from "reltab";
@@ -24,6 +24,9 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
   viewParams,
   stateRef,
 }) => {
+  const idPrefix = useId();
+  const colKindSelectId = `${idPrefix}-format-col-kind`;
+  const columnSelectId = `${idPrefix}-format-col-select`;
   const firstCol =
     schema.columns && schema.columns.length > 0 ? schema.columns[0] : undefined;
   const [formatKind, setFormatKind] = useState("default");
@@ -52,7 +55,9 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
   ));
   const columnSelect = (
     <select
+      id={columnSelectId}
       className="format-col-select"
+      aria-label="Specific column"
       disabled={formatKind !== "column"}
       value={selectedColumn}
       onChange={(event) => handleColumnSelect(event)}
@@ -104,6 +109,8 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
 
   const colKindSelect = (
     <select
+      id={colKindSelectId}
+      aria-label="Default column type"
       disabled={formatKind !== "default"}
       value={colKind}
       onChange={(event) => handleTypeSelect(event)}
@@ -115,21 +122,27 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
   );
   return (
     <div className="ui-block">
-      <h6 className="bp4-heading">Apply To</h6>
+      <h6 className="bp4-heading">Apply to</h6>
       <div className="bp4-form-group">
+        <label htmlFor={colKindSelectId} className="sr-only">
+          Default column type
+        </label>
+        <label htmlFor={columnSelectId} className="sr-only">
+          Specific column
+        </label>
         <RadioGroup
           selectedValue={formatKind}
           onChange={(event) => handleFormatKind(event)}
         >
-          <Radio label="Default for Columns of Type " value="default">
+          <Radio label="Default for columns of type " value="default">
             {colKindSelect}
           </Radio>
-          <Radio label="Specific Column " value="column">
+          <Radio label="Specific column " value="column">
             {columnSelect}
           </Radio>
         </RadioGroup>
       </div>
-      <h6 className="bp4-heading">Format Properties</h6>
+      <h6 className="bp4-heading">Format properties</h6>
       {formatPanel}
     </div>
   );

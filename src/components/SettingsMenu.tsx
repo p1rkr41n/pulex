@@ -14,16 +14,30 @@ import { AppStateWithTabs, TabEntry } from "../tabManager";
 import { Activity } from "./defs";
 import { Sidebar } from "./Sidebar";
 import {
+  getInterfaceDensity,
   getKeyBadgeMode,
+  InterfaceDensity,
+  isReduceMotionEnabled,
+  isSingleKeyShortcutsEnabled,
   KeyBadgeMode,
   registerZoneActions,
+  setInterfaceDensity,
+  setReduceMotionEnabled,
+  setSingleKeyShortcutsEnabled,
+  subscribeInterfaceDensity,
   subscribeKeyBadgeMode,
+  subscribeReduceMotion,
+  subscribeSingleKeyShortcuts,
   toggleKeyBadgeVisibility,
   TUI_KEYMAP_SECTIONS,
 } from "../keyboardNav";
 import { KeyBadge } from "./KeyBadge";
 import { useToadTheme } from "../toadTheme";
 import { SunIcon } from "./icons/SunIcon";
+import {
+  getRecentlyClosedTabs,
+  subscribeClosedTabHistory,
+} from "../actions/tabHistory";
 import {
   addFilesToActiveProject,
   addFolderToActiveProject,
@@ -38,6 +52,7 @@ import {
   openSampleDataset,
   quitApp,
   reloadCurrentFile,
+  reopenClosedTab,
   saveWorkspaceAs,
   subscribeZoom,
   toggleShowHiddenCols,
@@ -77,6 +92,18 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   const [theme, toggleTheme] = useToadTheme();
   const [zoomPercent, setZoomPercent] = useState<number>(() => getZoomPercent());
   const [badgeMode, setBadgeMode] = useState<KeyBadgeMode>(() => getKeyBadgeMode());
+  const [singleKeyEnabled, setSingleKeyEnabledState] = useState<boolean>(() =>
+    isSingleKeyShortcutsEnabled()
+  );
+  const [interfaceDensity, setInterfaceDensityState] = useState<InterfaceDensity>(
+    () => getInterfaceDensity()
+  );
+  const [reduceMotion, setReduceMotionState] = useState<boolean>(() =>
+    isReduceMotionEnabled()
+  );
+  const [closedTabCount, setClosedTabCount] = useState<number>(
+    () => getRecentlyClosedTabs().length
+  );
   const [activeTab, setActiveTab] = useState<SettingsTabId>(
     defaultTab ?? "file"
   );
@@ -96,6 +123,25 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     return subscribeKeyBadgeMode((nextMode) => {
       setBadgeMode(nextMode);
     });
+  }, []);
+
+  useEffect(() => {
+    setSingleKeyEnabledState(isSingleKeyShortcutsEnabled());
+    const unsubSingle = subscribeSingleKeyShortcuts(setSingleKeyEnabledState);
+    setInterfaceDensityState(getInterfaceDensity());
+    const unsubDensity = subscribeInterfaceDensity(setInterfaceDensityState);
+    setReduceMotionState(isReduceMotionEnabled());
+    const unsubMotion = subscribeReduceMotion(setReduceMotionState);
+    setClosedTabCount(getRecentlyClosedTabs().length);
+    const unsubHistory = subscribeClosedTabHistory((hist) => {
+      setClosedTabCount(hist.length);
+    });
+    return () => {
+      unsubSingle();
+      unsubDensity();
+      unsubMotion();
+      unsubHistory();
+    };
   }, []);
 
   const effectiveState = appState ?? mutableGet(stateRef);
@@ -153,7 +199,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         return true;
       },
       q: () => {
-        void quitApp();
+        void quitApp(stateRef);
         return true;
       },
       arrowleft: () => {
@@ -173,7 +219,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         return true;
       },
     });
-  }, [isExpanded]);
+  }, [isExpanded, stateRef]);
 
   const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
@@ -205,20 +251,30 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
           <>
             <MenuItem
               icon="plus"
-              text="New Tab"
+              text="New tab"
               label="Ctrl+T"
               onClick={() => void newTab(stateRef)}
             />
             <MenuItem
               icon="duplicate"
-              text="Duplicate Active Tab"
-              label="Ctrl+Shift+T"
+              text="Duplicate active tab"
+              label="Ctrl+Shift+D"
               disabled={!currentActiveTab}
               onClick={() => void duplicateActiveTab(stateRef)}
             />
             <MenuItem
+              icon="undo"
+              text="Reopen closed tab"
+              label="Ctrl+Shift+T"
+              disabled={
+                closedTabCount === 0 &&
+                !(effectiveState.recentlyClosedTabs?.size > 0)
+              }
+              onClick={() => void reopenClosedTab(stateRef)}
+            />
+            <MenuItem
               icon="cross"
-              text="Close Active Tab"
+              text="Close active tab"
               label="Ctrl+W"
               disabled={!currentActiveTab}
               onClick={() => void closeActiveTab(stateRef)}
@@ -226,19 +282,19 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             <MenuDivider />
             <MenuItem
               icon="document-open"
-              text="Add Files to Active Project..."
+              text="Add files to active project..."
               label="Ctrl+O"
               onClick={() => void addFilesToActiveProject(stateRef)}
             />
             <MenuItem
               icon="folder-open"
-              text="Add Folder to Active Project..."
+              text="Add folder to active project..."
               label="Ctrl+Shift+O"
               onClick={() => void addFolderToActiveProject(stateRef)}
             />
             <MenuItem
               icon="refresh"
-              text="Reload Current File"
+              text="Reload current file"
               label="Ctrl+R / F5"
               disabled={!hasDsPath}
               onClick={() => void reloadCurrentFile(stateRef)}
@@ -246,7 +302,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             <MenuDivider />
             <MenuItem
               icon="floppy-disk"
-              text="Save As..."
+              text="Save as..."
               label="Ctrl+Shift+S"
               onClick={() => void saveWorkspaceAs(stateRef)}
             />
@@ -263,19 +319,19 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
           <>
             <MenuItem
               icon="zoom-in"
-              text="Zoom In"
+              text="Zoom in"
               label="Ctrl+="
               onClick={() => void zoomIn()}
             />
             <MenuItem
               icon="zoom-out"
-              text="Zoom Out"
+              text="Zoom out"
               label="Ctrl+-"
               onClick={() => void zoomOut()}
             />
             <MenuItem
               icon="reset"
-              text={`Zoom Reset (${zoomPercent}%)`}
+              text={`Zoom reset (${zoomPercent}%)`}
               label="Ctrl+0"
               disabled={zoomPercent === 100}
               onClick={() => void zoomReset()}
@@ -283,16 +339,49 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             <MenuDivider />
             <MenuItem
               icon={activity === "DataSource" ? "tick" : "blank"}
-              text="Toggle Workspace Sidebar"
+              text="Toggle workspace sidebar"
               label="Ctrl+B"
               onClick={() => void toggleSidebar(stateRef)}
             />
             <MenuItem
               icon={showHiddenCols ? "tick" : "blank"}
-              text="Show Hidden Columns"
+              text="Show hidden columns"
               label="Ctrl+Shift+H"
               disabled={!hasViewState}
               onClick={() => toggleShowHiddenCols(stateRef)}
+            />
+            <MenuDivider />
+            <MenuItem
+              role="menuitemcheckbox"
+              icon={singleKeyEnabled ? "tick" : "blank"}
+              text="Single-key shortcuts"
+              label={singleKeyEnabled ? "On" : "Off"}
+              aria-checked={singleKeyEnabled}
+              onClick={() => setSingleKeyShortcutsEnabled(!singleKeyEnabled)}
+            />
+            <MenuItem
+              role="menuitemcheckbox"
+              icon={interfaceDensity === "comfortable" ? "tick" : "blank"}
+              text="Interface density"
+              label={
+                interfaceDensity === "comfortable"
+                  ? "Comfortable (AAA 44px)"
+                  : "Compact"
+              }
+              aria-checked={interfaceDensity === "comfortable"}
+              onClick={() =>
+                setInterfaceDensity(
+                  interfaceDensity === "comfortable" ? "compact" : "comfortable"
+                )
+              }
+            />
+            <MenuItem
+              role="menuitemcheckbox"
+              icon={reduceMotion ? "tick" : "blank"}
+              text="Reduce motion"
+              label={reduceMotion ? "On" : "Off"}
+              aria-checked={reduceMotion}
+              onClick={() => setReduceMotionEnabled(!reduceMotion)}
             />
           </>
         );
@@ -301,17 +390,17 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
           <>
             <MenuItem
               icon="book"
-              text="Quick Start Guide"
+              text="Quick start guide"
               onClick={() => void openQuickStart(stateRef)}
             />
             <MenuItem
               icon="database"
-              text="Open Sample Dataset"
+              text="Open sample dataset"
               onClick={() => void openSampleDataset(stateRef)}
             />
             <MenuItem
               icon="issue"
-              text="Send Feedback / Bug Reports"
+              text="Send feedback / bug reports"
               onClick={() => void openFeedback()}
             />
             <MenuDivider />
@@ -428,10 +517,10 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                   type="button"
                   className="pulex-settings-action-btn pulex-settings-theme-btn"
                   aria-label={
-                    theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                    theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
                   }
                   title={
-                    theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                    theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
                   }
                   onClick={toggleTheme}
                 >
@@ -477,7 +566,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                 className="pulex-settings-action-btn pulex-settings-quit-btn"
                 aria-label="Quit"
                 title="Quit (Alt+F4)"
-                onClick={() => void quitApp()}
+                onClick={() => void quitApp(stateRef)}
               >
                 <Icon icon="power" size={15} />
               </button>

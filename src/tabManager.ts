@@ -1,11 +1,41 @@
 import * as Immutable from "immutable";
 import { DataSourcePath } from "reltab";
 import { ViewState } from "./ViewState";
+import { ViewParams } from "./ViewParams";
 import { DataRow } from "./PagedDataView";
 import { getCanonicalPathFromDSPath } from "./MultipleLoadingManager";
 import type { AppState, ActiveLoadingFileInfo } from "./AppState";
+import type { StateRef } from "oneref";
+import { update } from "oneref";
 
 export const MAX_HOT_TAB_DATAVIEWS = 4;
+export const MAX_CLOSED_TAB_HISTORY = 15;
+
+export interface AppliedExtraction {
+  id: string;
+  kind: string;
+  sourceColumn: string;
+  pattern: string;
+  outputColumns: string[];
+  viewName: string;
+  parentViewName: string;
+  createdAtMs: number;
+  extractionParams?: Record<string, unknown>;
+}
+
+export type AppliedExtractionRule = AppliedExtraction;
+
+export interface ClosedTabSnapshot {
+  tabId?: string;
+  dsPath: DataSourcePath | null;
+  canonicalPath?: string | null;
+  label: string;
+  viewParams: ViewParams | null;
+  uiState: TabUiState;
+  appliedExtractions?: AppliedExtraction[];
+  viewState?: ViewState | null;
+  closedAtMs: number;
+}
 
 export interface ExpandedEventState {
   rowData: DataRow;
@@ -24,6 +54,7 @@ export interface TabUiState {
   scrollLeft: number;
   activeRow: number | null;
   activeCol: number | null;
+  appliedExtractions: AppliedExtraction[];
 }
 
 export interface TabEntryProps {
@@ -42,7 +73,8 @@ export interface TabEntryProps {
 export function createDefaultTabUiState(
   overrides?: Partial<TabUiState>
 ): TabUiState {
-  return {
+  const { appliedExtractions, ...rest } = overrides || {};
+  const state = {
     filterOpen: false,
     filterDraftSql: "",
     expandedEvent: null,
@@ -52,8 +84,19 @@ export function createDefaultTabUiState(
     scrollLeft: 0,
     activeRow: null,
     activeCol: null,
-    ...overrides,
-  };
+    ...rest,
+  } as TabUiState;
+  if (appliedExtractions !== undefined) {
+    state.appliedExtractions = appliedExtractions.slice();
+  } else {
+    Object.defineProperty(state, "appliedExtractions", {
+      value: [] as AppliedExtraction[],
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return state;
 }
 
 const defaultTabEntryProps: TabEntryProps = {
@@ -406,4 +449,103 @@ export function captureActiveGridState(): void {
   } catch {
     // Non-fatal in headless or minimal DOM test environments
   }
+}
+
+export function createClosedTabSnapshot(tab: TabEntry): ClosedTabSnapshot {
+  const extractions = Array.isArray(tab.uiState?.appliedExtractions)
+    ? tab.uiState.appliedExtractions.slice()
+    : [];
+  return {
+    tabId: tab.tabId,
+    dsPath: tab.dsPath ?? tab.viewState?.dsPath ?? null,
+    canonicalPath: tab.canonicalPath ?? null,
+    label: tab.title || getTabTitleFromDSPath(tab.dsPath ?? null),
+    viewParams: tab.viewState?.viewParams ?? null,
+    uiState: createDefaultTabUiState({
+      ...tab.uiState,
+      expandedEvent: null,
+      regexDialogOpen: false,
+      parseTargetCol: null,
+      appliedExtractions: extractions,
+    }),
+    appliedExtractions: extractions,
+    viewState: tab.viewState ?? null,
+    closedAtMs: Date.now(),
+  };
+}
+
+export function pushClosedTabSnapshot(
+  history: ReadonlyArray<ClosedTabSnapshot>,
+  snapshot: ClosedTabSnapshot,
+  maxEntries: number = MAX_CLOSED_TAB_HISTORY
+): ClosedTabSnapshot[] {
+  const safeMax = Math.max(1, maxEntries);
+  const next = [snapshot, ...history];
+  return next.length > safeMax ? next.slice(0, safeMax) : next;
+}
+
+export function popClosedTabSnapshot(
+  history: ReadonlyArray<ClosedTabSnapshot>
+): { snapshot: ClosedTabSnapshot | null; rest: ClosedTabSnapshot[] } {
+  if (!history || history.length === 0) {
+    return { snapshot: null, rest: [] };
+  }
+  const [snapshot, ...rest] = history;
+  return { snapshot: snapshot ?? null, rest };
+}
+
+export function reorderTabsInList(
+  tabs: Immutable.List<TabEntry>,
+  fromIndex: number,
+  toIndex: number
+): Immutable.List<TabEntry> {
+  const size = tabs.size;
+  if (
+    fromIndex < 0 ||
+    fromIndex >= size ||
+    toIndex < 0 ||
+    toIndex >= size ||
+    fromIndex === toIndex
+  ) {
+    return tabs;
+  }
+  const movingTab = tabs.get(fromIndex);
+  if (!movingTab) {
+    return tabs;
+  }
+  return tabs.remove(fromIndex).insert(toIndex, movingTab);
+}
+
+export function moveTabInList(
+  tabs: Immutable.List<TabEntry>,
+  tabId: string,
+  direction: "left" | "right"
+): Immutable.List<TabEntry> {
+  const idx = tabs.findIndex((t) => t.tabId === tabId);
+  if (idx < 0) {
+    return tabs;
+  }
+  const targetIdx = direction === "left" ? idx - 1 : idx + 1;
+  return reorderTabsInList(tabs, idx, targetIdx);
+}
+
+export function moveTab(
+  stateRef: StateRef<AppState>,
+  tabId: string,
+  direction: "left" | "right"
+): boolean {
+  let moved = false;
+  update(stateRef, (st: AppState): AppState => {
+    const tabs = readTabsFromAppState(st);
+    const nextTabs = moveTabInList(tabs, tabId, direction);
+    if (nextTabs === tabs) {
+      return st;
+    }
+    moved = true;
+    return (st as unknown as Immutable.Record<Record<string, unknown>>).set(
+      "tabs",
+      nextTabs
+    ) as unknown as AppState;
+  });
+  return moved;
 }

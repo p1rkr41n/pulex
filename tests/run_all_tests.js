@@ -49,7 +49,7 @@ const SUITES = [
   {
     name: "Wide-Table & Laptop Peak Protection Suite",
     file: "test_wide_table_protection.js",
-    description: "Verifies PagedDataView partial cache clamping, computeProjectedColumns, and MultipleLoadingManager LRU byte cap",
+    description: "Verifies PagedDataView partial cache clamping, Rust view_planner buildViewRequest delegation, and MultipleLoadingManager LRU byte cap",
   },
   {
     name: "Optimization, Lazy Arrow & Bundle Gate Suite",
@@ -85,6 +85,11 @@ const SUITES = [
     name: "Stage 4 Hardening & v3.1.0 Release Gate Suite",
     file: "test_stage4_hardening_release.js",
     description: "Verifies v3.1.0 manifests, MSVC CFG/delayload/RES build.rs, portable window-state & SHA-256 DLL checks, 100MB log rotation, atomic derived_views, SQL/export watchdogs, cwd resolution, .txt/.gz ingestion, Clippy fixes, and English-only release hygiene",
+  },
+  {
+    name: "Design Audit, WCAG 2.2 AAA & WAI-ARIA APG 1.2 Suite",
+    file: "test_design_audit_fixes.js",
+    description: "Verifies WCAG 2.2 AA/AAA contrast math, focus/reduced-motion/forced-colors/typography LESS gates, LoadingModal removal, 11 APG 1.2 widgets, single-key guard, BackgroundJobStack, CommandPalette, filterPresets, Applied Extractions, and English-only policy",
   },
 ];
 

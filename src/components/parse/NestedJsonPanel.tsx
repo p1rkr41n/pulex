@@ -73,11 +73,34 @@ export const NestedJsonPanel: React.FC<NestedJsonPanelProps> = ({
     return `CREATE OR REPLACE VIEW "table_nested" AS\nSELECT\n  *,\n${projections.join(",\n")}\nFROM "current_table";`;
   }, [selectedCol, nestedFields]);
 
+  const activeCount = useMemo(
+    () => nestedFields.filter((f) => f.enabled).length,
+    [nestedFields]
+  );
+
+  const statusAnnouncement = isScanningNested
+    ? `Scanning nested JSON fields in ${selectedCol || "selected column"}...`
+    : nestedFields.length > 0
+      ? `Discovered ${nestedFields.length} nested JSON fields. ${activeCount} selected for extraction.`
+      : "";
+
   return (
     <div className="nested-json-content">
+      <span role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </span>
       {scanError && (
-        <Callout intent={Intent.DANGER} style={{ marginBottom: "8px" }}>
-          {scanError}
+        <Callout intent={Intent.DANGER} role="alert" style={{ marginBottom: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+            <span className="pulex-prose-measure">{scanError}</span>
+            <button
+              type="button"
+              className="bp4-button bp4-small"
+              onClick={onScanDeep}
+            >
+              Retry scan
+            </button>
+          </div>
         </Callout>
       )}
       <SampleScanController
@@ -92,6 +115,23 @@ export const NestedJsonPanel: React.FC<NestedJsonPanelProps> = ({
         totalFieldsCount={nestedFields.length}
       />
 
+      {!isScanningNested && nestedFields.length === 0 && !scanError && (
+        <div
+          className="pulex-prose-measure"
+          style={{
+            marginBottom: "8px",
+            padding: "8px 10px",
+            borderRadius: "4px",
+            border: "1px solid var(--pulex-control-border, #64748b)",
+            background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))",
+            fontSize: "11px",
+            color: "var(--pulex-muted-text, #3f4f61)",
+          }}
+        >
+          Run a sample or deep scan on <strong>{selectedCol || "the selected column"}</strong> to discover nested JSON paths and inferred column types.
+        </div>
+      )}
+
       <NestedFieldsTable
         fields={nestedFields}
         searchQuery={nestedSearch}
@@ -103,40 +143,61 @@ export const NestedJsonPanel: React.FC<NestedJsonPanelProps> = ({
         onChangeType={onChangeType}
       />
 
-      {/* Live DuckDB SQL Preview Accordion */}
-      <div style={{ marginTop: "8px", borderTop: "1px solid var(--md-sys-color-outline-variant, #e2e8f0)", paddingTop: "6px" }}>
+      {/* Live DuckDB SQL preview disclosure */}
+      <div style={{ marginTop: "8px", borderTop: "1px solid var(--pulex-control-border, #64748b)", paddingTop: "6px" }}>
         <div
-          onClick={() => setIsSqlPreviewOpen(!isSqlPreviewOpen)}
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            cursor: "pointer",
-            fontSize: "11px",
-            fontWeight: 600,
-            color: "var(--md-sys-color-on-surface-variant, #64748b)",
-            userSelect: "none",
+            gap: "8px",
           }}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-            <span>{isSqlPreviewOpen ? "▼" : "▶"}</span>
-            <span>Live DuckDB SQL View Preview</span>
-          </span>
-          <span style={{ fontSize: "10px", color: "var(--pulex-group-transform, #d97706)" }}>
-            {nestedFields.filter((f) => f.enabled).length} active columns &bull; &lt; 15ms execution
+          <button
+            type="button"
+            aria-expanded={isSqlPreviewOpen}
+            aria-controls="nested-json-sql-preview"
+            onClick={() => setIsSqlPreviewOpen(!isSqlPreviewOpen)}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+              background: "none",
+              border: "none",
+              padding: "2px 4px",
+              cursor: "pointer",
+              fontSize: "11px",
+              fontWeight: 600,
+              color: "var(--pulex-muted-text, #3f4f61)",
+            }}
+          >
+            <span aria-hidden="true">{isSqlPreviewOpen ? "▼" : "▶"}</span>
+            <span>Live DuckDB SQL view preview</span>
+          </button>
+          <span
+            style={{
+              fontSize: "11px",
+              fontWeight: 600,
+              color: "var(--pulex-group-transform-text, #78350f)",
+              borderLeft: "2px solid var(--pulex-group-transform, #d97706)",
+              paddingLeft: "6px",
+            }}
+          >
+            {activeCount} active columns &bull; &lt; 15ms execution
           </span>
         </div>
         {isSqlPreviewOpen && (
           <pre
+            id="nested-json-sql-preview"
             style={{
               maxHeight: "130px",
               overflow: "auto",
-              fontSize: "10.5px",
+              fontSize: "11px",
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
               background: "var(--md-sys-color-surface-container, #f8fafc)",
               padding: "8px 10px",
               borderRadius: "4px",
-              border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
+              border: "1px solid var(--pulex-control-border, #64748b)",
               margin: "6px 0 0 0",
               color: "var(--md-sys-color-on-surface, #0f172a)",
               lineHeight: 1.4,

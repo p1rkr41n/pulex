@@ -13,13 +13,11 @@ import { HTML5Backend } from "react-dnd-html5-backend";
 import {
   FocusStyleManager,
   Button,
-  Dialog,
   Classes,
   ProgressBar,
   FormGroup,
   InputGroup,
   HTMLSelect,
-  Text,
   Collapse,
   Spinner,
   Icon,
@@ -29,16 +27,31 @@ import { getAppToaster } from "../appToaster";
 export { getAppToaster } from "../appToaster";
 import { AboutDialog } from "./AboutDialog";
 import {
+  addFilesToActiveProject,
+  addFolderToActiveProject,
   closeAboutDialog,
+  closeQuitConfirm,
+  confirmQuitAnyway,
+  getQuitConfirmState,
+  getZoomFactor,
   handleGlobalKeyDown,
+  ingestAndOpenPaths,
   isAboutDialogOpen,
+  isCommandPaletteOpen,
+  openSampleDataset,
   subscribeAboutDialog,
+  subscribeQuitConfirm,
 } from "../appCommands";
+import { ProjectWorkspaceManager } from "../ProjectWorkspaceManager";
 import { GridPane, OpenURLFn } from "./GridPane";
 import { DataGridScrollController } from "./DataGrid";
 import { EventDetailSidebar } from "./EventDetailSidebar";
 import { DataRow } from "../PagedDataView";
-import { Footer, FooterControl } from "./Footer";
+import { FilterDrawer, FooterControl } from "./Footer";
+import { BottomHintsBar } from "./BottomHintsBar";
+import { BackgroundJobStack } from "./BackgroundJobStack";
+import { CommandPalette } from "./CommandPalette";
+import { TuiModalShell } from "./TuiModalShell";
 import { ParseSidebar } from "./RegexDialog";
 import { KeyHintOverlay } from "./KeyHintOverlay";
 import { KeymapOverlay } from "./KeymapOverlay";
@@ -46,6 +59,7 @@ import {
   FocusZone,
   getFocusZone,
   getGridNavController,
+  isModalDialogOpen,
   setFocusZone,
   subscribeFocusZone,
   triggerParseApply,
@@ -74,6 +88,7 @@ import { mutableGet, StateRef } from "oneref";
 import {
   DataSourcePath,
   FilterExp,
+  getDefaultDialect,
   ReltabConnection,
   resolvePath,
   safeJsonReplacer,
@@ -182,89 +197,32 @@ function computeQuerySignature(vs: ViewState | null | undefined): string {
   }
 }
 
+const LAST_EXPORT_DIR_KEY = "pulex.lastExportDir";
+
+function getLastExportDir(): string {
+  try {
+    return typeof localStorage !== "undefined"
+      ? localStorage.getItem(LAST_EXPORT_DIR_KEY) || ""
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function saveLastExportDir(filePath: string): void {
+  try {
+    if (typeof localStorage === "undefined" || !filePath) return;
+    const sepIdx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+    if (sepIdx > 0) {
+      localStorage.setItem(LAST_EXPORT_DIR_KEY, filePath.slice(0, sepIdx + 1));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const handleExportBeginDialogClose = (stateRef: StateRef<AppState>) => {
   actions.setExportBeginDialogOpen(false, stateRef);
-};
-
-const handleExportProgressDialogClose = (stateRef: StateRef<AppState>) => {
-  actions.setExportProgressDialogOpen(false, "", stateRef);
-};
-
-type ExportDialogProps = oneref.StateRefProps<AppState>;
-
-const ExportProgressDialog: React.FunctionComponent<ExportDialogProps> = ({
-  appState,
-  stateRef,
-}: ExportDialogProps) => {
-  let filterCountStr = "";
-
-  const { viewState, exportPercent } = appState;
-
-  const isBusy = exportPercent < 1;
-  const isComplete = !isBusy;
-  const okButtonRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (isComplete) {
-      setTimeout(() => {
-        okButtonRef.current?.focus();
-      }, 0);
-    }
-  }, [isComplete, okButtonRef]);
-
-  if (
-    appState.initialized &&
-    viewState !== null &&
-    viewState.dataView !== null
-  ) {
-    const viewParams = viewState.viewParams;
-    const queryView = appState.viewState.queryView;
-
-    if (queryView) {
-      const { filterRowCount } = queryView;
-      filterCountStr = filterRowCount.toLocaleString(undefined, {
-        useGrouping: true,
-      });
-    }
-  }
-
-  const exportWord = isBusy ? "Exporting" : "Exported";
-  const exportEllipsis = isBusy ? "..." : "";
-  const exportText = `${exportWord} ${filterCountStr} rows to ${appState.exportPathBaseName}${exportEllipsis}`;
-  return (
-    <Dialog
-      title="Export File"
-      onClose={() => handleExportProgressDialogClose(stateRef)}
-      isOpen={appState.exportProgressDialogOpen}
-    >
-      <div className={Classes.DIALOG_BODY}>
-        <Text className="bp4-text-large" ellipsize={true}>
-          {exportText}
-        </Text>
-        <br />
-        <ProgressBar stripes={isBusy} />
-      </div>
-      <div className={Classes.DIALOG_FOOTER}>
-        <div className={Classes.DIALOG_FOOTER_ACTIONS}>
-          <Button
-            disabled={isBusy}
-            autoFocus={true}
-            elementRef={okButtonRef}
-            onClick={() => handleExportProgressDialogClose(stateRef)}
-          >
-            OK
-          </Button>
-        </div>
-      </div>
-    </Dialog>
-  );
-};
-
-const IngestProgressDialog: React.FunctionComponent<ExportDialogProps> = () => {
-  // In Toad v1.3.12.1: Modal dialog is eliminated completely.
-  // Progress is displayed non-intrusively in-situ in the main center canvas
-  // without any modal backdrop blocking interactions with other files!
-  return null;
 };
 
 type ParquetOptionsSectionProps = {
@@ -283,8 +241,11 @@ export const ParquetOptionsSection: React.FunctionComponent<
 
     return (
       <>
-        <Button onClick={() => setIsExpanded(!isExpanded)}>
-          Parquet Options...
+        <Button
+          aria-expanded={isExpanded}
+          onClick={() => setIsExpanded(!isExpanded)}
+        >
+          Parquet options...
         </Button>
         <Collapse isOpen={isExpanded}>
           <div className={Classes.DIALOG_BODY}>
@@ -329,10 +290,9 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
 }: ExportBeginDialogProps) => {
   let filterCountStr = "";
 
-  // I tried using the Blueprint Dialog autoFocus prop, but it didn't work
-  // So let's try setting focus explicitly using an async handler:
   const pathButtonRef = useRef<HTMLButtonElement | null>(null);
   const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [exportStartError, setExportStartError] = useState<string | null>(null);
 
   const { viewState, exportBeginDialogOpen, exportPath, exportFormat } =
     appState;
@@ -340,14 +300,37 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
 
   useEffect(() => {
     if (exportBeginDialogOpen) {
-      // Delay the focus to allow the dialog to fully render
+      setExportStartError(null);
+      if (!exportPath) {
+        const tabs = getTabsFromAppState(appState);
+        const activeId = getActiveTabIdFromAppState(appState);
+        const activeTab = activeId
+          ? tabs.find((t) => t.tabId === activeId) || null
+          : null;
+        const baseName = (
+          activeTab?.title ||
+          appState.exportPathBaseName ||
+          "export"
+        )
+          .replace(/\.[^.]+$/, "")
+          .replace(/[<>:"/\\|?*]+/g, "_");
+        const dir = getLastExportDir();
+        const ext = exportFormat || "csv";
+        actions.setExportPath(`${dir}${baseName}_filtered.${ext}`, stateRef);
+      }
       setTimeout(() => {
         const focusButtonRef = hasPath ? exportButtonRef : pathButtonRef;
         focusButtonRef.current?.focus();
-        console.log("focus effect: ", hasPath, focusButtonRef.current);
       }, 0);
     }
-  }, [exportBeginDialogOpen, hasPath, exportButtonRef, pathButtonRef]);
+  }, [
+    exportBeginDialogOpen,
+    hasPath,
+    exportPath,
+    exportFormat,
+    appState,
+    stateRef,
+  ]);
 
   const [parquetExportOptions, setParquetExportOptions] = useState(
     defaultParquetExportOptions
@@ -358,8 +341,7 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
     viewState !== null &&
     viewState.dataView !== null
   ) {
-    const viewParams = viewState.viewParams;
-    const queryView = appState.viewState.queryView;
+    const queryView = viewState.queryView;
 
     if (queryView) {
       const { filterRowCount } = queryView;
@@ -377,14 +359,20 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
     ) : null;
 
   return (
-    <Dialog
-      title="Export"
+    <TuiModalShell
+      title="Export data"
       onClose={() => handleExportBeginDialogClose(stateRef)}
       isOpen={appState.exportBeginDialogOpen}
+      initialFocusRef={hasPath ? exportButtonRef : pathButtonRef}
     >
       <div className={Classes.DIALOG_BODY}>
         <p className="bp4-text-large">Export {filterCountStr} rows</p>
-        <FormGroup label="File Format" labelFor="export-format-select">
+        {exportStartError && (
+          <div className="pulex-inline-validation" role="alert">
+            {exportStartError}
+          </div>
+        )}
+        <FormGroup label="File format" labelFor="export-format-select">
           <HTMLSelect
             id="export-format-select"
             value={exportFormat}
@@ -398,40 +386,97 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
             ]}
           />
         </FormGroup>
-        <FormGroup label="Export To File" labelFor="export-path">
+        <FormGroup label="Export to file" labelFor="export-path">
           <InputGroup
             id="export-path"
             value={exportPath}
+            aria-invalid={!hasPath ? true : undefined}
+            aria-describedby={!hasPath ? "pulex-export-path-validation" : undefined}
             onChange={(e) => actions.setExportPath(e.target.value, stateRef)}
             rightElement={
               <Button
                 icon="folder-open"
                 minimal
+                aria-label="Browse export path"
                 elementRef={pathButtonRef}
                 intent={hasPath ? undefined : "primary"}
-                onClick={(e) => onBrowseExportPath?.(exportFormat)}
+                onClick={() => onBrowseExportPath?.(exportFormat)}
               />
             }
           />
+          {!hasPath && (
+            <div
+              id="pulex-export-path-validation"
+              className="pulex-inline-validation"
+              role="alert"
+            >
+              Enter or browse for a destination file path before exporting.
+            </div>
+          )}
         </FormGroup>
         {parquetOptionsSection}
       </div>
       <div className={Classes.DIALOG_FOOTER}>
         <div className={Classes.DIALOG_FOOTER_ACTIONS}>
           <Button
-            disabled={!hasPath}
+            minimal
+            onClick={() => handleExportBeginDialogClose(stateRef)}
+          >
+            Cancel
+          </Button>
+          <Button
+            aria-disabled={!hasPath}
+            aria-describedby={!hasPath ? "pulex-export-path-validation" : undefined}
             intent={hasPath ? "primary" : undefined}
             elementRef={exportButtonRef}
             onClick={() => {
-              actions.setExportBeginDialogOpen(false, stateRef);
-              onExportFile?.(exportFormat, exportPath, parquetExportOptions);
+              if (!hasPath) {
+                setExportStartError(
+                  "Enter or browse for a destination file path before exporting."
+                );
+                pathButtonRef.current?.focus();
+                return;
+              }
+              setExportStartError(null);
+              saveLastExportDir(exportPath);
+              try {
+                const res = (
+                  onExportFile
+                    ? onExportFile(exportFormat, exportPath, parquetExportOptions)
+                    : actions.startBackgroundExportJob(
+                        {
+                          exportFormat,
+                          exportPath,
+                          parquetExportOptions,
+                        },
+                        stateRef
+                      )
+                ) as unknown;
+                if (res && typeof (res as Promise<unknown>).then === "function") {
+                  (res as Promise<unknown>)
+                    .then(() => {
+                      actions.setExportBeginDialogOpen(false, stateRef);
+                    })
+                    .catch((err: any) => {
+                      setExportStartError(
+                        err?.message || "Failed to start background export."
+                      );
+                    });
+                } else {
+                  actions.setExportBeginDialogOpen(false, stateRef);
+                }
+              } catch (err: any) {
+                setExportStartError(
+                  err?.message || "Failed to start background export."
+                );
+              }
             }}
           >
-            Export
+            {filterCountStr ? `Export ${filterCountStr} rows` : "Export rows"}
           </Button>
         </div>
       </div>
-    </Dialog>
+    </TuiModalShell>
   );
 };
 
@@ -678,17 +723,13 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         !isPivoted &&
         isTauriRuntime &&
         curVs?.queryView?.viewRequest != null;
-      const canFetchViaEvalQuery =
-        !isPivoted &&
-        curVs?.queryView?.fullRowQuery != null &&
-        curVs?.dbc != null;
 
       const needsFullRow =
         rowIndex >= 0 &&
         curVs != null &&
         curVs.baseSchema != null &&
         hasMissingSchemaCols &&
-        (canFetchViaTauriFullRow || canFetchViaEvalQuery);
+        canFetchViaTauriFullRow;
 
       if (!needsFullRow) {
         updateExpandedEventForTab(requestTabId, {
@@ -749,65 +790,21 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         fullRowError: null,
       });
 
-      if (canFetchViaTauriFullRow) {
-        bridge!
-          .invoke<DataRow | null>("pulex:fetch_full_row", {
-            viewRequest: curVs.queryView!.viewRequest,
-            rowIndex: globalRowIndex0Based,
-            recordId: rawRecordId,
-          })
-          .then((res) => {
-            if (!isCurrentExpandRequest(requestTabId, reqId)) return;
-            if (res && typeof res === "object") {
-              cacheFullRow(cacheKey, res);
-              updateExpandedEventForTab(requestTabId, (prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      rowData: { ...prev.rowData, ...res },
-                      isLoadingFullRow: false,
-                      fullRowError: null,
-                    }
-                  : null
-              );
-            } else {
-              updateExpandedEventForTab(requestTabId, (prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      isLoadingFullRow: false,
-                    }
-                  : null
-              );
-            }
-          })
-          .catch((err) => {
-            if (!isCurrentExpandRequest(requestTabId, reqId)) return;
-            const errMsg = err?.message || String(err);
-            updateExpandedEventForTab(requestTabId, (prev) =>
-              prev
-                ? {
-                    ...prev,
-                    isLoadingFullRow: false,
-                    fullRowError: errMsg,
-                  }
-                : null
-            );
-          });
-        return;
-      }
-
-      curVs.dbc!
-        .evalQuery(curVs.queryView!.fullRowQuery!, globalRowIndex0Based, 1)
+      bridge!
+        .invoke<DataRow | null>("pulex:fetch_full_row", {
+          viewRequest: curVs.queryView!.viewRequest,
+          rowIndex: globalRowIndex0Based,
+          recordId: rawRecordId,
+        })
         .then((res) => {
           if (!isCurrentExpandRequest(requestTabId, reqId)) return;
-          if (res?.rowData && res.rowData.length > 0) {
-            cacheFullRow(cacheKey, res.rowData[0] as DataRow);
+          if (res && typeof res === "object") {
+            cacheFullRow(cacheKey, res);
             updateExpandedEventForTab(requestTabId, (prev) =>
               prev
                 ? {
                     ...prev,
-                    rowData: { ...prev.rowData, ...res.rowData[0] },
+                    rowData: { ...prev.rowData, ...res },
                     isLoadingFullRow: false,
                     fullRowError: null,
                   }
@@ -895,7 +892,17 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   }, []);
 
   const handleAddFilterFromDetail = useCallback(
-    (cid: string, value: any, displayName: string) => {
+    (
+      cid: string,
+      value: any,
+      _displayName: string,
+      op: "EQ" | "NEQ" = "EQ"
+    ) => {
+      if (op === "NEQ") {
+        const nextFE = actions.addFilterRuleWithOp(cid, "NEQ", value, stateRef);
+        onFilter?.(nextFE);
+        return;
+      }
       if (footerControlRef.current?.isExpanded()) {
         footerControlRef.current.addRuleFromDetail(cid, value);
       } else {
@@ -911,6 +918,55 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   );
   const aboutDialogOpenRef = useRef(aboutDialogOpen);
   aboutDialogOpenRef.current = aboutDialogOpen;
+
+  const [quitConfirmState, setQuitConfirmState] = useState(() =>
+    getQuitConfirmState()
+  );
+  const quitConfirmOpenRef = useRef(quitConfirmState.isOpen);
+  quitConfirmOpenRef.current = quitConfirmState.isOpen;
+  const quitCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [dismissedQueryError, setDismissedQueryError] = useState<string | null>(
+    null
+  );
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
+  const dragDepthRef = useRef<number>(0);
+  const [activeProjectInfo, setActiveProjectInfo] = useState<{
+    projectId: string;
+    projectName: string;
+  }>({ projectId: "", projectName: "Workspace" });
+
+  useEffect(() => {
+    setQuitConfirmState(getQuitConfirmState());
+    return subscribeQuitConfirm(setQuitConfirmState);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const mgr = ProjectWorkspaceManager.getInstance();
+    const syncWorkspace = () => {
+      mgr
+        .getWorkspace()
+        .then((ws) => {
+          if (!alive || !ws) return;
+          const active =
+            ws.projects.find((p) => p.projectId === ws.activeProjectId) ||
+            ws.projects[0];
+          if (active) {
+            setActiveProjectInfo({
+              projectId: active.projectId,
+              projectName: active.projectName || "Workspace",
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    syncWorkspace();
+    const unsub = mgr.subscribe(syncWorkspace);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -1059,7 +1115,10 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           return Boolean(
             aboutDialogOpenRef.current ||
               cur.exportBeginDialogOpen ||
-              cur.exportProgressDialogOpen
+              cur.commandPaletteOpen ||
+              isCommandPaletteOpen() ||
+              quitConfirmOpenRef.current ||
+              isModalDialogOpen()
           );
         },
       });
@@ -1068,8 +1127,46 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [stateRef]);
 
-  // Trigger grid resize when detail panel toggles
+  // Responsive drawer guard: bidirectional & zoom-aware (< 1024px effective width)
   const isDetailExpanded = expandedEvent !== null;
+  const isLeftSidebarOpen = activity !== "None" || parseExpanded;
+  const prevDetailExpandedRef = useRef<boolean>(isDetailExpanded);
+  const prevLeftSidebarOpenRef = useRef<boolean>(isLeftSidebarOpen);
+
+  useEffect(() => {
+    const enforceNarrowDrawerBudget = () => {
+      if (typeof window === "undefined") {
+        return;
+      }
+      const effectiveWidth = window.innerWidth / (getZoomFactor() || 1);
+      const cur = mutableGet(stateRef);
+      const curLeftOpen = cur.activity !== "None" || parseExpanded || cur.regexDialogOpen;
+      if (effectiveWidth < 1024 && isDetailExpanded && curLeftOpen) {
+        const leftJustOpened =
+          !prevLeftSidebarOpenRef.current && prevDetailExpandedRef.current;
+        if (leftJustOpened) {
+          handleCloseDetailRef.current();
+        } else {
+          if (cur.activity !== "None") {
+            actions.setActivity("None", stateRef);
+          }
+          if (cur.regexDialogOpen || parseExpanded) {
+            actions.setRegexDialogOpen(false, stateRef);
+          }
+        }
+      }
+      prevDetailExpandedRef.current = isDetailExpanded;
+      prevLeftSidebarOpenRef.current = isLeftSidebarOpen;
+    };
+    enforceNarrowDrawerBudget();
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", enforceNarrowDrawerBudget);
+      return () =>
+        window.removeEventListener("resize", enforceNarrowDrawerBudget);
+    }
+  }, [isDetailExpanded, activity, parseExpanded, stateRef]);
+
+  // Trigger grid resize when detail panel toggles
   useEffect(() => {
     const timer = setTimeout(() => {
       window.dispatchEvent(new Event("resize"));
@@ -1201,6 +1298,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
 
   let centerContent: JSX.Element | null = null;
   let pivotSidebar: JSX.Element | null = null;
+  let filterDrawerNode: JSX.Element | null = null;
 
   const activeLoading = activeTab
     ? activeTab.loadingState
@@ -1218,6 +1316,15 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     }
   }, [isFooterMounted, activeTab]);
 
+  const activeQueryErrorSig = viewState?.queryError
+    ? `${activeTabId || "legacy"}::${viewState.queryError}`
+    : null;
+  useEffect(() => {
+    setDismissedQueryError((prev) =>
+      prev && prev !== activeQueryErrorSig ? null : prev
+    );
+  }, [activeQueryErrorSig]);
+
   if (activeLoading && activeLoading.isLoading) {
     pivotSidebar = null;
     centerContent = (
@@ -1233,7 +1340,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           <h3 className="main-loading-title">
             Loading {activeLoading.fileName}...
           </h3>
-          <p className="main-loading-subtitle">
+          <p className="main-loading-subtitle pulex-prose-measure">
             {activeLoading.statusText ||
               "Processing and indexing data for instant analysis..."}
           </p>
@@ -1253,7 +1360,27 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               )}
             </div>
           </div>
-          <div className="main-loading-hint">
+          <div className="main-loading-actions" style={{ marginTop: 12 }}>
+            <Button
+              small
+              minimal
+              intent="danger"
+              icon="cross"
+              text="Cancel ingest"
+              onClick={() => {
+                try {
+                  const bridge: any = getHostBridge();
+                  bridge?.invoke?.("toad:ingest_cancel", {
+                    fileName: activeLoading.fileName,
+                    dsPath: activeLoading.dsPath,
+                  });
+                } catch {
+                  // ignore in headless tests
+                }
+              }}
+            />
+          </div>
+          <div className="main-loading-hint pulex-prose-measure">
             You can click any other file in the sidebar to analyze it while this dataset continues processing in the background.
           </div>
         </div>
@@ -1261,6 +1388,10 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     );
   } else if (activeLoading && activeLoading.error) {
     pivotSidebar = null;
+    const failedPath =
+      getCanonicalPathForView(activeLoading.dsPath) !== "__unknown__"
+        ? getCanonicalPathForView(activeLoading.dsPath)
+        : activeLoading.fileName;
     centerContent = (
       <div
         className={`center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
@@ -1272,7 +1403,43 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           <h3 className="main-error-title">
             Error loading {activeLoading.fileName}
           </h3>
-          <p className="main-error-desc">{activeLoading.error}</p>
+          <p className="main-error-desc pulex-prose-measure">
+            {activeLoading.error}
+          </p>
+          <div
+            className="main-error-actions"
+            style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}
+          >
+            <Button
+              intent="primary"
+              icon="refresh"
+              text="Retry ingest"
+              onClick={() => {
+                if (failedPath && failedPath !== activeLoading.fileName) {
+                  void ingestAndOpenPaths([failedPath], stateRef);
+                } else {
+                  void (tabActions.reopenCurrentView ?? actions.reopenCurrentView)(
+                    stateRef,
+                    activeTabId
+                  );
+                }
+              }}
+            />
+            <Button
+              minimal
+              intent="danger"
+              icon="trash"
+              text="Remove from project"
+              onClick={() => {
+                if (activeProjectInfo.projectId && failedPath) {
+                  void ProjectWorkspaceManager.getInstance().removeFileFromProject(
+                    activeProjectInfo.projectId,
+                    failedPath
+                  );
+                }
+              }}
+            />
+          </div>
         </div>
       </div>
     );
@@ -1291,28 +1458,159 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         stateRef={stateRef}
       />
     );
+    let activeFilterSql = "";
+    try {
+      activeFilterSql = viewState.viewParams?.filterExp
+        ? viewState.viewParams.filterExp.toSqlWhere(getDefaultDialect())
+        : "";
+    } catch {
+      activeFilterSql = "";
+    }
+    const activeOmni = viewState.viewParams?.omniSearch
+      ? String(viewState.viewParams.omniSearch).trim()
+      : "";
+    const isFilteredEmpty =
+      viewState.queryView?.rowCount === 0 &&
+      Boolean(activeFilterSql || activeOmni);
+    const showStaleBanner = Boolean(
+      viewState.queryError && dismissedQueryError !== activeQueryErrorSig
+    );
+
     centerContent = (
-      <>
-        <div className="grid-and-detail-container">
-          <GridPane
-            appState={appState}
-            viewState={viewState}
-            stateRef={stateRef}
-            clipboard={clipboard}
-            openURL={openURL}
-            embedded={embedded}
-            onCellClick={onCellClick}
-            onSelectionChange={onSelectionChange}
-            onExpandEvent={handleExpandEvent}
-            expandedRowIndex={expandedEvent ? expandedEvent.rowIndex : null}
-            registerScrollController={handleRegisterGridScrollController}
-            activeTabId={activeTabId}
-            initialScrollTop={activeTab?.uiState.scrollTop}
-            initialScrollLeft={activeTab?.uiState.scrollLeft}
-            initialActiveRow={activeTab?.uiState.activeRow}
-            initialActiveCol={activeTab?.uiState.activeCol}
-          />
-          {expandedEvent && (
+      <div
+        className="grid-and-detail-container"
+        style={{ position: "relative" }}
+      >
+        {showStaleBanner && (
+          <div
+            className="pulex-query-error-banner"
+            role="alert"
+            style={{
+              position: "absolute",
+              top: 8,
+              left: 12,
+              right: 12,
+              zIndex: 30,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <span className="pulex-query-error-text">
+              <strong>Query error (showing previous results):</strong>{" "}
+              {viewState.queryError}
+            </span>
+            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+              <Button
+                small
+                minimal
+                text="Edit filter"
+                onClick={() => footerControlRef.current?.openRawSql?.()}
+              />
+              <Button
+                small
+                intent="primary"
+                text="Retry query"
+                onClick={() =>
+                  void (tabActions.reopenCurrentView ?? actions.reopenCurrentView)(
+                    stateRef,
+                    activeTabId
+                  )
+                }
+              />
+              <Button
+                small
+                minimal
+                text="Dismiss"
+                onClick={() => setDismissedQueryError(activeQueryErrorSig)}
+              />
+            </div>
+          </div>
+        )}
+        <GridPane
+          appState={appState}
+          viewState={viewState}
+          stateRef={stateRef}
+          clipboard={clipboard}
+          openURL={openURL}
+          embedded={embedded}
+          onCellClick={onCellClick}
+          onSelectionChange={onSelectionChange}
+          onExpandEvent={handleExpandEvent}
+          expandedRowIndex={expandedEvent ? expandedEvent.rowIndex : null}
+          registerScrollController={handleRegisterGridScrollController}
+          activeTabId={activeTabId}
+          initialScrollTop={activeTab?.uiState.scrollTop}
+          initialScrollLeft={activeTab?.uiState.scrollLeft}
+          initialActiveRow={activeTab?.uiState.activeRow}
+          initialActiveCol={activeTab?.uiState.activeCol}
+        />
+        {isFilteredEmpty && (
+          <div
+            className="pulex-filtered-empty"
+            role="status"
+            aria-live="polite"
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 20,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              pointerEvents: "auto",
+            }}
+          >
+            <div className="pulex-filtered-empty-card pulex-prose-measure">
+              <h3>No matching rows</h3>
+              <p>The current filter or omni-search returned 0 rows.</p>
+              <div
+                className="pulex-filtered-empty-chips"
+                style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}
+              >
+                {activeOmni && (
+                  <span className="pulex-omni-chip">
+                    <span>Search: &ldquo;{activeOmni}&rdquo;</span>
+                    <button
+                      type="button"
+                      className="pulex-omni-chip-clear"
+                      aria-label="Clear omni-search"
+                      onClick={() => actions.setOmniSearch("", stateRef)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+                {activeFilterSql && (
+                  <code className="pulex-filtered-empty-sql">
+                    WHERE {activeFilterSql}
+                  </code>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <Button
+                  intent="primary"
+                  text="Clear all filters & search"
+                  onClick={() => {
+                    actions.setFilter(new FilterExp(), stateRef);
+                    actions.setOmniSearch("", stateRef);
+                  }}
+                />
+                <Button
+                  minimal
+                  text="Edit filter"
+                  onClick={() => footerControlRef.current?.setExpanded?.(true)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+        {expandedEvent && (
+          <aside
+            className="pulex-zone-detail"
+            aria-label="Event detail inspector"
+          >
             <EventDetailSidebar
               schema={viewState.baseSchema}
               rowData={expandedEvent.rowData}
@@ -1328,19 +1626,26 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               onClose={handleCloseDetail}
               clipboard={clipboard}
               onAddFilter={handleAddFilterFromDetail}
+              onExcludeFilter={(cid, value, displayName) =>
+                handleAddFilterFromDetail(cid, value, displayName, "NEQ")
+              }
+              stateRef={stateRef}
             />
-          )}
-        </div>
-        <Footer
-          key={activeTabId || "legacy"}
-          appState={appState}
-          stateRef={stateRef}
-          rightFooterSlot={rightFooterSlot}
-          onFilter={onFilter}
-          registerFooterControl={handleRegisterFooterControl}
-          onExpandedChange={handleFooterExpandedChange}
-        />
-      </>
+          </aside>
+        )}
+      </div>
+    );
+    filterDrawerNode = (
+      <FilterDrawer
+        key={activeTabId || "legacy"}
+        appState={appState}
+        stateRef={stateRef}
+        rightFooterSlot={rightFooterSlot}
+        onFilter={onFilter}
+        registerFooterControl={handleRegisterFooterControl}
+        onExpandedChange={handleFooterExpandedChange}
+        hideZonePill={true}
+      />
     );
   } else if (
     appState.initialized &&
@@ -1368,7 +1673,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           <div className="main-error-card">
             <Icon icon="error" iconSize={40} intent="danger" />
             <h3 className="main-error-title">Error opening {fileName}</h3>
-            <p className="main-error-desc">{viewState.queryError}</p>
+            <p className="main-error-desc pulex-prose-measure">
+              {viewState.queryError}
+            </p>
             <Button
               intent="primary"
               icon="refresh"
@@ -1395,7 +1702,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               <Spinner size={48} intent="primary" />
             </div>
             <h3 className="main-loading-title">Opening {fileName}...</h3>
-            <p className="main-loading-subtitle">
+            <p className="main-loading-subtitle pulex-prose-measure">
               Fetching dataset rows and calculating metrics...
             </p>
           </div>
@@ -1410,19 +1717,100 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         data-pulex-zone="grid"
         onMouseDown={() => setFocusZone("grid")}
       >
-        <div className="main-empty-card">
+        <div className="main-empty-card pulex-prose-measure">
           <Icon icon="th" iconSize={48} color="#94a3b8" />
-          <h3 className="main-empty-title">Ready for Analysis</h3>
+          <h3 className="main-empty-title">Ready for analysis</h3>
           <p className="main-empty-desc">
-            Select a file from the Data Sources panel on the left or drop files here to start analyzing.
+            Select a file from Projects on the left, drop files onto this workspace, or use the actions below to begin.
           </p>
+          <div
+            className="pulex-empty-ctas"
+            style={{
+              display: "flex",
+              gap: 8,
+              flexWrap: "wrap",
+              justifyContent: "center",
+              marginTop: 14,
+            }}
+          >
+            <Button
+              intent="primary"
+              icon="document-open"
+              text={`+ Add files to ${activeProjectInfo.projectName}`}
+              onClick={() => void addFilesToActiveProject(stateRef)}
+            />
+            <Button
+              icon="folder-open"
+              text="Add folder..."
+              onClick={() => void addFolderToActiveProject(stateRef)}
+            />
+            <Button
+              minimal
+              icon="database"
+              text="Open sample dataset"
+              onClick={() => void openSampleDataset(stateRef)}
+            />
+          </div>
         </div>
       </div>
     );
   }
 
+  const handleDragEnter = (e: React.DragEvent<HTMLElement>) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDragOver(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (!isDragOver) setIsDragOver(true);
+    }
+  };
+
+  const handleDragLeave = () => {
+    if (dragDepthRef.current > 0) {
+      dragDepthRef.current -= 1;
+    }
+    if (dragDepthRef.current <= 0) {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const files = e.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+    const paths: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i] as any;
+      if (f && typeof f.path === "string" && f.path) {
+        paths.push(f.path);
+      }
+    }
+    if (paths.length > 0) {
+      void ingestAndOpenPaths(paths, stateRef);
+    }
+  };
+
   const centerPane = (
-    <div className="center-app-pane">
+    <main
+      className="center-app-pane"
+      aria-label="Data workspace"
+      data-pulex-zone="grid"
+      style={{ position: "relative" }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       {!embedded && (
         <TabBar
           appState={appState}
@@ -1431,35 +1819,78 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         />
       )}
       {centerContent}
-    </div>
+      {filterDrawerNode}
+      <BottomHintsBar
+        appState={appState}
+        stateRef={stateRef}
+        filterOpen={filterPanelOpen}
+        onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
+        rightSlot={rightFooterSlot}
+      />
+      {isDragOver && (
+        <div
+          className="pulex-drag-overlay"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 50,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            pointerEvents: "none",
+          }}
+        >
+          <div className="pulex-drag-overlay-card">
+            <Icon icon="import" iconSize={32} />
+            <span>Drop log files or workspace to open</span>
+          </div>
+        </div>
+      )}
+    </main>
   );
   const dataSourceSidebar = showDataSources ? (
     <DataSourceSidebar expanded={dataSourceExpanded} stateRef={stateRef} />
   ) : null;
+  const hasSidebarOpen = Boolean(
+    (showDataSources && dataSourceExpanded) ||
+      (pivotSidebar && pivotPropsExpanded) ||
+      parseExpanded ||
+      settingsExpanded
+  );
   mainContents = (
     <div className="container-fluid full-height main-container toad-app-pane tad-app-pane">
       <DndProvider manager={dndManager}>
-        <ActivityBar
-          activity={activity}
-          showDataSources={showDataSources}
-          appState={appState}
-          stateRef={stateRef}
-          filterOpen={filterPanelOpen}
-          onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
-        />
-        {dataSourceSidebar}
-        {pivotSidebar}
-        <ParseSidebar
-          appState={appState}
-          stateRef={stateRef}
-          expanded={parseExpanded}
-        />
-        <SettingsMenu
-          expanded={settingsExpanded}
-          activity={activity}
-          appState={appState}
-          stateRef={stateRef}
-        />
+        <aside className="pulex-zone-rail" aria-label="Primary navigation">
+          <ActivityBar
+            activity={activity}
+            showDataSources={showDataSources}
+            appState={appState}
+            stateRef={stateRef}
+            filterOpen={filterPanelOpen}
+            onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
+          />
+        </aside>
+        <aside
+          className="pulex-zone-sidebar"
+          aria-label="Workspace panels"
+          style={hasSidebarOpen ? undefined : { display: "contents" }}
+        >
+          {dataSourceSidebar}
+          {pivotSidebar}
+          <ParseSidebar
+            appState={appState}
+            stateRef={stateRef}
+            expanded={parseExpanded}
+          />
+          <SettingsMenu
+            expanded={settingsExpanded}
+            activity={activity}
+            appState={appState}
+            stateRef={stateRef}
+          />
+        </aside>
         {centerPane}
       </DndProvider>
       <ExportBeginDialog
@@ -1468,7 +1899,62 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         onBrowseExportPath={onBrowseExportPath}
         onExportFile={onExportFile}
       />
-      <ExportProgressDialog appState={appState} stateRef={stateRef} />
+      <BackgroundJobStack
+        appState={appState}
+        stateRef={stateRef}
+        onRetryExport={(job) => {
+          if (job.filePath && typeof onExportFile === "function") {
+            onExportFile(job.format, job.filePath, defaultParquetExportOptions);
+          } else if (job.filePath) {
+            actions.startBackgroundExportJob(
+              { exportFormat: job.format, exportPath: job.filePath },
+              stateRef
+            );
+          } else {
+            actions.setExportFormat(job.format, stateRef);
+            actions.setExportBeginDialogOpen(true, stateRef);
+          }
+        }}
+      />
+      <CommandPalette
+        appState={appState}
+        stateRef={stateRef}
+        onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
+      />
+      <TuiModalShell
+        isOpen={quitConfirmState.isOpen}
+        onClose={() => closeQuitConfirm()}
+        role="alertdialog"
+        variant="confirm-danger"
+        title="Unsaved workspace changes"
+        descriptionId="pulex-quit-confirm-desc"
+        cancelFocusRef={quitCancelBtnRef}
+      >
+        <div className={Classes.DIALOG_BODY}>
+          <p id="pulex-quit-confirm-desc" className="pulex-prose-measure">
+            {quitConfirmState.message ||
+              `You have ${quitConfirmState.dirtyCount} unsaved tab${
+                quitConfirmState.dirtyCount === 1 ? "" : "s"
+              } with modified queries or filters. Quitting now will discard unsaved workspace changes.`}
+          </p>
+        </div>
+        <div className={Classes.DIALOG_FOOTER}>
+          <div className={Classes.DIALOG_FOOTER_ACTIONS}>
+            <Button
+              elementRef={quitCancelBtnRef}
+              onClick={() => closeQuitConfirm()}
+            >
+              Cancel
+            </Button>
+            <Button
+              intent="danger"
+              onClick={() => void confirmQuitAnyway()}
+            >
+              Quit anyway
+            </Button>
+          </div>
+        </div>
+      </TuiModalShell>
       <AboutDialog isOpen={aboutDialogOpen} onClose={closeAboutDialog} />
       <KeyHintOverlay />
       <KeymapOverlay />

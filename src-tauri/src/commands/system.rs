@@ -14,12 +14,16 @@
 //! - quit_app: Cleanly terminates the Tauri application runtime.
 
 use crate::engine::query_compiler::QueryExpCompiler;
-use crate::ledger::parquet_ledger::generate_project_id;
+use crate::ingest::scheduler::CancellationToken;
+use crate::ledger::parquet_ledger::{current_time_ms, generate_project_id};
 use crate::portable::ToadConfig;
-use crate::state::AppState;
+use crate::state::{AppState, ExportCancelHandle};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -308,31 +312,224 @@ pub async fn handle_browse_export_path<R: Runtime>(
     }
 }
 
+/// Structured camelCase payload emitted on `export:started`, `export:progress`,
+/// `export:completed`, `export:failed`, and `export:cancelled`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportJobEventPayload {
+    pub job_id: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub format: String,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_written: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn sanitize_job_id_for_filename(job_id: &str) -> String {
+    let cleaned: String = job_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "job".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn emit_export_event<R: Runtime>(
+    app: Option<&AppHandle<R>>,
+    event_name: &str,
+    payload: &ExportJobEventPayload,
+) {
+    if let Some(handle) = app {
+        let _ = handle.emit(event_name, payload);
+    }
+}
+
+struct InFlightExportGuard(Arc<AtomicBool>);
+
+impl Drop for InFlightExportGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct ExportTickerGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for ExportTickerGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.abort();
+        }
+    }
+}
+
+/// Remove any leftover `.pulex_export_*.tmp` scratch files directly inside `dir` (non-recursive).
+pub fn cleanup_stray_export_tmp_files_in_dir(dir: &Path) -> usize {
+    if !dir.exists() {
+        return 0;
+    }
+    let mut removed = 0usize;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.contains(".pulex_export_") && name.ends_with(".tmp") {
+                    if std::fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// Remove any leftover `.pulex_export_*.tmp` scratch files in `dir` (and immediate subdirectories).
+pub fn cleanup_stray_export_tmp_files(dir: &Path) -> usize {
+    if !dir.exists() {
+        return 0;
+    }
+    let mut removed = 0usize;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    for sub in sub_entries.flatten() {
+                        let sp = sub.path();
+                        if sp.is_file() {
+                            let name = sp.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                            if name.contains(".pulex_export_") && name.ends_with(".tmp") {
+                                if std::fs::remove_file(&sp).is_ok() {
+                                    removed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if path.is_file() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.contains(".pulex_export_") && name.ends_with(".tmp") {
+                    if std::fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// Strip Windows extended-length UNC prefix (`\\?\` or `\\?\UNC\`) from canonicalized paths
+/// so native OS utilities like `explorer.exe` accept them cleanly.
+pub fn strip_unc_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{}", rest);
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    raw.into_owned()
+}
+
+/// Validate that `raw_path` is non-empty and exists on disk, then canonicalize it and strip any
+/// Windows extended-length UNC prefix.
+pub fn validate_and_canonicalize_reveal_path(raw_path: &str) -> Result<String, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Missing filePath in reveal_in_folder".to_string());
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.exists() {
+        return Err(format!("Cannot reveal missing path: {}", trimmed));
+    }
+    let canonical = std::fs::canonicalize(candidate)
+        .map_err(|e| format!("Failed to canonicalize path '{}': {}", trimmed, e))?;
+    Ok(strip_unc_prefix(&canonical))
+}
+
 /// Handle toad:export_file (exports current table or QueryExp to CSV, Parquet, or JSONL via DuckDB COPY)
+/// using atomic `.tmp` staging, cooperative cancellation, and real-time `export:*` events.
 pub async fn handle_export_file(state: &AppState, payload: Value) -> Result<Value, String> {
-    let target_path = payload
+    handle_export_file_with_app::<tauri::Wry>(None, state, payload).await
+}
+
+/// AppHandle-aware `toad:export_file` handler emitting real-time `export:*` lifecycle events.
+pub async fn handle_export_file_with_app<R: Runtime>(
+    app: Option<&AppHandle<R>>,
+    state: &AppState,
+    payload: Value,
+) -> Result<Value, String> {
+    let target_path_str = payload
         .get("exportPath")
         .or_else(|| payload.get("filePath"))
         .or_else(|| payload.get("targetPath"))
         .or_else(|| payload.get("path"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| "Missing filePath/exportPath in toad:export_file".to_string())?
         .to_string();
+
+    let job_id = payload
+        .get("jobId")
+        .or_else(|| payload.get("job_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("exp_{}", generate_project_id()));
 
     let format_str = payload
         .get("exportFormat")
         .or_else(|| payload.get("format"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase())
         .unwrap_or_else(|| {
-            Path::new(&target_path)
+            Path::new(&target_path_str)
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("csv")
                 .to_lowercase()
         });
+
+    let target_path = PathBuf::from(&target_path_str);
+    let file_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&target_path_str)
+        .to_string();
+
+    let tmp_path_str = format!(
+        "{}.pulex_export_{}_{}.tmp",
+        target_path_str,
+        std::process::id(),
+        sanitize_job_id_for_filename(&job_id)
+    );
+    let tmp_path = PathBuf::from(&tmp_path_str);
 
     let source_sql = if let Some(vr_val) = payload.get("viewRequest").filter(|v| !v.is_null()) {
         let vr: crate::engine::view_planner::FetchViewPageRequest =
@@ -350,10 +547,10 @@ pub async fn handle_export_file(state: &AppState, payload: Value) -> Result<Valu
         "SELECT * FROM \"main_table\"".to_string()
     };
 
-    if let Some(parent) = Path::new(&target_path).parent() {
+    if let Some(parent) = target_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let safe_dst = target_path.replace('\\', "/").replace('\'', "''");
+    let safe_tmp_dst = tmp_path_str.replace('\\', "/").replace('\'', "''");
     let parquet_compression = payload
         .get("parquetExportOptions")
         .and_then(|o| o.get("compression"))
@@ -372,30 +569,316 @@ pub async fn handle_export_file(state: &AppState, payload: Value) -> Result<Valu
         _ => "(FORMAT CSV, HEADER true)".to_string(),
     };
 
-    let copy_sql = format!("COPY ({}) TO '{}' {};", source_sql, safe_dst, copy_opts);
+    let copy_sql = format!("COPY ({}) TO '{}' {};", source_sql, safe_tmp_dst, copy_opts);
     let timeout_ms = payload
         .get("timeoutMs")
         .or_else(|| payload.get("timeout_ms"))
         .and_then(|v| v.as_u64())
         .filter(|&t| t > 0)
         .unwrap_or(600_000);
+
     let pool = state.get_duckdb_pool().await;
-    if let Err(e) = pool
-        .eval_ui_conn_cancellable(timeout_ms, move |con| {
+    let cancel_token = CancellationToken::new();
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let event_emitted = Arc::new(AtomicBool::new(false));
+    let started_at = std::time::Instant::now();
+    let started_at_ms = current_time_ms().max(0) as u64;
+
+    let cancel_handle = ExportCancelHandle {
+        job_id: job_id.clone(),
+        token: cancel_token.clone(),
+        interrupt: pool.ui_interrupt_handle(),
+        in_flight: in_flight.clone(),
+        event_emitted: event_emitted.clone(),
+        tmp_path: tmp_path.clone(),
+        target_path: target_path.clone(),
+        file_name: file_name.clone(),
+        format: format_str.clone(),
+        started_at_ms,
+    };
+    state.register_export_handle(cancel_handle).await;
+
+    emit_export_event(
+        app,
+        "export:started",
+        &ExportJobEventPayload {
+            job_id: job_id.clone(),
+            file_path: target_path_str.clone(),
+            file_name: file_name.clone(),
+            format: format_str.clone(),
+            stage: "started".to_string(),
+            percent: Some(0),
+            bytes_written: Some(0),
+            elapsed_ms: Some(0),
+            error: None,
+        },
+    );
+
+    let ticker_guard = if let Some(app_handle) = app.cloned() {
+        let tk_token = cancel_token.clone();
+        let tk_tmp = tmp_path.clone();
+        let tk_job_id = job_id.clone();
+        let tk_target = target_path_str.clone();
+        let tk_fname = file_name.clone();
+        let tk_fmt = format_str.clone();
+        let tk_started = started_at;
+        ExportTickerGuard(Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if tk_token.is_cancelled() {
+                    break;
+                }
+                let bytes = std::fs::metadata(&tk_tmp).map(|m| m.len()).unwrap_or(0);
+                let elapsed = tk_started.elapsed().as_millis() as u64;
+                let _ = app_handle.emit(
+                    "export:progress",
+                    &ExportJobEventPayload {
+                        job_id: tk_job_id.clone(),
+                        file_path: tk_target.clone(),
+                        file_name: tk_fname.clone(),
+                        format: tk_fmt.clone(),
+                        stage: "writing".to_string(),
+                        percent: None,
+                        bytes_written: Some(bytes),
+                        elapsed_ms: Some(elapsed),
+                        error: None,
+                    },
+                );
+            }
+        })))
+    } else {
+        ExportTickerGuard(None)
+    };
+
+    let exec_in_flight = in_flight.clone();
+    let exec_res = pool
+        .eval_ui_conn_cancellable_with_token(timeout_ms, cancel_token.clone(), move |con| {
+            exec_in_flight.store(true, Ordering::SeqCst);
+            let _guard = InFlightExportGuard(exec_in_flight);
             crate::engine::duckdb_pool::execute_batch_ffi(con, &copy_sql)
         })
-        .await
-    {
-        let _ = std::fs::remove_file(&target_path);
+        .await;
+
+    drop(ticker_guard);
+    state.unregister_export_handle(&job_id).await;
+    let elapsed_ms = started_at.elapsed().as_millis() as u64;
+
+    if let Err(e) = exec_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        if cancel_token.is_cancelled() {
+            if !event_emitted.swap(true, Ordering::SeqCst) {
+                emit_export_event(
+                    app,
+                    "export:cancelled",
+                    &ExportJobEventPayload {
+                        job_id: job_id.clone(),
+                        file_path: target_path_str.clone(),
+                        file_name,
+                        format: format_str,
+                        stage: "cancelled".to_string(),
+                        percent: None,
+                        bytes_written: None,
+                        elapsed_ms: Some(elapsed_ms),
+                        error: None,
+                    },
+                );
+            }
+            return Err("Export cancelled by user.".to_string());
+        }
+        if !event_emitted.swap(true, Ordering::SeqCst) {
+            emit_export_event(
+                app,
+                "export:failed",
+                &ExportJobEventPayload {
+                    job_id: job_id.clone(),
+                    file_path: target_path_str.clone(),
+                    file_name,
+                    format: format_str,
+                    stage: "failed".to_string(),
+                    percent: None,
+                    bytes_written: None,
+                    elapsed_ms: Some(elapsed_ms),
+                    error: Some(e.clone()),
+                },
+            );
+        }
         return Err(e);
     }
 
+    if cancel_token.is_cancelled() {
+        let _ = std::fs::remove_file(&tmp_path);
+        if !event_emitted.swap(true, Ordering::SeqCst) {
+            emit_export_event(
+                app,
+                "export:cancelled",
+                &ExportJobEventPayload {
+                    job_id: job_id.clone(),
+                    file_path: target_path_str.clone(),
+                    file_name,
+                    format: format_str,
+                    stage: "cancelled".to_string(),
+                    percent: None,
+                    bytes_written: None,
+                    elapsed_ms: Some(elapsed_ms),
+                    error: None,
+                },
+            );
+        }
+        return Err("Export cancelled by user.".to_string());
+    }
+
+    if let Err(rename_err) = std::fs::rename(&tmp_path, &target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        let msg = format!("Failed to finalize export file: {}", rename_err);
+        if !event_emitted.swap(true, Ordering::SeqCst) {
+            emit_export_event(
+                app,
+                "export:failed",
+                &ExportJobEventPayload {
+                    job_id: job_id.clone(),
+                    file_path: target_path_str.clone(),
+                    file_name,
+                    format: format_str,
+                    stage: "failed".to_string(),
+                    percent: None,
+                    bytes_written: None,
+                    elapsed_ms: Some(elapsed_ms),
+                    error: Some(msg.clone()),
+                },
+            );
+        }
+        return Err(msg);
+    }
+
     let bytes = std::fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
+    if !event_emitted.swap(true, Ordering::SeqCst) {
+        emit_export_event(
+            app,
+            "export:completed",
+            &ExportJobEventPayload {
+                job_id: job_id.clone(),
+                file_path: target_path_str.clone(),
+                file_name,
+                format: format_str.clone(),
+                stage: "completed".to_string(),
+                percent: Some(100),
+                bytes_written: Some(bytes),
+                elapsed_ms: Some(elapsed_ms),
+                error: None,
+            },
+        );
+    }
+
     Ok(json!({
         "success": true,
-        "filePath": target_path,
+        "jobId": job_id,
+        "filePath": target_path_str,
         "bytesWritten": bytes,
         "format": format_str
+    }))
+}
+
+/// Handle toad:export_cancel / pulex:export_cancel (without AppHandle, suitable for headless tests).
+pub async fn handle_export_cancel(state: &AppState, payload: Value) -> Result<Value, String> {
+    handle_export_cancel_with_app::<tauri::Wry>(None, state, payload).await
+}
+
+/// Handle toad:export_cancel / pulex:export_cancel: cancels matching `jobId`, or all active jobs if omitted.
+pub async fn handle_export_cancel_with_app<R: Runtime>(
+    app: Option<&AppHandle<R>>,
+    state: &AppState,
+    payload: Value,
+) -> Result<Value, String> {
+    let target_job_id = payload
+        .get("jobId")
+        .or_else(|| payload.get("job_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let handles = state.get_matching_export_handles(target_job_id).await;
+    let mut cancelled_job_ids = Vec::with_capacity(handles.len());
+    let now_ms = current_time_ms().max(0) as u64;
+
+    for handle in handles {
+        handle.cancel();
+        let _ = std::fs::remove_file(&handle.tmp_path);
+        if !handle.event_emitted.swap(true, Ordering::SeqCst) {
+            emit_export_event(
+                app,
+                "export:cancelled",
+                &ExportJobEventPayload {
+                    job_id: handle.job_id.clone(),
+                    file_path: handle.target_path.to_string_lossy().to_string(),
+                    file_name: handle.file_name.clone(),
+                    format: handle.format.clone(),
+                    stage: "cancelled".to_string(),
+                    percent: None,
+                    bytes_written: None,
+                    elapsed_ms: Some(now_ms.saturating_sub(handle.started_at_ms)),
+                    error: None,
+                },
+            );
+        }
+        cancelled_job_ids.push(handle.job_id);
+    }
+
+    Ok(json!({
+        "cancelled": !cancelled_job_ids.is_empty(),
+        "cancelledJobIds": cancelled_job_ids
+    }))
+}
+
+/// Handle toad:reveal_in_folder / pulex:reveal_in_folder: validates & canonicalizes the target
+/// path, then invokes the native OS file manager directly without shell interpolation.
+pub async fn handle_reveal_in_folder(payload: Value) -> Result<Value, String> {
+    let raw_path = payload
+        .get("filePath")
+        .or_else(|| payload.get("path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let canonical_str = validate_and_canonicalize_reveal_path(raw_path)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if canonical_str.contains('"') || canonical_str.chars().any(|c| c.is_control()) {
+            return Err("Rejected path containing invalid characters".to_string());
+        }
+        const SELECT_FLAG: &str = "/select,";
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.raw_arg(format!("{}\"{}\"", SELECT_FLAG, canonical_str));
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open Windows Explorer: {}", e))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&canonical_str)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {}", e))?;
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let canonical_path = Path::new(&canonical_str);
+        let dir_to_open = if canonical_path.is_dir() {
+            canonical_path
+        } else {
+            canonical_path.parent().unwrap_or(canonical_path)
+        };
+        std::process::Command::new("xdg-open")
+            .arg(dir_to_open)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {}", e))?;
+    }
+
+    Ok(json!({
+        "revealed": true,
+        "filePath": canonical_str
     }))
 }
 
@@ -974,7 +1457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_export_file_timeout_cleans_up_partial_file() {
+    async fn test_export_file_timeout_cleans_up_tmp_and_preserves_existing_target() {
         let temp_dir = std::env::temp_dir().join(format!(
             "pulex_test_export_timeout_{}",
             generate_project_id()
@@ -983,12 +1466,13 @@ mod tests {
         let state = AppState::new(temp_dir.clone(), ToadConfig::default());
 
         let out_path = temp_dir.join("aborted_export.csv");
-        // Seed a pre-existing/partial file to verify cleanup on watchdog timeout
-        std::fs::write(&out_path, "partial").unwrap();
+        // Seed a pre-existing file to verify timeout cleans up `.tmp` without touching existing target
+        std::fs::write(&out_path, "existing-intact").unwrap();
 
         let res = handle_export_file(
             &state,
             json!({
+                "jobId": "job_timeout_1",
                 "exportPath": out_path.to_string_lossy(),
                 "exportFormat": "csv",
                 "timeoutMs": 150,
@@ -1000,10 +1484,149 @@ mod tests {
         assert!(res.is_err(), "Expected slow export to time out at 150ms");
         let err = res.unwrap_err();
         assert!(err.contains("timed out"), "Expected timeout error, got: {}", err);
-        assert!(
-            !out_path.exists(),
-            "Partial export target file must be removed on timeout/error"
+        assert_eq!(
+            std::fs::read_to_string(&out_path).unwrap(),
+            "existing-intact",
+            "Pre-existing target file must remain untouched on timeout"
         );
+        let stray_tmps: Vec<_> = std::fs::read_dir(&temp_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".pulex_export_"))
+            .collect();
+        assert!(
+            stray_tmps.is_empty(),
+            "All .pulex_export_*.tmp files must be removed on timeout"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_export_cancel_cleans_tmp_and_preserves_existing_target() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_export_cancel_{}",
+            generate_project_id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = Arc::new(AppState::new(temp_dir.clone(), ToadConfig::default()));
+
+        let out_path = temp_dir.join("cancelled_export.csv");
+        std::fs::write(&out_path, "keep-original").unwrap();
+
+        let state_bg = state.clone();
+        let out_str = out_path.to_string_lossy().to_string();
+        let export_task = tokio::spawn(async move {
+            handle_export_file(
+                &state_bg,
+                json!({
+                    "jobId": "exp_cancel_test_1",
+                    "exportPath": out_str,
+                    "exportFormat": "csv",
+                    "timeoutMs": 30_000,
+                    "sql": "SELECT (a.range + b.range) AS v FROM range(10000000) a, range(1000) b"
+                }),
+            )
+            .await
+        });
+
+        // Wait until the export registers in active_export_tokens
+        for _ in 0..100 {
+            if !state
+                .get_matching_export_handles(Some("exp_cancel_test_1"))
+                .await
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        let cancel_res = handle_export_cancel(&state, json!({ "jobId": "exp_cancel_test_1" }))
+            .await
+            .expect("export_cancel should succeed");
+        assert_eq!(cancel_res["cancelled"], true);
+        assert_eq!(cancel_res["cancelledJobIds"], json!(["exp_cancel_test_1"]));
+
+        let export_res = export_task.await.expect("export task should join");
+        assert!(export_res.is_err(), "Cancelled export must return Err");
+        assert!(
+            export_res
+                .unwrap_err()
+                .to_ascii_lowercase()
+                .contains("cancelled"),
+            "Cancelled export must report cancellation"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out_path).unwrap(),
+            "keep-original",
+            "Pre-existing target file must remain untouched on cancellation"
+        );
+        let stray_tmps: Vec<_> = std::fs::read_dir(&temp_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".pulex_export_"))
+            .collect();
+        assert!(
+            stray_tmps.is_empty(),
+            "All .pulex_export_*.tmp files must be removed on cancellation"
+        );
+        assert!(
+            state.get_matching_export_handles(None).await.is_empty(),
+            "active_export_tokens must be cleared after cancellation"
+        );
+
+        let miss_res = handle_export_cancel(&state, json!({ "jobId": "non_existent" }))
+            .await
+            .unwrap();
+        assert_eq!(miss_res["cancelled"], false);
+        assert_eq!(miss_res["cancelledJobIds"], json!([]));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_reveal_in_folder_canonicalizes_and_rejects_missing_paths() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pulex_test_reveal_{}",
+            generate_project_id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let sample_file = temp_dir.join("report.csv");
+        std::fs::write(&sample_file, "a,b\n1,2\n").unwrap();
+
+        // Reject empty and non-existent paths before attempting to spawn OS explorer
+        assert!(handle_reveal_in_folder(json!({})).await.is_err());
+        assert!(handle_reveal_in_folder(json!({ "filePath": "   " })).await.is_err());
+        let missing = temp_dir.join("does_not_exist_12345.csv");
+        let missing_err = handle_reveal_in_folder(json!({ "filePath": missing.to_string_lossy() }))
+            .await
+            .expect_err("Missing path must be rejected cleanly");
+        assert!(missing_err.contains("missing path"));
+
+        // Verify canonicalize + UNC prefix stripping on existing file without spawning GUI explorer
+        let rel_probe = temp_dir.join(".").join("report.csv");
+        let canonical = validate_and_canonicalize_reveal_path(&rel_probe.to_string_lossy())
+            .expect("Existing file path should canonicalize");
+        assert!(canonical.ends_with("report.csv"));
+        assert!(!canonical.contains("\\.\\") && !canonical.contains("/./"));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                !canonical.starts_with(r"\\?\"),
+                "Windows UNC extended prefix must be stripped, got: {}",
+                canonical
+            );
+            assert_eq!(
+                strip_unc_prefix(Path::new(r"\\?\C:\Cases\out.csv")),
+                r"C:\Cases\out.csv"
+            );
+            assert_eq!(
+                strip_unc_prefix(Path::new(r"\\?\UNC\fileserver\share\out.csv")),
+                r"\\fileserver\share\out.csv"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

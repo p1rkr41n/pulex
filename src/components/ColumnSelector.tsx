@@ -532,19 +532,26 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <button
             type="button"
             className={`colSel-top-btn ${isTop ? "is-active" : ""}`}
+            aria-label={
+              isRealtime
+                ? `Push ${displayName} to top immediately`
+                : isTop
+                ? `Remove ${displayName} from top queue`
+                : `Queue ${displayName} to push to top`
+            }
             title={
               isRealtime
                 ? `Push '${displayName}' to top immediately (Realtime)`
                 : isTop
                 ? `Column '${displayName}' is queued as #${topRank} to push to top. Click to remove.`
-                : `Queue '${displayName}' to push to top in selection order (Applied on Play)`
+                : `Queue '${displayName}' to push to top in selection order (Applied on Apply)`
             }
             onClick={(e) => {
               e.stopPropagation();
               handleToggleTop(cid);
             }}
           >
-            <span className="bp4-icon bp4-icon-arrow-up" />
+            <span className="bp4-icon bp4-icon-arrow-up" aria-hidden="true" />
             {isTop && <span className="top-badge-rank">{topRank}</span>}
           </button>
         </td>
@@ -553,12 +560,13 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             className="colSel-check"
             type="checkbox"
             disabled={showDisabled}
+            aria-label={`Show column ${displayName}`}
             title={
               showDisabled
                 ? `Maximum of ${MAX_VISIBLE_DISPLAY_COLS} visible columns reached`
                 : isRealtime
                 ? "Show column"
-                : "Show column (Applied on Play)"
+                : "Show column (Applied on Apply)"
             }
             onChange={() => handleToggleShown(cid)}
             checked={isShown}
@@ -568,7 +576,8 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <input
             className="colSel-check"
             type="checkbox"
-            title={isRealtime ? "Pivot by column" : "Pivot by column (Applied on Play)"}
+            aria-label={`Pivot by column ${displayName}`}
+            title={isRealtime ? "Pivot by column" : "Pivot by column (Applied on Apply)"}
             onChange={() => handleTogglePivot(cid)}
             checked={isPivot}
           />
@@ -577,7 +586,8 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <input
             className="colSel-check"
             type="checkbox"
-            title={isRealtime ? "Sort by column" : "Sort by column (Applied on Play)"}
+            aria-label={`Sort by column ${displayName}`}
+            title={isRealtime ? "Sort by column" : "Sort by column (Applied on Apply)"}
             onChange={() => handleToggleSort(cid)}
             checked={isSort}
           />
@@ -595,23 +605,33 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
 
     return (
       <tr className="all-row">
-        <td
-          className="col-colName-all"
-          title="Click to toggle sorting order (Table Order / Alphabetical A-Z)"
-          onClick={() => setSortAlphabetical(!sortAlphabetical)}
-          style={{ cursor: "pointer" }}
-        >
-          All Columns{" "}
-          <span
+        <td className="col-colName-all">
+          <button
+            type="button"
+            className="bp4-button bp4-minimal bp4-small"
             style={{
-              fontSize: "10px",
-              color: "#8a9ba8",
-              fontWeight: "normal",
-              marginLeft: "4px",
+              padding: "0 2px",
+              minHeight: 20,
+              fontSize: "inherit",
+              fontWeight: "inherit",
+              fontStyle: "inherit",
+              textAlign: "left",
             }}
+            title="Toggle sorting order (Table order or Alphabetical A-Z)"
+            onClick={() => setSortAlphabetical(!sortAlphabetical)}
           >
-            {sortAlphabetical ? "(A-Z)" : "(Table Order)"}
-          </span>
+            All columns{" "}
+            <span
+              style={{
+                fontSize: "11px",
+                color: "var(--pulex-muted-text, #3f4f61)",
+                fontWeight: "normal",
+                marginLeft: "4px",
+              }}
+            >
+              {sortAlphabetical ? "(A-Z)" : "(Table order)"}
+            </span>
+          </button>
         </td>
         <td className="col-colType" />
         <td className="col-top" />
@@ -619,14 +639,15 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           <IndeterminateCheckbox
             className="colSel-check"
             type="checkbox"
+            aria-label="Show or hide all columns"
             title={
               columnIds.length > MAX_VISIBLE_DISPLAY_COLS
                 ? isRealtime
                   ? `Show first ${MAX_VISIBLE_DISPLAY_COLS} columns (cap)`
-                  : `Show first ${MAX_VISIBLE_DISPLAY_COLS} columns (Applied on Play)`
+                  : `Show first ${MAX_VISIBLE_DISPLAY_COLS} columns (Applied on Apply)`
                 : isRealtime
                 ? "Show all columns"
-                : "Show all columns (Applied on Play)"
+                : "Show all columns (Applied on Apply)"
             }
             onChange={() => handleToggleAllShown()}
             checked={allShown}
@@ -679,12 +700,19 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
     <div className="column-selector-wrapper">
       <div className="column-selector-toolbar">
         <div className="col-search-wrapper">
-          <span className="bp4-icon bp4-icon-search col-search-icon" />
+          <label htmlFor="pulex-col-selector-search" className="sr-only">
+            Jump to column
+          </label>
+          <span
+            className="bp4-icon bp4-icon-search col-search-icon"
+            aria-hidden="true"
+          />
           <input
+            id="pulex-col-selector-search"
             ref={searchInputRef}
             type="text"
             className="col-search-input"
-            placeholder="Jump to column (Enter ↵)..."
+            placeholder="Jump to column (Enter)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -709,6 +737,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
               <button
                 type="button"
                 className="col-search-clear-btn"
+                aria-label="Clear column search"
                 onClick={handleClearSearch}
                 title="Clear search"
               >
@@ -728,23 +757,26 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             className={`col-btn-icon col-btn-realtime ${
               isRealtime ? "is-active" : ""
             }`}
+            aria-label="Realtime sync"
+            aria-pressed={isRealtime}
             onClick={handleToggleRealtime}
             title={
               isRealtime
-                ? "Realtime Sync: ON (All actions apply immediately). Click to switch to Staged mode."
-                : "Realtime Sync: OFF (Staged mode, click Play to apply). Click to enable Realtime mode."
+                ? "Realtime sync: on (all actions apply immediately). Select to switch to staged mode."
+                : "Realtime sync: off (staged mode, select Apply to commit). Select to enable realtime mode."
             }
           >
-            <span className="bp4-icon bp4-icon-lightning" />
+            <span className="bp4-icon bp4-icon-lightning" aria-hidden="true" />
           </button>
           <button
             type="button"
             className="col-btn-icon col-btn-revert"
             disabled={!isDirty || isRealtime}
+            aria-label="Revert staged column changes"
             onClick={handleRevert}
-            title="Revert staged changes (Undo)"
+            title="Revert staged changes"
           >
-            <span className="bp4-icon bp4-icon-undo" />
+            <span className="bp4-icon bp4-icon-undo" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -752,10 +784,11 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
               isDirty && !isRealtime ? "is-dirty" : ""
             }`}
             disabled={!isDirty || isRealtime}
+            aria-label="Apply staged column changes"
             onClick={handleApply}
-            title="Apply staged changes to table (Play)"
+            title="Apply staged changes to table"
           >
-            <span className="bp4-icon bp4-icon-play" />
+            <span className="bp4-icon bp4-icon-play" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -771,7 +804,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             onClick={handleSelectAllShown}
             title="Select all columns (a)"
           >
-            <span>Select All</span>
+            <span>Select all</span>
             <KeyBadge keys="a" group="transform" scope="local" zone="pivot" />
           </button>
           <button
@@ -780,11 +813,40 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             onClick={handleSelectNoneShown}
             title="Select none (u)"
           >
-            <span>Select None</span>
+            <span>Select none</span>
             <KeyBadge keys="u" group="transform" scope="local" zone="pivot" />
           </button>
         </div>
       </div>
+
+      {!isRealtime && (
+        <div
+          className="pulex-inline-hint"
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: "3px 6px",
+            fontSize: 11,
+            color: "var(--pulex-muted-text, #3f4f61)",
+          }}
+        >
+          {isDirty
+            ? "Staged column changes ready. Select Apply or Revert."
+            : "Staged mode active. Change columns below, then select Apply."}
+        </div>
+      )}
+
+      {searchQuery.trim() && matchingCols.length === 0 && (
+        <div className="pulex-inline-validation" role="status" aria-live="polite">
+          No columns match "{searchQuery.trim()}".
+        </div>
+      )}
+
+      {isCapReached && (
+        <div className="pulex-inline-validation" role="status" aria-live="polite">
+          Maximum of {MAX_VISIBLE_DISPLAY_COLS} visible columns reached. Uncheck a shown column to enable others.
+        </div>
+      )}
 
       <div className="column-selector">
         <div className="column-selector-header">
@@ -792,27 +854,42 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             <thead>
               <tr>
                 <th
+                  scope="col"
                   className="column-selector-th col-colName"
-                  title="Click to toggle order: Table Order or Alphabetical A-Z"
-                  onClick={() => setSortAlphabetical(!sortAlphabetical)}
-                  style={{ cursor: "pointer" }}
+                  aria-sort={sortAlphabetical ? "ascending" : "none"}
                 >
-                  Column {sortAlphabetical ? "▲" : "▼"}
+                  <button
+                    type="button"
+                    className="bp4-button bp4-minimal bp4-small"
+                    style={{
+                      padding: 0,
+                      minHeight: 20,
+                      fontSize: "inherit",
+                      fontWeight: "inherit",
+                    }}
+                    title="Toggle order: table order or alphabetical A-Z"
+                    onClick={() => setSortAlphabetical(!sortAlphabetical)}
+                  >
+                    Column {sortAlphabetical ? "▲" : "▼"}
+                  </button>
                 </th>
-                <th className="column-selector-th col-colType" />
+                <th scope="col" className="column-selector-th col-colType">
+                  <span className="sr-only">Type</span>
+                </th>
                 <th
+                  scope="col"
                   className="column-selector-th col-top"
                   title={
                     isRealtime
-                      ? "Push to Top immediately"
-                      : "Push to Top in selection order (Applied on Play)"
+                      ? "Push to top immediately"
+                      : "Push to top in selection order (Applied on Apply)"
                   }
                 >
                   Top
                 </th>
-                <th className="column-selector-th col-check">Show</th>
-                <th className="column-selector-th col-check">Pivot</th>
-                <th className="column-selector-th col-check">Sort</th>
+                <th scope="col" className="column-selector-th col-check">Show</th>
+                <th scope="col" className="column-selector-th col-check">Pivot</th>
+                <th scope="col" className="column-selector-th col-check">Sort</th>
               </tr>
             </thead>
             <tbody>{allRow}</tbody>
@@ -828,9 +905,22 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
               : undefined
           }
         >
-          <table className="table table-condensed table-hover column-selector-table">
-            <tbody>{tableBodyRows}</tbody>
-          </table>
+          {columnIds.length === 0 ? (
+            <div
+              className="pulex-inline-hint"
+              style={{
+                padding: "12px 10px",
+                fontSize: 11,
+                color: "var(--pulex-muted-text, #3f4f61)",
+              }}
+            >
+              No columns available in the current dataset.
+            </div>
+          ) : (
+            <table className="table table-condensed table-hover column-selector-table">
+              <tbody>{tableBodyRows}</tbody>
+            </table>
+          )}
         </div>
       </div>
     </div>

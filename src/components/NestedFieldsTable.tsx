@@ -316,24 +316,6 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           <button
             type="button"
             className="bulk-btn"
-            id="btn-select-all"
-            onClick={() => onToggleAll(true)}
-            title="Select all fields"
-          >
-            All
-          </button>
-          <button
-            type="button"
-            className="bulk-btn"
-            id="btn-select-none"
-            onClick={() => onToggleAll(false)}
-            title="Deselect all fields"
-          >
-            None
-          </button>
-          <button
-            type="button"
-            className="bulk-btn"
             id="btn-invert-selection"
             onClick={onInvertSelection}
             title="Invert current field selection"
@@ -341,7 +323,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
             Invert
           </button>
           <span className="nested-selected-counter" role="status" aria-live="polite">
-            Selected <strong>{enabledCount}</strong> of <strong>{fields.length}</strong>
+            <strong>{enabledCount}</strong>/{fields.length}
           </span>
         </div>
       </div>

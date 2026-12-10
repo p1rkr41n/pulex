@@ -366,7 +366,7 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
               }}
               title={`Remove ${String(p.label)}`}
             >
-              ×
+              &times;
             </button>
           </span>
         ))}
@@ -1082,6 +1082,9 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
           placeholder="Value"
           disabled={valDisabled}
           value={numValue}
+          inputRef={(el) => {
+            if (el) el.setAttribute("aria-label", "Filter numeric value");
+          }}
         />
       );
     }
@@ -1115,7 +1118,6 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     }
   }
 
-  const clearStyle: React.CSSProperties = { clear: "both" };
   let rowClasses = "filter-editor-row";
   if (isSelected) rowClasses += " is-selected";
   if (isDragging) rowClasses += " is-dragging";
@@ -1174,7 +1176,6 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
           }}
         />
       </div>
-      <div id="clear" style={clearStyle} />
     </div>
   );
 };

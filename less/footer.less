@@ -71,7 +71,6 @@
   background-color: #ffffff;
 }
 
-.footer-top-row,
 .pulex-bottom-hints-bar {
   min-height: 32px;
   height: auto;
@@ -84,13 +83,11 @@
   align-items: center;
   justify-content: space-between;
   background-color: #f6f7f9;
-  border-top: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  border-top: 1px solid var(--md-sys-color-outline-variant, #e1e5ea);
   box-sizing: border-box;
   font-size: 12px;
 }
 
-.bp4-dark .footer-top-row,
-.toad-dark .footer-top-row,
 .bp4-dark .pulex-bottom-hints-bar,
 .toad-dark .pulex-bottom-hints-bar {
   background-color: var(--md-sys-color-surface-container, #25262c);
@@ -172,13 +169,18 @@
   color: var(--pulex-group-transform-text, #78350f);
   min-height: 24px !important;
   height: auto !important;
-  padding: 2px 6px !important;
+  padding: 2px 8px !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
   flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
 
   .bp4-button-text {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     line-height: 1.2;
   }
 
@@ -186,31 +188,8 @@
     color: var(--pulex-group-transform-text, #78350f);
   }
 
-  &.bp4-active {
+  &:hover:not(:disabled):not(.bp4-disabled) {
     background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08)) !important;
-    color: var(--pulex-group-transform-text, #78350f) !important;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--pulex-focus-ring-transform) !important;
-    outline-offset: 1px !important;
-  }
-}
-
-.regex-toggle-btn,
-.parse-toggle-btn {
-  font-weight: 600;
-  color: var(--pulex-group-transform-text, #78350f);
-  min-height: 24px !important;
-  height: auto !important;
-  padding: 2px 6px !important;
-  flex-shrink: 0;
-
-  .bp4-button-text {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    line-height: 1.2;
   }
 
   &.bp4-active {
@@ -225,11 +204,7 @@
 }
 
 .bp4-dark .filter-toggle-btn,
-.toad-dark .filter-toggle-btn,
-.bp4-dark .regex-toggle-btn,
-.toad-dark .regex-toggle-btn,
-.bp4-dark .parse-toggle-btn,
-.toad-dark .parse-toggle-btn {
+.toad-dark .filter-toggle-btn {
   color: var(--pulex-group-transform-text, #fbbf24);
 
   .bp4-icon {
@@ -237,18 +212,37 @@
   }
 }
 
-.filter-size-toggle-btn {
-  color: var(--pulex-muted-text, #3f4f61);
+.pulex-palette-trigger {
   min-height: 24px !important;
   height: auto !important;
-  padding: 2px 5px !important;
-  flex-shrink: 0;
+  padding: 2px 8px !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  color: var(--pulex-muted-text, #3f4f61) !important;
+  transition: background-color 0.12s ease, color 0.12s ease;
 
-  .bp4-button-text {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    line-height: 1.2;
+  &:hover:not(:disabled):not(.bp4-disabled) {
+    background-color: rgba(15, 23, 42, 0.06) !important;
+    color: #182026 !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring) !important;
+    outline-offset: 1px !important;
+  }
+}
+
+.bp4-dark .pulex-palette-trigger,
+.toad-dark .pulex-palette-trigger {
+  color: var(--pulex-muted-text, #c4c8d4) !important;
+
+  &:hover:not(:disabled):not(.bp4-disabled) {
+    background-color: rgba(255, 255, 255, 0.08) !important;
+    color: #f5f8fa !important;
   }
 }
 
@@ -295,20 +289,29 @@
 }
 
 .pager-btn {
-  padding: 0 4px !important;
+  padding: 0 5px !important;
   min-width: 24px !important;
   min-height: 24px !important;
   height: 24px !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
   font-size: 11px !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   gap: 3px !important;
+  transition: background-color 0.12s ease;
 
   .bp4-button-text {
     display: inline-flex;
     align-items: center;
     line-height: 1;
+  }
+
+  &:hover:not(:disabled):not(.bp4-disabled) {
+    background-color: rgba(15, 23, 42, 0.06) !important;
   }
 
   &:focus-visible {
@@ -317,8 +320,13 @@
   }
 }
 
+.bp4-dark .pager-btn:hover:not(:disabled):not(.bp4-disabled),
+.toad-dark .pager-btn:hover:not(:disabled):not(.bp4-disabled) {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
 .pager-input {
-  width: 50px !important;
+  width: 48px !important;
   min-height: 24px !important;
   height: 24px !important;
   padding: 0 4px !important;
@@ -326,8 +334,9 @@
   font-family: "JetBrains Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 11px !important;
-  border-radius: 3px !important;
+  border-radius: 6px !important;
   border: 1px solid var(--pulex-control-border, #64748b) !important;
+  box-shadow: none !important;
 
   &:focus-visible {
     outline: 2px solid var(--pulex-focus-ring) !important;
@@ -379,8 +388,8 @@
   height: 24px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  padding: 0 4px;
-  border-radius: 3px;
+  padding: 0 6px;
+  border-radius: 6px;
   border: 1px solid var(--pulex-control-border, #64748b);
   background: #ffffff;
   color: #182026;

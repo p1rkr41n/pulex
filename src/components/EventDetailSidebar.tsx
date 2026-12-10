@@ -559,18 +559,9 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       {/* Header */}
       <div className="event-detail-header">
         <div className="event-detail-header-left">
-          <span
-            className="bp4-icon bp4-icon-properties event-detail-title-icon"
-            aria-hidden="true"
-          />
           <h2 className="event-detail-title" style={{ margin: 0 }}>
-            Event details
+            {rowNumber !== null ? `Event #${rowNumber}` : "Event details"}
           </h2>
-          {rowNumber !== null && (
-            <span className="event-detail-badge" title={`Row index in current view: ${rowNumber}`}>
-              Row #{rowNumber}
-            </span>
-          )}
           {isLoadingFullRow && (
             <Tag
               minimal
@@ -600,9 +591,6 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                   : "bp4-icon bp4-icon-duplicate"
               }
             />
-            <span className="event-btn-text">
-              {copiedAll ? "Copied" : "Copy JSON"}
-            </span>
             <KeyBadge keys="y" group="data" zone="detail" />
           </button>
           <button
@@ -712,7 +700,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
             }
             style={{ fontSize: 11, whiteSpace: "nowrap", flexShrink: 0 }}
           >
-            {hideEmptyFields ? `Show empty (${emptyFieldCount})` : "Hide empty"}{" "}
+            {hideEmptyFields ? `Empty (${emptyFieldCount})` : "Hide empty"}{" "}
             <KeyBadge keys="e" group="data" zone="detail" />
           </Button>
         )}
@@ -1063,13 +1051,6 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
           </table>
         )}
       </section>
-
-      {/* Footer info */}
-      <div className="event-detail-footer">
-        <span className="event-footer-hint">
-          {fieldEntries.length} total fields &bull; Press <strong>Esc</strong> to close
-        </span>
-      </div>
     </div>
   );
 };

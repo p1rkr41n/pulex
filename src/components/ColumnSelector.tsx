@@ -605,34 +605,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
 
     return (
       <tr className="all-row">
-        <td className="col-colName-all">
-          <button
-            type="button"
-            className="bp4-button bp4-minimal bp4-small"
-            style={{
-              padding: "0 2px",
-              minHeight: 20,
-              fontSize: "inherit",
-              fontWeight: "inherit",
-              fontStyle: "inherit",
-              textAlign: "left",
-            }}
-            title="Toggle sorting order (Table order or Alphabetical A-Z)"
-            onClick={() => setSortAlphabetical(!sortAlphabetical)}
-          >
-            All columns{" "}
-            <span
-              style={{
-                fontSize: "11px",
-                color: "var(--pulex-muted-text, #3f4f61)",
-                fontWeight: "normal",
-                marginLeft: "4px",
-              }}
-            >
-              {sortAlphabetical ? "(A-Z)" : "(Table order)"}
-            </span>
-          </button>
-        </td>
+        <td className="col-colName-all">All columns</td>
         <td className="col-colType" />
         <td className="col-top" />
         <td className="col-check">
@@ -741,7 +714,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
                 onClick={handleClearSearch}
                 title="Clear search"
               >
-                ×
+                &times;
               </button>
             </div>
           ) : (
@@ -768,28 +741,28 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           >
             <span className="bp4-icon bp4-icon-lightning" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="col-btn-icon col-btn-revert"
-            disabled={!isDirty || isRealtime}
-            aria-label="Revert staged column changes"
-            onClick={handleRevert}
-            title="Revert staged changes"
-          >
-            <span className="bp4-icon bp4-icon-undo" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={`col-btn-icon col-btn-play ${
-              isDirty && !isRealtime ? "is-dirty" : ""
-            }`}
-            disabled={!isDirty || isRealtime}
-            aria-label="Apply staged column changes"
-            onClick={handleApply}
-            title="Apply staged changes to table"
-          >
-            <span className="bp4-icon bp4-icon-play" aria-hidden="true" />
-          </button>
+          {!isRealtime && isDirty && (
+            <>
+              <button
+                type="button"
+                className="col-btn-icon col-btn-revert"
+                aria-label="Revert staged column changes"
+                onClick={handleRevert}
+                title="Revert staged changes"
+              >
+                <span className="bp4-icon bp4-icon-undo" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="col-btn-icon col-btn-play is-dirty"
+                aria-label="Apply staged column changes"
+                onClick={handleApply}
+                title="Apply staged changes to table"
+              >
+                <span className="bp4-icon bp4-icon-play" aria-hidden="true" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -797,29 +770,9 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
         <span className="column-selector-bulk-count">
           {shownSet.size}/{columnIds.length} shown
         </span>
-        <div className="column-selector-bulk-actions">
-          <button
-            type="button"
-            className="column-selector-bulk-btn"
-            onClick={handleSelectAllShown}
-            title="Select all columns (a)"
-          >
-            <span>Select all</span>
-            <KeyBadge keys="a" group="transform" scope="local" zone="pivot" />
-          </button>
-          <button
-            type="button"
-            className="column-selector-bulk-btn"
-            onClick={handleSelectNoneShown}
-            title="Select none (u)"
-          >
-            <span>Select none</span>
-            <KeyBadge keys="u" group="transform" scope="local" zone="pivot" />
-          </button>
-        </div>
       </div>
 
-      {!isRealtime && (
+      {!isRealtime && isDirty && (
         <div
           className="pulex-inline-hint"
           role="status"
@@ -830,9 +783,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             color: "var(--pulex-muted-text, #3f4f61)",
           }}
         >
-          {isDirty
-            ? "Staged column changes ready. Select Apply or Revert."
-            : "Staged mode active. Change columns below, then select Apply."}
+          Staged changes pending. Apply or Revert.
         </div>
       )}
 

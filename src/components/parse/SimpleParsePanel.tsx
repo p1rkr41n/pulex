@@ -398,12 +398,9 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
         <label
           htmlFor="pulex-sample-event-textarea"
-          style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)", margin: 0 }}
+          style={{ fontSize: "12px", fontWeight: 600, color: "var(--md-sys-color-on-surface, #0f172a)", margin: 0 }}
         >
-          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-muted-text, #3f4f61)">
-            <path d="M0 2h16v2H0V2zm0 4h16v2H0V6zm0 4h10v2H0v-2zm0 4h8v2H0v-2z" />
-          </svg>
-          <span>Sample event:</span>
+          Sample
         </label>
         <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "11px", color: "var(--pulex-muted-text, #3f4f61)" }}>
           <span>
@@ -437,31 +434,36 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
           </div>
           <button
             type="button"
-            className="bp4-button bp4-minimal bp4-small"
+            className="bp4-button bp4-minimal bp4-small pulex-ghost-icon-btn"
             onClick={handleCopySample}
             aria-label="Copy sample event"
-            style={{ padding: "1px 6px", minHeight: "24px", fontSize: "11px", color: copiedSample ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "3px" }}
+            style={{ padding: "2px", minHeight: "24px", minWidth: "24px", fontSize: "11px", color: copiedSample ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             title="Copy sample event to clipboard"
           >
-            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
-            </svg>
-            <span>{copiedSample ? "Copied" : "Copy"}</span>
+            {copiedSample ? (
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z" />
+              </svg>
+            ) : (
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
+              </svg>
+            )}
           </button>
           <button
             type="button"
-            className="bp4-button bp4-minimal bp4-small"
+            className="bp4-button bp4-minimal bp4-small pulex-tonal-btn"
             onClick={onScanDeepSchema}
             style={{
-              padding: "1px 6px", minHeight: "24px", fontSize: "11px", fontWeight: 600,
+              padding: "2px 8px", minHeight: "24px", fontSize: "11px", fontWeight: 600,
               color: effectiveScannedCount > 50 ? "var(--pulex-group-transform-text, #78350f)" : "var(--pulex-muted-text, #3f4f61)",
               cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", borderRadius: "4px",
-              border: "1px solid var(--pulex-control-border, #64748b)",
-              backgroundColor: effectiveScannedCount > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))" : "transparent",
+              border: "none",
+              backgroundColor: effectiveScannedCount > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))" : "var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08))",
             }}
-            title="Scan up to 1,000 rows to discover complete nested schema and rare fields (s)"
+            title="Scan up to 1,000 rows (s)"
           >
-            <span>{effectiveScannedCount > 50 ? `Scanned ${effectiveScannedCount} rows` : "Deep scan (1,000 rows)"}</span>
+            <span>{effectiveScannedCount > 50 ? `Scanned ${effectiveScannedCount} rows` : "Deep scan"}</span>
             <KeyBadge keys="s" group="transform" scope="local" zone="parse" />
           </button>
         </div>
@@ -955,6 +957,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
           <button
             type="button"
             id="btnAddColumn"
+            className="bp4-button bp4-minimal bp4-small pulex-tonal-btn"
             onClick={handleAddColumn}
             title="Add custom column"
             style={{
@@ -962,8 +965,8 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               padding: "3px 8px",
               minHeight: "24px",
               color: "var(--md-sys-color-on-surface, #334155)",
-              background: "var(--md-sys-color-surface-container, #f8fafc)",
-              border: "1px solid var(--pulex-control-border, #64748b)",
+              background: "var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08))",
+              border: "none",
               borderRadius: "4px",
               display: "inline-flex",
               alignItems: "center",
@@ -977,26 +980,6 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
             </svg>
             <span>Column</span>
           </button>
-          <div style={{ display: "inline-flex", border: "1px solid var(--pulex-control-border, #64748b)", borderRadius: "4px", overflow: "hidden", background: "var(--md-sys-color-surface-container, #f8fafc)" }}>
-            <button
-              type="button"
-              className="bp4-button bp4-small bp4-minimal"
-              onClick={() => onSimpleRowsChange((rows) => rows.map((r) => ({ ...r, enabled: true })))}
-              title="Select all fields"
-              style={{ fontSize: "11px", padding: "3px 8px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--md-sys-color-on-surface, #182026)", borderRight: "1px solid var(--pulex-control-border, #64748b)" }}
-            >
-              <span>All</span>
-            </button>
-            <button
-              type="button"
-              className="bp4-button bp4-small bp4-minimal"
-              onClick={() => onSimpleRowsChange((rows) => rows.map((r) => ({ ...r, enabled: false })))}
-              title="Deselect all fields"
-              style={{ fontSize: "11px", padding: "3px 8px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--pulex-muted-text, #3f4f61)" }}
-            >
-              <span>None</span>
-            </button>
-          </div>
         </div>
       </div>
 
@@ -1361,6 +1344,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--pulex-muted-text, #3f4f61)", fontSize: "11px" }}>
           <button
             type="button"
+            className="pulex-ghost-btn"
             aria-expanded={sqlExpanded}
             aria-controls="native-sql-box"
             onClick={() => setSqlExpanded(!sqlExpanded)}
@@ -1372,31 +1356,31 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
               background: "none",
               border: "none",
               padding: "2px 4px",
+              minHeight: "24px",
               color: "inherit",
               fontSize: "inherit",
             }}
           >
-            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-group-transform, #d97706)">
-              <path d="M8 0C3.6 0 0 .9 0 2v12c0 1.1 3.6 2 8 2s8-.9 8-2V2c0-1.1-3.6-2-8-2zm6 12c0 .4-2.2 1-6 1s-6-.6-6-1V9.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V12zm0-4c0 .4-2.2 1-6 1s-6-.6-6-1V5.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V8zm0-4.3c-1.6.8-3.7 1.3-6 1.3s-4.4-.5-6-1.3V2c0-.4 2.2-1 6-1s6 .6 6 1v1.7z" />
-            </svg>
             <strong style={{ color: "var(--pulex-group-transform-text, #78350f)" }}>SQL</strong>
             <span title="DuckDB vectorized query statement preview">Preview</span>
-            <span aria-hidden="true" style={{ fontSize: "10px", marginLeft: "4px" }}>{sqlExpanded ? "▼" : "▶"}</span>
+            <span aria-hidden="true" style={{ fontSize: "10px", marginLeft: "2px" }}>{sqlExpanded ? "▼" : "▶"}</span>
           </button>
-          <button
-            type="button"
-            id="btn-copy-sql"
-            className="bp4-button bp4-small bp4-minimal"
-            onClick={handleCopySql}
-            aria-label="Copy SQL statement"
-            style={{ fontSize: "11px", padding: "2px 6px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)" }}
-            title="Copy SQL statement to clipboard"
-          >
-            <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
-            </svg>
-            <span>{copiedSql ? "Copied" : "Copy"}</span>
-          </button>
+          {sqlExpanded && (
+            <button
+              type="button"
+              id="btn-copy-sql"
+              className="bp4-button bp4-small bp4-minimal pulex-ghost-btn"
+              onClick={handleCopySql}
+              aria-label="Copy SQL statement"
+              style={{ fontSize: "11px", padding: "2px 6px", minHeight: "24px", display: "inline-flex", alignItems: "center", gap: "4px", color: copiedSql ? "var(--pulex-status-ok-text, #065f46)" : "var(--pulex-muted-text, #3f4f61)" }}
+              title="Copy SQL statement to clipboard"
+            >
+              <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M11 1H3c-1.1 0-2 .9-2 2v10h2V3h8V1zm3 4H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 12H6V7h8v10z" />
+              </svg>
+              <span>{copiedSql ? "Copied" : "Copy"}</span>
+            </button>
+          )}
         </div>
 
         {sqlExpanded && (

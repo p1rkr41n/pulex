@@ -181,25 +181,14 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
           <label
             htmlFor="pulex-regex-source-select"
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
+              display: "block",
               fontSize: "12px",
               fontWeight: 600,
               color: "var(--md-sys-color-on-surface, #182026)",
               marginBottom: "4px",
             }}
           >
-            <svg
-              aria-hidden="true"
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="var(--pulex-muted-text, #3f4f61)"
-            >
-              <path d="M8 0C3.6 0 0 .9 0 2v12c0 1.1 3.6 2 8 2s8-.9 8-2V2c0-1.1-3.6-2-8-2zm6 12c0 .4-2.2 1-6 1s-6-.6-6-1V9.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V12zm0-4c0 .4-2.2 1-6 1s-6-.6-6-1V5.7c1.6.8 3.7 1.3 6 1.3s4.4-.5 6-1.3V8zm0-4.3c-1.6.8-3.7 1.3-6 1.3s-4.4-.5-6-1.3V2c0-.4 2.2-1 6-1s6 .6 6 1v1.7z" />
-            </svg>
-            <span>Source column:</span>
+            Source column:
           </label>
           <HTMLSelect
             id="pulex-regex-source-select"
@@ -260,13 +249,14 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
           </label>
           <button
             type="button"
-            className="bp4-button bp4-minimal bp4-small pulex-syntax-help-btn"
+            className="bp4-button bp4-minimal bp4-small pulex-syntax-help-btn pulex-ghost-icon-btn"
             aria-expanded={syntaxHelpOpen}
             aria-controls="pulex-regex-syntax-help"
+            aria-label="Regular expression syntax help"
             onClick={() => setSyntaxHelpOpen((v) => !v)}
             title="Toggle regular expression syntax reference"
           >
-            ? Syntax help
+            ?
           </button>
         </div>
 

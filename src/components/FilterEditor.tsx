@@ -565,6 +565,7 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
           )}
           <div className="bp4-select bp4-minimal filter-op-selector">
             <select
+              aria-label="Logical operator"
               value={group.op}
               onChange={(e) => handleOpChange(e.target.value as reltab.BoolOp)}
             >
@@ -573,7 +574,7 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
             </select>
           </div>
           <span className="filter-group-title-label">
-            {isRoot ? "Root Filter Block" : `Subgroup Level ${depth}`}
+            {isRoot ? "Match" : "Group"}
           </span>
         </div>
 
@@ -582,6 +583,7 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
             className="bp4-minimal filter-btn-header-add"
             icon="add"
             small
+            aria-label="Add condition"
             title={
               isRoot
                 ? "Add condition to this group (a)"
@@ -595,7 +597,8 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
             className="bp4-minimal filter-btn-header-add"
             icon="folder-new"
             small
-            title="Add subgroup inside this group"
+            aria-label="Add nested group"
+            title="Add nested group"
             onClick={handleAddGroup}
           />
           {!isRoot && onDeleteGroup && (
@@ -604,7 +607,8 @@ export const FilterGroupEditor: React.FunctionComponent<FilterGroupEditorProps> 
               icon="cross"
               small
               intent="danger"
-              title="Delete this subgroup"
+              aria-label="Delete group"
+              title="Delete this group"
               onClick={onDeleteGroup}
             />
           )}
@@ -769,6 +773,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const [importPresetOpen, setImportPresetOpen] = useState<boolean>(false);
   const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
   const [syntaxHelpOpen, setSyntaxHelpOpen] = useState<boolean>(false);
+  const [hasAttemptedApply, setHasAttemptedApply] = useState<boolean>(false);
   const [lastClearedFilter, setLastClearedFilter] = useState<{
     rootGroup: FilterGroupNode;
     rawSqlText: string;
@@ -840,28 +845,14 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
 
   const currentFE = useMemo(() => treeToFilterExp(rootGroup), [rootGroup]);
   const incompleteCount = useMemo(() => countIncompleteRules(rootGroup), [rootGroup]);
-
-  const selectedNode = useMemo(
-    () => (selectedId ? findNodeInTree(rootGroup, selectedId) : null),
-    [rootGroup, selectedId]
-  );
-
-  const selectedDesc = useMemo(() => {
-    if (!selectedNode) return null;
-    if (selectedNode.type === "rule") {
-      if (selectedNode.relExp) {
-        try {
-          return selectedNode.relExp.toSqlWhere(getDefaultDialect());
-        } catch {
-          return "Condition";
-        }
-      }
-      return "Condition (Empty)";
-    } else if (selectedNode.type === "group") {
-      return `Group (${selectedNode.op})`;
-    }
-    return null;
-  }, [selectedNode]);
+  const isPristineEmptyRule =
+    rootGroup.children.length === 1 &&
+    rootGroup.children[0].type === "rule" &&
+    rootGroup.children[0].relExp === null;
+  const showIncompleteWarning =
+    incompleteCount > 0 &&
+    viewMode === "tree" &&
+    (!isPristineEmptyRule || hasAttemptedApply);
 
   const previewSql = useMemo(() => {
     try {
@@ -909,6 +900,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   };
 
   const handleApply = useCallback(() => {
+    setHasAttemptedApply(true);
     setQueryError(null);
     const targetSql = displaySql;
     // Fast-path: If this filter is already applied and no query is currently running
@@ -938,6 +930,9 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   // Synchronize query: Every action on rootGroup immediately notifies onQueryChange
   const handleUpdateRoot = (nextRoot: FilterGroupNode) => {
     setRootGroup(nextRoot);
+    if (countIncompleteRules(nextRoot) === 0) {
+      setHasAttemptedApply(false);
+    }
     const nextFE = treeToFilterExp(nextRoot);
     queryStartRef.current = performance.now();
     onQueryChange(nextFE);
@@ -1050,6 +1045,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   }, [liveUpdate, onApply, onDraftSqlChange, onQueryChange]);
 
   const handleClearAll = () => {
+    setHasAttemptedApply(false);
     queryStartRef.current = performance.now();
     const hadConditions =
       Boolean(rawSqlText.trim()) ||
@@ -1428,8 +1424,8 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
       {/* Top action bar: Pure UX ~32px */}
       <div className="filter-editor-top-toolbar">
         <div className="filter-toolbar-left">
-          {/* View Mode Switcher: Tree View ⇄ Raw SQL */}
-          <div className="bp4-button-group bp4-minimal filter-view-mode-group">
+          {/* View Mode Switcher: Tree | SQL */}
+          <div className="bp4-button-group bp4-minimal filter-view-mode-group pulex-segmented-pill">
             <Button
               type="button"
               className={`filter-btn-mode ${
@@ -1439,7 +1435,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
               title="Switch to Tree View (v)"
               onClick={() => setViewMode("tree")}
             >
-              <span>Tree View</span>{" "}
+              <span>Tree</span>{" "}
               <KeyBadge keys="v" group="transform" zone="filter" />
             </Button>
             <Button
@@ -1451,7 +1447,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
               title="Switch to Raw SQL (s)"
               onClick={() => switchToRawSql(true)}
             >
-              <span>Raw SQL</span>{" "}
+              <span>SQL</span>{" "}
               <KeyBadge keys="s" group="transform" zone="filter" />
             </Button>
           </div>
@@ -1467,7 +1463,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             />
             <span className="bp4-control-indicator" />
             <span className="filter-checkbox-label">
-              Live update{" "}
+              Live{" "}
               <KeyBadge keys="l" group="transform" zone="filter" />
             </span>
           </label>
@@ -1477,69 +1473,39 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             elementRef={presetsBtnRef}
             className="bp4-minimal pulex-presets-btn"
             small
+            rightIcon="caret-down"
+            text="Presets"
             aria-haspopup="menu"
             aria-expanded={presetsMenuOpen}
             title="Saved DFIR and custom filter presets"
             onClick={handleOpenPresetsMenu}
-          >
-            ★ Presets ▾
-          </Button>
+          />
 
-          <Button
-            type="button"
-            className="bp4-minimal pulex-syntax-help-btn"
-            small
-            aria-expanded={syntaxHelpOpen}
-            aria-controls="pulex-syntax-help-disclosure"
-            title="Toggle DuckDB SQL WHERE syntax reference"
-            onClick={() => setSyntaxHelpOpen((v) => !v)}
-          >
-            ? Syntax help
-          </Button>
+          {viewMode === "raw" && (
+            <Button
+              type="button"
+              className="bp4-minimal pulex-syntax-help-btn"
+              small
+              icon="help"
+              aria-label="SQL WHERE syntax help"
+              aria-expanded={syntaxHelpOpen}
+              aria-controls="pulex-syntax-help-disclosure"
+              title="Toggle DuckDB SQL WHERE syntax reference"
+              onClick={() => setSyntaxHelpOpen((v) => !v)}
+            />
+          )}
 
-          {incompleteCount > 0 && viewMode === "tree" && (
+          {showIncompleteWarning && (
             <span
               className="filter-incomplete-warning"
               title={`${incompleteCount} rule(s) are incomplete and ignored until filled`}
             >
-              ⚠ {incompleteCount} incomplete rule{incompleteCount > 1 ? "s" : ""}
+              {incompleteCount} incomplete
             </span>
-          )}
-
-          {/* Grayscale Selected Row Dock in Toolbar (only in tree view) */}
-          {viewMode === "tree" && selectedId && selectedDesc && (
-            <div
-              className="filter-selected-dock"
-              title="Selected condition: use ↑ / ↓ arrow keys to step into subgroups or reorder"
-            >
-              <span className="dock-label">Selected:</span>
-              <span className="dock-title">{selectedDesc}</span>
-              <span className="dock-hint">
-                Keys: <strong>↑ / ↓</strong>
-              </span>
-              <div className="dock-actions">
-                <Button
-                  type="button"
-                  className="bp4-minimal filter-btn-dock"
-                  icon="arrow-up"
-                  small
-                  title="Move condition up / jump into previous subgroup (Arrow Up)"
-                  onClick={() => handleSequentialMove("up")}
-                />
-                <Button
-                  type="button"
-                  className="bp4-minimal filter-btn-dock"
-                  icon="arrow-down"
-                  small
-                  title="Move condition down / jump into next subgroup (Arrow Down)"
-                  onClick={() => handleSequentialMove("down")}
-                />
-              </div>
-            </div>
           )}
         </div>
 
-        {/* Toolbar right: Undo Clear, Clear, Apply, Close aligned right */}
+        {/* Toolbar right: Undo, Clear, Apply, Close */}
         <div className="filter-toolbar-right">
           {lastClearedFilter && (
             <Button
@@ -1547,7 +1513,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
               className="bp4-minimal pulex-undo-clear-btn"
               icon="undo"
               small
-              text="Undo clear"
+              text="Undo"
               title="Restore previously cleared filter (Ctrl+Z)"
               onClick={handleUndoClear}
             />
@@ -1555,11 +1521,12 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
           <Button
             type="button"
             className="bp4-minimal filter-btn-clear"
+            small
             icon="trash"
-            title="Reset and clear all conditions (c)"
+            aria-label="Clear all filter conditions"
+            title="Clear all conditions (c)"
             onClick={handleClearAll}
           >
-            <span>Clear</span>{" "}
             <KeyBadge keys="c" group="transform" zone="filter" />
           </Button>
           <Button
@@ -1571,6 +1538,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
                 ? "bp4-intent-primary is-applying"
                 : "bp4-intent-primary"
             }`}
+            small
             icon={
               applyState === "applied" ? (
                 "tick"
@@ -1602,7 +1570,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
           >
             <span>
               {applyState === "applied"
-                ? "Applied! ✓"
+                ? "Applied"
                 : applyState === "applying"
                 ? "Applying..."
                 : "Apply"}
@@ -1612,7 +1580,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
           {(liveUpdate || applyState === "applying") && (
             <span
               id="pulex-filter-apply-validation"
-              className="pulex-inline-validation"
+              className="sr-only"
               role="status"
             >
               {liveUpdate
@@ -1623,7 +1591,9 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
           <Button
             type="button"
             className="bp4-minimal filter-btn-close"
+            small
             icon="cross"
+            aria-label="Close filter panel"
             title="Close filter panel (or press Esc to cancel)"
             onClick={handleDone}
           />
@@ -1719,7 +1689,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         </div>
       )}
 
-      {syntaxHelpOpen && (
+      {syntaxHelpOpen && viewMode === "raw" && (
         <div
           id="pulex-syntax-help-disclosure"
           className="pulex-syntax-help-disclosure"
@@ -1805,41 +1775,41 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
       )}
 
       {/* Bottom Footer: SQL Preview + 1-Click Copy + Matched Rows & Query Latency */}
-      <div className="filter-editor-footer">
-        <div className="sql-preview-wrap">
-          <span className="filter-preview-label">SQL:</span>
-          <code
-            className="filter-preview-code"
-            title={displaySql || "No active filter"}
-          >
-            {displaySql ? `WHERE ${displaySql}` : "No active filter"}
-          </code>
-          {displaySql && (
+      {Boolean(displaySql && displaySql.trim()) && (
+        <div className="filter-editor-footer">
+          <div className="sql-preview-wrap">
+            <span className="filter-preview-label">SQL:</span>
+            <code
+              className="filter-preview-code"
+              title={displaySql || undefined}
+            >
+              {`WHERE ${displaySql}`}
+            </code>
             <Button
               type="button"
               className="bp4-minimal filter-btn-copy-sql"
               small
               icon={copied ? "tick" : "clipboard"}
-              text={copied ? "Copied!" : "Copy"}
-              title="Copy SQL WHERE clause to clipboard"
+              aria-label={copied ? "Copied SQL WHERE clause" : "Copy SQL WHERE clause"}
+              title={copied ? "Copied!" : "Copy SQL WHERE clause to clipboard"}
               onClick={handleCopySql}
             />
-          )}
+          </div>
+          <div className="filter-stats">
+            <span>
+              Matched:{" "}
+              <strong className="stat-matched">
+                {matchedRows.toLocaleString()}
+              </strong>{" "}
+              / {totalRows.toLocaleString()} rows
+            </span>
+            <span className="stat-latency-divider">|</span>
+            <span>
+              Latency: <strong>{latency}ms</strong>
+            </span>
+          </div>
         </div>
-        <div className="filter-stats">
-          <span>
-            Matched:{" "}
-            <strong className="stat-matched">
-              {matchedRows.toLocaleString()}
-            </strong>{" "}
-            / {totalRows.toLocaleString()} rows
-          </span>
-          <span className="stat-latency-divider">|</span>
-          <span>
-            Latency: <strong>{latency}ms</strong>
-          </span>
-        </div>
-      </div>
+      )}
     </form>
   );
 };

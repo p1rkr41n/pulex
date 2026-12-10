@@ -6,26 +6,13 @@ import { FilterEditor } from "./FilterEditor";
 import { AppState } from "../AppState";
 import { AppStateWithTabs, TabEntry, TabUiState } from "../tabManager";
 import { mutableGet, StateRef } from "oneref";
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { getDefaultDialect } from "reltab";
-import { Button } from "@blueprintjs/core";
-import { KeyBadge } from "./KeyBadge";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { PanelSplitter } from "./PanelSplitter";
 import {
   FocusZone,
-  KeyBadgeMode,
-  ZONE_CONTEXT_HINTS,
-  ZONE_LABELS,
   getFocusZone,
-  getKeyBadgeMode,
-  getPendingChord,
-  getZoneColorGroup,
   setFocusZone,
   subscribeFocusZone,
-  subscribeKeyBadgeMode,
-  subscribePendingChord,
-  toggleHintOverlay,
-  toggleKeymapOverlay,
 } from "../keyboardNav";
 
 export interface FooterControl {
@@ -86,11 +73,9 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const {
     appState,
     stateRef,
-    rightFooterSlot = undefined,
     onFilter,
     registerFooterControl,
     onExpandedChange,
-    hideZonePill = false,
   } = props;
   const tabs = readTabsFromState(appState);
   const activeTabId = readActiveTabIdFromState(appState);
@@ -104,25 +89,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const expanded = activeTab
     ? Boolean(activeTab.uiState?.filterOpen)
     : legacyExpanded;
-  const [dirty, setDirty] = useState(false);
   const [footerHeight, setFooterHeight] = useState<number>(200);
   const [isResizing, setIsResizing] = useState(false);
   const [liveUpdate, setLiveUpdate] = useState(false);
   const [rawSqlSignal, setRawSqlSignal] = useState<number>(0);
   const [focusZone, setLocalFocusZone] = useState<FocusZone>(() => getFocusZone());
-  const [badgeMode, setBadgeMode] = useState<KeyBadgeMode>(() =>
-    getKeyBadgeMode()
-  );
-  const [pendingChord, setPendingChord] = useState<string | null>(() =>
-    getPendingChord()
-  );
 
   useEffect(() => subscribeFocusZone(setLocalFocusZone), []);
-  useEffect(() => {
-    setBadgeMode(getKeyBadgeMode());
-    return subscribeKeyBadgeMode(setBadgeMode);
-  }, []);
-  useEffect(() => subscribePendingChord(setPendingChord), []);
   useEffect(() => {
     if (!expanded) {
       setRawSqlSignal(0);
@@ -139,7 +112,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   useEffect(() => {
     setAppliedFE(currentAppFE);
     setActiveFE(currentAppFE);
-    setDirty(false);
   }, [currentAppFE]);
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -216,18 +188,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     };
   }, [clearPendingDebounce]);
 
-  const handleFilterButtonClicked = (event: any) => {
-    event.preventDefault();
-    const nextState = !expandedRef.current;
-    if (nextState) {
-      setAppliedFE(currentAppFERef.current);
-      setActiveFE(currentAppFERef.current);
-      setDirty(false);
-    }
-    setExpandedState(nextState);
-    setFocusZone(nextState ? "filter" : "grid");
-  };
-
   const handleFilterCancel = () => {
     clearPendingDebounce();
     const fe = appliedFE || new reltab.FilterExp();
@@ -237,7 +197,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     }
     setActiveFE(fe);
     setExpandedState(false);
-    setDirty(false);
     setFocusZone("grid");
   };
 
@@ -246,7 +205,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     actions.setFilter(fe, stateRef);
     setAppliedFE(fe);
     setActiveFE(fe);
-    setDirty(false);
     onFilter?.(fe);
   };
 
@@ -255,14 +213,12 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   const handleFilterDone = () => {
     setExpandedState(false);
-    setDirty(false);
     setFocusZone("grid");
   };
 
   // Module 1 Query change (from visual tree or actions in FilterEditor)
   const handleQueryChange = (nextFE: reltab.FilterExp) => {
     setActiveFE(nextFE);
-    setDirty(true);
     if (liveUpdate) {
       clearPendingDebounce();
       debounceTimerRef.current = setTimeout(() => {
@@ -291,7 +247,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       const current = activeFE || new reltab.FilterExp();
       const nextFE = actions.appendFilterRuleToExp(current, colId, val);
       setActiveFE(nextFE);
-      setDirty(true);
       if (liveUpdate) {
         clearPendingDebounce();
         actions.setFilter(nextFE, stateRef);
@@ -312,7 +267,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           if (nextState) {
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
-            setDirty(false);
           }
           setExpandedState(nextState);
           setFocusZone(nextState ? "filter" : "grid");
@@ -321,7 +275,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           if (val) {
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
-            setDirty(false);
           }
           setExpandedState(val);
           setFocusZone(val ? "filter" : "grid");
@@ -333,7 +286,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           if (!expandedRef.current) {
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
-            setDirty(false);
             setExpandedState(true);
           }
           setFocusZone("filter");
@@ -359,7 +311,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           if (!expandedRef.current) {
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
-            setDirty(false);
             setExpandedState(true);
           }
           setRawSqlSignal((prev) => prev + 1);
@@ -387,14 +338,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   const maxDrawerHeight =
     typeof window !== "undefined" ? Math.max(300, window.innerHeight - 80) : 600;
-
-  const filterStr = useMemo(() => {
-    try {
-      return activeFE.toSqlWhere(getDefaultDialect());
-    } catch {
-      return "";
-    }
-  }, [activeFE]);
 
   const expandClass = expanded ? "footer-expanded" : "footer-collapsed";
   const resizingClass = isResizing ? " is-resizing" : "";
@@ -449,91 +392,6 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           <div className="footer-resizer-pill" aria-hidden="true" />
         </PanelSplitter>
       )}
-      <div className="footer-top-row">
-        <div className="footer-filter-block">
-          <Button
-            className="bp4-minimal filter-toggle-btn"
-            icon={expanded ? "chevron-down" : "chevron-up"}
-            aria-expanded={expanded}
-            title="Toggle Filter drawer (/ or Ctrl+F)"
-            onClick={(event: any) => handleFilterButtonClicked(event)}
-          >
-            <span>Filter</span>
-            <KeyBadge keys="/" group="transform" scope="landmark" />
-          </Button>
-          {expanded && (
-            <Button
-              className="bp4-minimal filter-size-toggle-btn"
-              icon={footerHeight >= 450 ? "minimize" : "maximize"}
-              title={
-                footerHeight >= 450
-                  ? "Restore compact size (m)"
-                  : "Maximize filter drawer (m)"
-              }
-              onClick={handleToggleMaximize}
-            >
-              <KeyBadge keys="m" group="transform" zone="filter" />
-            </Button>
-          )}
-          <span className="filter-summary" title={filterStr || undefined}>
-            {filterStr ? filterStr : "(no active filter)"}
-          </span>
-        </div>
-        {(rightFooterSlot || (!hideZonePill && badgeMode !== "hidden")) && (
-          <div className="footer-right-block">
-            {rightFooterSlot}
-            {!hideZonePill && badgeMode !== "hidden" && (
-              <div
-                className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(
-                  focusZone
-                )}`}
-                onMouseDown={(e) => e.stopPropagation()}
-              >
-                <span className="pulex-footer-zone-badge">
-                  [{ZONE_LABELS[focusZone]}]
-                </span>
-                {pendingChord ? (
-                  <span
-                    className="pulex-footer-chord-badge"
-                    title={`Pending chord: ${pendingChord}...`}
-                  >
-                    {pendingChord}…
-                  </span>
-                ) : (
-                  <span
-                    className="pulex-footer-zone-hint"
-                    title={ZONE_CONTEXT_HINTS[focusZone]}
-                  >
-                    {ZONE_CONTEXT_HINTS[focusZone]}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="pulex-footer-hint-trigger"
-                  title="Spatial key hints (f / Alt+F)"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleHintOverlay();
-                  }}
-                >
-                  f hints
-                </button>
-                <button
-                  type="button"
-                  className="pulex-footer-hint-trigger"
-                  title="Keyboard shortcuts (? / Alt+?)"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleKeymapOverlay();
-                  }}
-                >
-                  ? keys
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
       {editorComponent}
     </div>
   );

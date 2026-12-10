@@ -222,9 +222,52 @@ table {
   padding: 40px 48px;
   max-width: 520px;
   background: #ffffff;
-  border-radius: 12px;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.02);
+  border-radius: 16px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
   border: 1px solid #e2e8f0;
+}
+
+.main-empty-icon {
+  color: var(--pulex-muted-text, #3f4f61);
+  margin-bottom: 12px;
+  opacity: 0.72;
+}
+
+.pulex-empty-ctas {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.pulex-empty-primary-cta.bp4-button {
+  border-radius: 999px;
+  padding: 6px 20px;
+  min-height: 34px;
+  font-weight: 600;
+}
+
+.pulex-empty-secondary-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.pulex-empty-secondary-cta.bp4-button {
+  border-radius: 999px;
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pulex-muted-text, #3f4f61);
+
+  &:hover {
+    background-color: rgba(15, 23, 42, 0.06);
+    color: #0f172a;
+  }
 }
 
 .main-loading-spinner-wrap {
@@ -404,6 +447,19 @@ html, body, .toad-app-pane, .tad-app-pane {
 
   .main-error-title {
     color: var(--pulex-status-danger-text, #fca5a5) !important;
+  }
+
+  .main-empty-icon {
+    color: var(--pulex-muted-text, #c4c8d4);
+  }
+
+  .pulex-empty-secondary-cta.bp4-button {
+    color: var(--pulex-muted-text, #c4c8d4);
+
+    &:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
   }
 }
 

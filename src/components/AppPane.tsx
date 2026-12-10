@@ -1578,7 +1578,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
                       aria-label="Clear omni-search"
                       onClick={() => actions.setOmniSearch("", stateRef)}
                     >
-                      ×
+                      &times;
                     </button>
                   </span>
                 )}
@@ -1718,38 +1718,37 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         onMouseDown={() => setFocusZone("grid")}
       >
         <div className="main-empty-card pulex-prose-measure">
-          <Icon icon="th" iconSize={48} color="#94a3b8" />
+          <Icon icon="th" iconSize={44} className="main-empty-icon" />
           <h3 className="main-empty-title">Ready for analysis</h3>
           <p className="main-empty-desc">
-            Select a file from Projects on the left, drop files onto this workspace, or use the actions below to begin.
+            Select a file from Projects on the left, drop files onto this workspace, or add files below to begin.
           </p>
-          <div
-            className="pulex-empty-ctas"
-            style={{
-              display: "flex",
-              gap: 8,
-              flexWrap: "wrap",
-              justifyContent: "center",
-              marginTop: 14,
-            }}
-          >
+          <div className="pulex-empty-ctas">
             <Button
+              className="pulex-empty-primary-cta"
               intent="primary"
               icon="document-open"
-              text={`+ Add files to ${activeProjectInfo.projectName}`}
+              text="Add files"
+              title={`Add files to ${activeProjectInfo.projectName}`}
               onClick={() => void addFilesToActiveProject(stateRef)}
             />
-            <Button
-              icon="folder-open"
-              text="Add folder..."
-              onClick={() => void addFolderToActiveProject(stateRef)}
-            />
-            <Button
-              minimal
-              icon="database"
-              text="Open sample dataset"
-              onClick={() => void openSampleDataset(stateRef)}
-            />
+            <div className="pulex-empty-secondary-ctas">
+              <Button
+                minimal
+                className="pulex-empty-secondary-cta"
+                icon="folder-open"
+                text="Add folder"
+                title={`Add folder to ${activeProjectInfo.projectName}`}
+                onClick={() => void addFolderToActiveProject(stateRef)}
+              />
+              <Button
+                minimal
+                className="pulex-empty-secondary-cta"
+                icon="database"
+                text="Open sample dataset"
+                onClick={() => void openSampleDataset(stateRef)}
+              />
+            </div>
           </div>
         </div>
       </div>

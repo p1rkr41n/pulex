@@ -2263,7 +2263,7 @@ async function runTests() {
     const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
     const { KeyBadge } = require(path.resolve(WORKSPACE_ROOT, "src/components/KeyBadge.tsx"));
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
-    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
 
     const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
     const tokensCss = (await less.render(tokensLess)).css;
@@ -2402,7 +2402,7 @@ async function runTests() {
               activity: "Settings",
               stateRef,
             }),
-            React.createElement(Footer, {
+            React.createElement(BottomHintsBar, {
               appState: oneref.mutableGet(stateRef),
               stateRef,
             })
@@ -2620,7 +2620,7 @@ async function runTests() {
   await asyncTest("6.1b KeyBadgeMode falls back to in-memory cache when localStorage.setItem throws despite stale stored value", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
-    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
 
     await withDomShim(async ({ container, render, click, localStorage }) => {
       const origSetItem = localStorage.setItem;
@@ -2638,7 +2638,7 @@ async function runTests() {
             activity: "Settings",
             stateRef,
           }),
-          React.createElement(Footer, {
+          React.createElement(BottomHintsBar, {
             appState: oneref.mutableGet(stateRef),
             stateRef,
           })
@@ -2892,7 +2892,7 @@ async function runTests() {
         render(React.createElement(DataSourceSidebar, { expanded: true, stateRef }));
 
         const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
-        for (const expected of ["1", "n", "r", "s"]) {
+        for (const expected of ["1", "n", "s"]) {
           assert.ok(badgeKeys.includes(expected), `Projects sidebar must render <KeyBadge keys="${expected}">`);
         }
 
@@ -2958,7 +2958,7 @@ async function runTests() {
       );
 
       const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
-      for (const expected of ["h", "g", "s", "a", "u", "←/→"]) {
+      for (const expected of ["h", "g", "s", "←/→"]) {
         assert.ok(badgeKeys.includes(expected), `Pivot sidebar must render <KeyBadge keys="${expected}">`);
       }
 

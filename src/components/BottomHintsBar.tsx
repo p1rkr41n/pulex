@@ -182,15 +182,6 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
       <div className="footer-pagination-block pulex-hints-group pulex-hints-group-pager">
         <Button
           className="bp4-minimal pager-btn"
-          icon="double-chevron-left"
-          title="First page (Page 1)"
-          aria-label="First page"
-          disabled={currentPage <= 1}
-          style={{ minWidth: 24, minHeight: 24 }}
-          onClick={() => actions.setPage(1, stateRef)}
-        />
-        <Button
-          className="bp4-minimal pager-btn"
           icon="chevron-left"
           title="Previous page ([)"
           aria-label="Previous page"
@@ -202,7 +193,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
         >
           <KeyBadge keys="[" group="data" scope="landmark" />
         </Button>
-        <label htmlFor="pulex-hints-pager-input" className="pager-label">
+        <label htmlFor="pulex-hints-pager-input" className="sr-only">
           Page
         </label>
         <input
@@ -221,7 +212,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
           }}
           onBlur={() => handlePageSubmit(inputPage)}
         />
-        <span className="pager-label">of {numFmt(totalPages)}</span>
+        <span className="pager-label">/ {numFmt(totalPages)}</span>
         <Button
           className="bp4-minimal pager-btn"
           icon="chevron-right"
@@ -235,32 +226,24 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
         >
           <KeyBadge keys="]" group="data" scope="landmark" />
         </Button>
-        <Button
-          className="bp4-minimal pager-btn"
-          icon="double-chevron-right"
-          title={`Last page (Page ${totalPages})`}
-          aria-label="Last page"
-          disabled={currentPage >= totalPages}
-          style={{ minWidth: 24, minHeight: 24 }}
-          onClick={() => actions.setPage(totalPages, stateRef)}
-        />
       </div>
     );
 
     const rowCountStr = numFmt(rowCount);
     const rcParts: string[] = [];
     if (rowCount > 0) {
-      rcParts.push(`Showing ${numFmt(pageStartRow)} - ${numFmt(pageEndRow)} of `);
+      rcParts.push(`${numFmt(pageStartRow)}–${numFmt(pageEndRow)} of ${rowCountStr}`);
+    } else {
+      rcParts.push("0 rows");
     }
-    rcParts.push(rowCountStr);
     if (rowCount !== baseRowCount) {
       rcParts.push(" (");
       if (filterRowCount !== baseRowCount && filterRowCount !== rowCount) {
         rcParts.push(numFmt(filterRowCount));
-        rcParts.push(" Filtered, ");
+        rcParts.push(" filtered, ");
       }
       rcParts.push(numFmt(baseRowCount));
-      rcParts.push(" Total)");
+      rcParts.push(" total)");
     }
     const rcStr = rcParts.join("");
     const standardPageSizes = [500, 1000, 2500, 5000, 10000];
@@ -269,7 +252,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
     statusBlock = (
       <div className="footer-block footer-row-count-block pulex-hints-group pulex-hints-group-rows">
         <span className="footer-value" role="status" aria-live="polite">
-          {rcStr} Row{rowCount === 1 ? "" : "s"}
+          {rcStr}
         </span>
         <div
           className="footer-pagesize-wrapper pulex-footer-pagesize-wrapper"
@@ -277,9 +260,9 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
         >
           <label
             htmlFor="pulex-hints-pagesize-select"
-            className="footer-pagesize-label"
+            className="sr-only"
           >
-            Rows/page:
+            Rows per page
           </label>
           <select
             id="pulex-hints-pagesize-select"
@@ -288,13 +271,13 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
             value={pageSize}
             onChange={(e) => handlePageSizeChange(e.target.value)}
           >
-            <option value={500}>500</option>
-            <option value={1000}>1,000</option>
-            <option value={2500}>2,500</option>
-            <option value={5000}>5,000</option>
-            <option value={10000}>10,000</option>
+            <option value={500}>500 / pg</option>
+            <option value={1000}>1,000 / pg</option>
+            <option value={2500}>2,500 / pg</option>
+            <option value={5000}>5,000 / pg</option>
+            <option value={10000}>10,000 / pg</option>
             {isCustomPageSize && (
-              <option value={pageSize}>{numFmt(pageSize)} (Custom)</option>
+              <option value={pageSize}>{numFmt(pageSize)} / pg</option>
             )}
           </select>
         </div>
@@ -368,7 +351,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
                 }
               }}
             >
-              ×
+              &times;
             </button>
           </span>
         )}
@@ -386,9 +369,11 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
           >
             <span>Filter</span>
             <KeyBadge keys="/" group="transform" scope="landmark" />
-            <span className="filter-summary" title={filterStr || undefined}>
-              {filterStr ? filterStr : "(no active filter)"}
-            </span>
+            {filterStr && (
+              <span className="filter-summary" title={filterStr}>
+                {filterStr}
+              </span>
+            )}
           </Button>
         )}
       </div>

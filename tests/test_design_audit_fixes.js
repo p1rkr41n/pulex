@@ -1314,6 +1314,48 @@ async function runDesignAuditFixesTests() {
     assert.ok(libRs.includes("active_export_tokens"), "lib.rs must sweep active_export_tokens on exit");
   });
 
+  test("4.11 Google-minimalist UI cleanup keeps essential controls and removes redundant chrome", () => {
+    const footerSrc = readRel("src/components/Footer.tsx");
+    assert.strictEqual(footerSrc.includes("footer-top-row"), false, "Footer.tsx must not render .footer-top-row");
+    assert.strictEqual(footerSrc.includes("filter-size-toggle-btn"), false, "Footer.tsx must not render .filter-size-toggle-btn");
+
+    const hintsSrc = readRel("src/components/BottomHintsBar.tsx");
+    assert.strictEqual(hintsSrc.includes("double-chevron-left"), false, "BottomHintsBar.tsx must not render double-chevron-left");
+    assert.strictEqual(hintsSrc.includes("double-chevron-right"), false, "BottomHintsBar.tsx must not render double-chevron-right");
+
+    const filterSrc = readRel("src/components/FilterEditor.tsx");
+    assert.strictEqual(filterSrc.includes("filter-selected-dock"), false, "FilterEditor.tsx must not render .filter-selected-dock");
+    assert.ok(
+      /viewMode\s*===\s*"raw"[\s\S]*?pulex-syntax-help-btn/.test(filterSrc),
+      'FilterEditor.tsx must gate .pulex-syntax-help-btn on viewMode === "raw"'
+    );
+
+    const dsSrc = readRel("src/components/DataSourceSidebar.tsx");
+    assert.strictEqual(
+      dsSrc.includes("project-toolbar-danger-btn"),
+      false,
+      "DataSourceSidebar.tsx must remove permanent .project-toolbar-danger-btn"
+    );
+    assert.ok(dsSrc.includes('icon="more"'), "DataSourceSidebar.tsx header must use icon='more' overflow menu");
+
+    const regexSrc = readRel("src/components/RegexDialog.tsx");
+    assert.strictEqual(regexSrc.includes("Ready ("), false, "RegexDialog.tsx must not render 'Ready (' vanity status");
+
+    const simpleParseSrc = readRel("src/components/parse/SimpleParsePanel.tsx");
+    assert.strictEqual(
+      />\s*All\s*<\/span>/.test(simpleParseSrc) && />\s*None\s*<\/span>/.test(simpleParseSrc),
+      false,
+      "SimpleParsePanel.tsx must not render redundant All/None button pair"
+    );
+
+    const nestedTblSrc = readRel("src/components/NestedFieldsTable.tsx");
+    assert.strictEqual(
+      nestedTblSrc.includes("btn-select-all") || nestedTblSrc.includes("btn-select-none"),
+      false,
+      "NestedFieldsTable.tsx must not render redundant #btn-select-all / #btn-select-none buttons"
+    );
+  });
+
   // =========================================================================
   // SECTION 5: Strict English-Only Public Language Policy
   // =========================================================================

@@ -419,9 +419,7 @@ export const ProjectNodeLabel: React.FC<{
   panelId: string;
   onToggle: () => void;
   onAddFile: (e: React.MouseEvent) => void;
-  onAddFolder: (e: React.MouseEvent) => void;
-  onPurge: (e: React.MouseEvent) => void;
-  onDelete: (e: React.MouseEvent) => void;
+  onMoreActions: (e: React.MouseEvent<HTMLElement>) => void;
   onMoveOrphan?: (e: React.MouseEvent) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   onRenameCommit?: (newName: string) => Promise<boolean | void> | void;
@@ -433,9 +431,7 @@ export const ProjectNodeLabel: React.FC<{
   panelId,
   onToggle,
   onAddFile,
-  onAddFolder,
-  onPurge,
-  onDelete,
+  onMoreActions,
   onMoveOrphan,
   onContextMenu,
   onRenameCommit,
@@ -594,31 +590,13 @@ export const ProjectNodeLabel: React.FC<{
                 />
                 <Button
                   className="project-hover-btn"
-                  icon="folder-open"
+                  icon="more"
                   minimal={true}
                   small={true}
-                  aria-label={`Add folder to ${project.projectName}`}
-                  title={`Add folder to ${project.projectName}`}
-                  onClick={onAddFolder}
-                />
-                <Button
-                  className="project-hover-btn"
-                  icon="clean"
-                  minimal={true}
-                  small={true}
-                  aria-label={`Purge cache for ${project.projectName}`}
-                  title={`Purge cache for ${project.projectName}`}
-                  onClick={onPurge}
-                />
-                <Button
-                  className="project-hover-btn"
-                  icon="trash"
-                  intent={Intent.DANGER}
-                  minimal={true}
-                  small={true}
-                  aria-label={`Delete project ${project.projectName}`}
-                  title={`Delete project ${project.projectName}`}
-                  onClick={onDelete}
+                  aria-label={`More actions for ${project.projectName}`}
+                  aria-haspopup="menu"
+                  title={`More actions for ${project.projectName}`}
+                  onClick={onMoreActions}
                 />
               </div>
             </>
@@ -688,10 +666,16 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
     y: number;
     project: ProjectWorkspaceProject;
   } | null>(null);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [workspaceMenuPos, setWorkspaceMenuPos] = useState<{ x: number; y: number }>({
+    x: 180,
+    y: 44,
+  });
 
   const idPrefix = useId();
   const isMountedRef = useRef(true);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const workspaceMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const refreshWorkspaceRef = useRef<() => Promise<void>>(async () => {});
   const [, forceUpdate] = useReducer((x) => x + 1, 0);
 
@@ -1266,6 +1250,46 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
         ]
     : [];
 
+  const workspaceMenuItems: TuiContextMenuItem[] = [
+    {
+      id: "refresh-workspace",
+      icon: "refresh",
+      label: "Refresh workspace",
+      shortcut: "r",
+      onSelect: () => void refreshWorkspaceData(),
+    },
+    {
+      id: "clear-all-cache",
+      icon: "clean",
+      label: "Clear all Parquet cache",
+      onSelect: openPurgeAllModal,
+    },
+    {
+      id: "delete-all-projects",
+      icon: "trash",
+      danger: true,
+      dividerBefore: true,
+      label: "Delete all projects",
+      onSelect: openDeleteAllModal,
+    },
+  ];
+
+  const handleOpenWorkspaceMenu = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation();
+    setProjectContextMenu(null);
+    if (!workspaceMenuOpen) {
+      const targetEl = workspaceMenuBtnRef.current || (e.currentTarget as HTMLElement | null);
+      const rect = targetEl?.getBoundingClientRect?.();
+      if (rect) {
+        setWorkspaceMenuPos({
+          x: Math.max(8, Math.round(rect.left)),
+          y: Math.max(8, Math.round(rect.bottom + 4)),
+        });
+      }
+    }
+    setWorkspaceMenuOpen((prev) => !prev);
+  };
+
   const deleteAllDisabled = deleteAllConfirmText.trim() !== "DELETE";
   const deleteAllValidationId = `${idPrefix}-delete-all-validation`;
   const createProjectDisabled = !newProjectName.trim();
@@ -1296,33 +1320,16 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
               onClick={() => setNewProjectOpen(true)}
             />
             <Button
-              className="project-toolbar-btn pulex-toolbar-badge-btn"
-              icon="refresh"
-              minimal={true}
-              small={true}
-              aria-label="Refresh workspace (r)"
-              title="Refresh workspace (r)"
-              rightIcon={<KeyBadge keys="r" group="data" scope="local" zone="projects" />}
-              onClick={() => void refreshWorkspaceData()}
-            />
-            <Button
+              elementRef={workspaceMenuBtnRef}
               className="project-toolbar-btn"
-              icon="clean"
+              icon="more"
               minimal={true}
               small={true}
-              aria-label="Clear all cache"
-              title="Clear all Parquet caches across all projects"
-              onClick={openPurgeAllModal}
-            />
-            <Button
-              className="project-toolbar-btn project-toolbar-danger-btn"
-              icon="trash"
-              intent={Intent.DANGER}
-              minimal={true}
-              small={true}
-              aria-label="Delete all projects"
-              title="Delete all projects and purge temporary cache"
-              onClick={openDeleteAllModal}
+              aria-label="Workspace actions"
+              title="Workspace actions"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMenuOpen}
+              onClick={handleOpenWorkspaceMenu}
             />
           </div>
         </div>
@@ -1408,17 +1415,15 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
                       e.stopPropagation();
                       void addFilesToProject(project);
                     }}
-                    onAddFolder={(e) => {
+                    onMoreActions={(e) => {
                       e.stopPropagation();
-                      void addFolderToProject(project);
-                    }}
-                    onPurge={(e) => {
-                      e.stopPropagation();
-                      void openPurgeProjectModal(project);
-                    }}
-                    onDelete={(e) => {
-                      e.stopPropagation();
-                      void openDeleteProjectModal(project);
+                      setWorkspaceMenuOpen(false);
+                      const rect = (e.currentTarget as HTMLElement)?.getBoundingClientRect?.();
+                      setProjectContextMenu({
+                        x: rect ? Math.max(8, Math.round(rect.left)) : e.clientX || 180,
+                        y: rect ? Math.max(8, Math.round(rect.bottom + 4)) : e.clientY || 120,
+                        project,
+                      });
                     }}
                     onMoveOrphan={async (e) => {
                       e.stopPropagation();
@@ -1453,7 +1458,19 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
         )}
       </div>
 
-      {/* Right-click Project Context Menu */}
+      {/* Workspace Overflow Actions Menu */}
+      <TuiContextMenuShell
+        isOpen={workspaceMenuOpen}
+        x={workspaceMenuPos.x}
+        y={workspaceMenuPos.y}
+        ariaLabel="Workspace actions"
+        className="toad-project-context-menu"
+        restoreFocusRef={workspaceMenuBtnRef}
+        onClose={() => setWorkspaceMenuOpen(false)}
+        items={workspaceMenuItems}
+      />
+
+      {/* Right-click / Overflow Project Context Menu */}
       <TuiContextMenuShell
         isOpen={projectContextMenu !== null}
         x={projectContextMenu?.x ?? 0}

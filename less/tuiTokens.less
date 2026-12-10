@@ -719,7 +719,8 @@ html.pulex-density-comfortable {
   .column-selector-bulk-btn,
   .filter-btn-move,
   .filter-btn-delete,
-  .bulk-btn {
+  .bulk-btn,
+  .pulex-ghost-icon-btn {
     min-width: 44px !important;
     min-height: 44px !important;
   }
@@ -1066,5 +1067,94 @@ body.pulex-reduce-motion *::after {
   .pulex-inline-validation,
   .pulex-query-error-banner {
     color: var(--pulex-status-danger-text, #fca5a5);
+  }
+}
+
+/* Google-Minimalist Flat / Ghost & Tonal Button Utilities (WCAG 2.2 AAA) */
+.pulex-ghost-btn,
+.pulex-ghost-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pulex-muted-text, #3f4f61);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+
+  &:hover:not(:disabled) {
+    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08));
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+
+  &:focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring) !important;
+    outline-offset: 1px !important;
+  }
+}
+
+.pulex-ghost-icon-btn {
+  padding: 0;
+  border-radius: 999px;
+}
+
+.pulex-tonal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08));
+  color: var(--md-sys-color-on-surface, #1f1f1f);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+
+  &:hover:not(:disabled) {
+    background-color: var(--md-sys-color-surface-container-high, #e2e8f0);
+  }
+
+  &:focus {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pulex-focus-ring) !important;
+    outline-offset: 1px !important;
+  }
+}
+
+.bp4-dark,
+.toad-dark {
+  .pulex-ghost-btn,
+  .pulex-ghost-icon-btn {
+    color: var(--pulex-muted-text, #c4c8d4);
+
+    &:hover:not(:disabled) {
+      background-color: var(--pulex-group-system-soft, rgba(148, 163, 184, 0.08));
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+  }
+
+  .pulex-tonal-btn {
+    background-color: var(--pulex-group-system-soft, rgba(148, 163, 184, 0.08));
+    color: var(--md-sys-color-on-surface, #e3e3e8);
+
+    &:hover:not(:disabled) {
+      background-color: var(--md-sys-color-surface-container-high, #2d2f36);
+    }
   }
 }

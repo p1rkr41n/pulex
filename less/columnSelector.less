@@ -7,11 +7,11 @@
   justify-content: space-between;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px;
-  background-color: #f5f8fa;
-  border: 1px solid var(--pulex-control-border, #64748b);
+  padding: 5px 6px;
+  background-color: #f8fafc;
+  border: 1px solid rgba(0, 0, 0, 0.12);
   border-bottom: 0;
-  border-radius: 4px 4px 0 0;
+  border-radius: 6px 6px 0 0;
   font-size: 12px;
   min-height: 32px;
   box-sizing: border-box;
@@ -130,11 +130,11 @@
   justify-content: center;
   min-width: 24px;
   min-height: 24px;
-  width: 25px;
+  width: 26px;
   height: 24px;
-  border-radius: 3px;
-  border: 1px solid var(--pulex-control-border, #64748b);
-  background-color: #ffffff;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background-color: transparent;
   color: var(--pulex-muted-text, #3f4f61);
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -144,7 +144,12 @@
   &:hover:not(:disabled) {
     background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08));
     color: var(--pulex-group-transform-text, #78350f);
-    border-color: var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36));
+    border-color: transparent;
+  }
+
+  &:focus {
+    outline: none;
+    box-shadow: none;
   }
 
   &:focus-visible {
@@ -155,8 +160,8 @@
   &:disabled {
     opacity: 0.45;
     cursor: not-allowed;
-    background-color: #f5f8fa;
-    border-color: #d8e1e8;
+    background-color: transparent;
+    border-color: transparent;
   }
 }
 
@@ -197,9 +202,9 @@
 }
 
 .column-selector {
-  border: 1px solid #c0c0c0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
   font-size: 12px;
-  border-radius: 0 0 4px 4px;
+  border-radius: 0 0 6px 6px;
 }
 
 .column-selector-table {
@@ -210,7 +215,7 @@
 }
 
 .column-selector-header {
-  border-bottom: 1px solid #c0c0c0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
 }
 
 .column-selector-body {
@@ -316,11 +321,11 @@ table.column-selector-table td {
 }
 
 .column-selector thead {
-  border-bottom: 1px solid #c0c0c0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
 }
 
 .column-selector .all-row {
-  background-color: #f0f0f0;
+  background-color: #f8fafc;
 }
 
 .column-selector .col-check:last-child {
@@ -328,8 +333,8 @@ table.column-selector-table td {
 }
 
 .col-colName-all {
-  font-style: italic;
-  font-weight: bolder;
+  font-style: normal;
+  font-weight: 600;
 }
 
 .column-selector-table tr.is-search-target {
@@ -344,7 +349,7 @@ table.column-selector-table td {
 .bp4-dark, .toad-dark {
   .column-selector-toolbar {
     background-color: var(--md-sys-color-surface-container, #1e1f24);
-    border-color: var(--pulex-control-border, #8b92a5);
+    border-color: var(--md-sys-color-outline-variant, #3c3e47);
   }
 
   .col-search-input {
@@ -365,26 +370,26 @@ table.column-selector-table td {
   }
 
   .col-btn-icon {
-    background-color: var(--md-sys-color-surface-container-high, #282a30);
-    border-color: var(--pulex-control-border, #8b92a5);
+    background-color: transparent;
+    border-color: transparent;
     color: var(--md-sys-color-on-surface, #e2e2e6);
 
     &:hover:not(:disabled) {
       background-color: var(--pulex-group-transform-soft, rgba(251, 191, 36, 0.08));
       color: var(--pulex-group-transform-text, #fbbf24);
-      border-color: var(--pulex-group-transform-border, rgba(251, 191, 36, 0.40));
+      border-color: transparent;
     }
 
     &:disabled {
-      background-color: var(--md-sys-color-surface-container-low, #141518);
-      border-color: var(--md-sys-color-outline-variant, #44474f);
+      background-color: transparent;
+      border-color: transparent;
       opacity: 0.45;
     }
   }
 
   .column-selector {
     background-color: var(--md-sys-color-surface-container-low, #1b1c21);
-    border-color: var(--pulex-control-border, #8b92a5);
+    border-color: var(--md-sys-color-outline-variant, #3c3e47);
   }
 
   .column-selector-body {
@@ -398,7 +403,7 @@ table.column-selector-table td {
 
   .column-selector-header,
   .column-selector thead {
-    border-color: var(--pulex-control-border, #8b92a5);
+    border-color: var(--md-sys-color-outline-variant, #3c3e47);
     background-color: var(--md-sys-color-surface-container, #1e1f24);
   }
 

@@ -148,7 +148,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
       onChange={() => actions.toggleShowColumnHistograms(stateRef)}
     >
       <span className="pulex-label-with-badge">
-        <span>Show numeric column histograms</span>
+        <span>Column histograms</span>
         <KeyBadge keys="h" group="transform" scope="local" zone="pivot" />
       </span>
     </Checkbox>
@@ -167,10 +167,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   return (
     <Sidebar expanded={expanded} zone="pivot">
       <h2 className="sr-only">Pivot and column settings</h2>
-      <section className="ui-block" aria-labelledby="pulex-pivot-general-heading">
-        <h3 id="pulex-pivot-general-heading" className="bp4-heading">
-          General
-        </h3>
+      <section className="ui-block pulex-pivot-options-section" aria-label="Display options">
         <div className="root-check-group">
           {columnHistoCheckElem}
           <Checkbox
@@ -179,7 +176,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
             onChange={() => actions.toggleShowRoot(stateRef)}
           >
             <span className="pulex-label-with-badge">
-              <span>Show global aggregations as top row</span>
+              <span>Global totals row</span>
               <KeyBadge keys="g" group="transform" scope="local" zone="pivot" />
             </span>
           </Checkbox>
@@ -197,24 +194,14 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
           resetSignal={tabResetCounter}
           controlRef={columnSelectorControlRef}
         />
-        <SingleColumnSelect
-          schema={schema}
-          label="Pivot tree leaf level"
-          value={viewParams.pivotLeafColumn}
-          disabled={noPivotSelected}
-          onChange={(e) => onLeafColumnSelect(e)}
-        />
-        {noPivotSelected && (
-          <p
-            className="pulex-inline-hint"
-            style={{
-              margin: "4px 0 0",
-              fontSize: 11,
-              color: "var(--pulex-muted-text, #3f4f61)",
-            }}
-          >
-            Select at least one pivot column to enable leaf level grouping.
-          </p>
+        {!noPivotSelected && (
+          <SingleColumnSelect
+            schema={schema}
+            label="Pivot tree leaf level"
+            value={viewParams.pivotLeafColumn}
+            disabled={false}
+            onChange={(e) => onLeafColumnSelect(e)}
+          />
         )}
       </section>
       <section

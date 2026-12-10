@@ -1402,46 +1402,26 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
           </div>
           <div className="pulex-parse-header-controls">
             {columns.length > 0 && (
-              <div className="pulex-parse-mode-switcher">
+              <div className="pulex-parse-mode-switcher" role="group" aria-label="Parse mode">
                 <button
                   type="button"
                   id="ntab-simple"
+                  aria-pressed={isVisualActive}
                   onClick={() => setMode(formatType === "nested_json" ? "nested_json" : "simple")}
                   title="Visual mode (v): Universal visual parsing without regex"
                   className={`pulex-parse-mode-btn${isVisualActive ? " is-active" : ""}`}
                 >
-                  <svg
-                    aria-hidden="true"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 16 16"
-                    fill={isVisualActive ? "var(--pulex-group-transform, #d97706)" : "currentColor"}
-                  >
-                    <path d="M8.5 1.5L2 9h5l-1.5 5.5L14 7H9l.5-5.5z" />
-                  </svg>
                   <span>Visual</span>
                   <KeyBadge keys="v" group="transform" scope="local" zone="parse" />
                 </button>
                 <button
                   type="button"
                   id="ntab-adv"
+                  aria-pressed={mode === "advanced"}
                   onClick={() => setMode("advanced")}
                   title="Custom regex mode (g): Regular expression capture groups"
                   className={`pulex-parse-mode-btn${mode === "advanced" ? " is-active" : ""}`}
                 >
-                  <svg
-                    aria-hidden="true"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 16 16"
-                    fill={mode === "advanced" ? "var(--pulex-group-transform, #d97706)" : "currentColor"}
-                  >
-                    <path
-                      fillRule="evenodd"
-                      clipRule="evenodd"
-                      d="M12.9 1.1a3.5 3.5 0 0 0-4.6 4.3L2.4 11.3a1.5 1.5 0 0 0 0 2.1l.2.2a1.5 1.5 0 0 0 2.1 0l5.9-5.9a3.5 3.5 0 0 0 4.3-4.6l-2.4 2.4-1.4-1.4 2.4-2.4a3.48 3.48 0 0 0-1.6-.6z"
-                    />
-                  </svg>
                   <span>Regex</span>
                   <KeyBadge keys="g" group="transform" scope="local" zone="parse" />
                 </button>
@@ -1457,7 +1437,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 onClick={handleClose}
                 disabled={isApplying}
               >
-                ×
+                &times;
               </button>
             </div>
           </div>
@@ -1780,12 +1760,6 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
               </div>
             )}
             <div className="pulex-parse-footer-status">
-              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="var(--pulex-status-ok-text, #065f46)">
-                <path d="M8.5 1.5L2 9h5l-1.5 5.5L14 7H9l.5-5.5z" />
-              </svg>
-              <span title="Zero-copy virtual table view ready in under 15ms">
-                Ready (<strong style={{ color: "var(--pulex-status-ok-text, #065f46)" }}>&lt; 15ms</strong>)
-              </span>
               <button
                 type="button"
                 id="minimalInlineTestBtn"
@@ -1794,9 +1768,6 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 title="Evaluate parser against up to 1,000 rows from active data (t)"
                 className="pulex-parse-test-btn"
               >
-                <svg aria-hidden="true" width="8" height="8" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M3 2l11 6-11 6V2z" />
-                </svg>
                 <span>
                   {isValidating ? "Testing..." : hasTested ? `${realMatchPct.toFixed(0)}%` : "Test"}
                 </span>
@@ -1825,7 +1796,8 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
               {lastResetParseDraft && (
                 <Button
                   type="button"
-                  className="bp4-minimal pulex-parse-undo-reset-btn"
+                  minimal
+                  className="pulex-parse-undo-reset-btn"
                   icon="undo"
                   small
                   text="Undo reset"
@@ -1834,6 +1806,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                 />
               )}
               <Button
+                minimal
                 className="pulex-parse-reset-btn"
                 text="Reset"
                 rightIcon={<KeyBadge keys="r" group="transform" scope="local" zone="parse" />}

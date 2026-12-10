@@ -194,7 +194,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { mkRef, refContainer, mutableGet, StateRef } from "oneref";
 import log from "loglevel";
-import { DataSourcePath, RemoteReltabConnection } from "reltab";
+import { RemoteReltabConnection } from "reltab";
 import { getHostBridge, setHostBridge, TauriHostAdapter } from "host-bridge";
 import { Intent } from "@blueprintjs/core";
 
@@ -311,11 +311,6 @@ async function bootstrap() {
     const appClipboard = {
       writeText: (text: string) => bridge.copyToClipboard(text),
     };
-
-    const newWindowFromDSPath = (
-      dsPath: DataSourcePath,
-      _sRef: StateRef<AppState>
-    ) => bridge.openNewWindow(dsPath);
 
     // Event bridges for forensics & workspace
     const onIngestProgressEvent = (payload: any) => {
@@ -509,7 +504,6 @@ async function bootstrap() {
       root.render(
         <React.StrictMode>
           <App
-            newWindow={newWindowFromDSPath}
             clipboard={appClipboard}
             openURL={openURL}
             embedded={false}

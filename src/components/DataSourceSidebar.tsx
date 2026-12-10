@@ -2,7 +2,9 @@ import * as React from "react";
 import { Sidebar } from "./Sidebar";
 import { StateRef, mutableGet, awaitableUpdate_ } from "oneref";
 import { getHostBridge } from "host-bridge";
+import * as Immutable from "immutable";
 import { AppState } from "../AppState";
+import { AppStateWithTabs, TabEntry } from "../tabManager";
 import * as reltab from "reltab";
 import * as log from "loglevel";
 import _, { throttle } from "lodash";
@@ -52,6 +54,42 @@ import { KeyBadge } from "./KeyBadge";
 
 export { getRelativeParentDir, formatFileBytes, getFileFormatIcon };
 
+interface SidebarTabActionsApi {
+  openTabForDataSource?: (
+    dsPath: DataSourcePath,
+    stateRef: StateRef<AppState>,
+    options?: { forceDuplicate?: boolean; forceReopen?: boolean }
+  ) => Promise<string>;
+  closeTabsForCanonicalPaths?: (
+    canonicalPaths: string[],
+    stateRef: StateRef<AppState>
+  ) => Promise<void>;
+}
+
+const tabActions = actions as unknown as SidebarTabActionsApi;
+
+function readTabs(st: AppState): Immutable.List<TabEntry> {
+  const typed = st as unknown as AppStateWithTabs;
+  if (Immutable.List.isList(typed.tabs)) {
+    return typed.tabs as Immutable.List<TabEntry>;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  return Immutable.List.isList(raw)
+    ? (raw as Immutable.List<TabEntry>)
+    : Immutable.List<TabEntry>();
+}
+
+function readActiveTabId(st: AppState): string | null {
+  const typed = st as unknown as AppStateWithTabs;
+  if (typed.activeTabId !== undefined) {
+    return typed.activeTabId;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.(
+    "activeTabId"
+  );
+  return typeof raw === "string" ? raw : null;
+}
+
 export interface DataSourceSidebarProps {
   expanded: boolean;
   stateRef: StateRef<AppState>;
@@ -84,6 +122,7 @@ export const FileTreeItemLabel: React.FC<{
   const item = manager.getItem(key) || manager.getItemByCanonical(canonicalPath);
 
   const appState = mutableGet(stateRef);
+  const tabs = readTabs(appState);
   const isCurrentActiveView = useMemo(() => {
     if (!appState.viewState?.dsPath) return false;
     const activeKey = JSON.stringify(appState.viewState.dsPath);
@@ -91,6 +130,17 @@ export const FileTreeItemLabel: React.FC<{
     const activeCanonical = getCanonicalPathFromDSPath(appState.viewState.dsPath);
     return activeCanonical === canonicalPath;
   }, [appState.viewState?.dsPath, key, canonicalPath]);
+
+  const hasReadyTab = useMemo(() => {
+    const normTarget = canonicalPath.replace(/[\/\\]+/g, "\\").toLowerCase();
+    return tabs.some((t) => {
+      if (!t.canonicalPath || t.viewState?.dataView == null) return false;
+      return (
+        t.canonicalPath === canonicalPath ||
+        t.canonicalPath.replace(/[\/\\]+/g, "\\").toLowerCase() === normTarget
+      );
+    });
+  }, [tabs, canonicalPath]);
 
   const nodeStatus = (dsNode as any).initialStatus;
   const isProcessing =
@@ -105,6 +155,7 @@ export const FileTreeItemLabel: React.FC<{
     !isError &&
     !isModified &&
     (isCurrentActiveView ||
+      hasReadyTab ||
       (item ? item.status === "ready" : nodeStatus === "READY"));
   const isPending =
     !isProcessing &&
@@ -482,16 +533,22 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
     project: ProjectWorkspaceProject;
   } | null>(null);
 
-  const clickSeqRef = useRef<number>(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const refreshWorkspaceRef = useRef<() => Promise<void>>(async () => {});
   const [, forceUpdate] = useReducer((x) => x + 1, 0);
 
   const appState = mutableGet(stateRef);
+  const tabs = readTabs(appState);
+  const activeTabId = readActiveTabId(appState);
+  const activeTab = activeTabId
+    ? tabs.find((t) => t.tabId === activeTabId)
+    : undefined;
   const activeFilePath = useMemo(() => {
+    if (activeTab?.canonicalPath) return activeTab.canonicalPath;
+    if (activeTab?.dsPath) return getCanonicalPathFromDSPath(activeTab.dsPath);
     if (!appState.viewState?.dsPath) return undefined;
     return getCanonicalPathFromDSPath(appState.viewState.dsPath);
-  }, [appState.viewState?.dsPath]);
+  }, [activeTab?.canonicalPath, activeTab?.dsPath, appState.viewState?.dsPath]);
 
   const normPath = (p: string) => {
     return (p || "").replace(/\\/g, "/").toLowerCase();
@@ -674,75 +731,39 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
     forceUpdate();
   };
 
-  const handleOpenFile = async (file: ProjectWorkspaceFile) => {
+  const handleOpenFile = async (
+    file: ProjectWorkspaceFile,
+    options?: { forceDuplicate?: boolean }
+  ) => {
     try {
       const dsPath: DataSourcePath = {
         sourceId: { providerName: "localfs", resourceId: file.filePath },
         path: ["."],
       };
       pwManager.setActiveProject(file.projectId);
-      const clickSeq = ++clickSeqRef.current;
-      const key = JSON.stringify(dsPath);
-      const canonicalPath = getCanonicalPathFromDSPath(dsPath);
-      const manager = MultipleLoadingManager.getInstance();
-      const item = manager.getItem(key) || manager.getItemByCanonical(canonicalPath);
-      const ramCache = manager.getFirstPageCache(canonicalPath) || manager.getFirstPageCache(key);
-
-      if (ramCache) {
-        manager.clearPendingActiveOpen();
-        const prevCursor = document.body.style.cursor;
-        document.body.style.cursor = "wait";
+      if (typeof tabActions.openTabForDataSource === "function") {
+        const prevCursor =
+          typeof document !== "undefined" ? document.body.style.cursor : "";
+        if (typeof document !== "undefined") {
+          document.body.style.cursor = "wait";
+        }
         try {
-          await actions.openDataSourcePath(dsPath, stateRef);
-        } catch (err: any) {
-          console.error(`[handleOpenFile] Error opening cached file ${file.fileName}:`, err?.stack || err);
+          await tabActions.openTabForDataSource(dsPath, stateRef, {
+            forceDuplicate: options?.forceDuplicate,
+          });
         } finally {
-          document.body.style.cursor = prevCursor || "default";
+          if (typeof document !== "undefined") {
+            document.body.style.cursor = prevCursor || "default";
+          }
         }
         return;
       }
-
-      if (item && item.status === "ready") {
-        manager.clearPendingActiveOpen();
-        actions.setActiveLoadingFile(
-          {
-            isLoading: true,
-            fileName: file.fileName,
-            dsPath,
-            percent: 100,
-            statusText: "Opening table view...",
-          },
-          stateRef
-        );
-        try {
-          await actions.openDataSourcePath(dsPath, stateRef);
-        } catch (err: any) {
-          console.error(`[handleOpenFile] Error opening ready file ${file.fileName}:`, err?.stack || err);
-        } finally {
-          if (clickSeq === clickSeqRef.current) {
-            const cur = mutableGet(stateRef).activeLoadingFile;
-            if (!cur?.error) {
-              actions.setActiveLoadingFile(null, stateRef);
-            }
-          }
-        }
-      } else {
-        manager.prioritize(key, stateRef);
-        actions.setActiveLoadingFile(
-          {
-            isLoading: true,
-            fileName: file.fileName,
-            dsPath,
-            percent: item ? item.percent : 0,
-            speedMBs: item?.speedMBs,
-            etaSec: item?.etaSec,
-            statusText: item?.statusText || "Prioritizing loading...",
-          },
-          stateRef
-        );
-      }
+      await actions.openDataSourcePath(dsPath, stateRef);
     } catch (err: any) {
-      console.error(`[handleOpenFile] Error handling open file ${file?.fileName}:`, err?.stack || err);
+      console.error(
+        `[handleOpenFile] Error handling open file ${file?.fileName}:`,
+        err?.stack || err
+      );
     }
   };
 
@@ -761,15 +782,28 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
   const handleExecuteDeleteProject = async () => {
     if (!deleteTarget) return;
     try {
-      const curState = mutableGet(stateRef);
-      if (curState.viewState?.dsPath) {
-        const curCanon = getCanonicalPathFromDSPath(curState.viewState.dsPath);
-        const deletedFiles = await pwManager.getProjectFiles(deleteTarget.projectId);
-        const isCurFileDeleted = deletedFiles.some(
-          (f) => f.filePath && normPath(f.filePath) === normPath(curCanon)
+      const deletedFiles = await pwManager.getProjectFiles(deleteTarget.projectId);
+      const deletedCanons = deletedFiles
+        .filter((f) => Boolean(f.filePath))
+        .map((f) =>
+          getCanonicalPathFromDSPath({
+            sourceId: { providerName: "localfs", resourceId: f.filePath },
+            path: ["."],
+          })
         );
-        if (isCurFileDeleted) {
-          await awaitableUpdate_(stateRef, (st: AppState) => st.set("viewState", null) as AppState);
+
+      if (typeof tabActions.closeTabsForCanonicalPaths === "function") {
+        await tabActions.closeTabsForCanonicalPaths(deletedCanons, stateRef);
+      } else {
+        const curState = mutableGet(stateRef);
+        if (curState.viewState?.dsPath) {
+          const curCanon = getCanonicalPathFromDSPath(curState.viewState.dsPath);
+          const isCurFileDeleted = deletedFiles.some(
+            (f) => f.filePath && normPath(f.filePath) === normPath(curCanon)
+          );
+          if (isCurFileDeleted) {
+            await awaitableUpdate_(stateRef, (st: AppState) => st.set("viewState", null) as AppState);
+          }
         }
       }
       await pwManager.deleteProject(deleteTarget.projectId);
@@ -819,11 +853,39 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
   const handleExecuteDeleteAllProjects = async () => {
     try {
       const curState = mutableGet(stateRef);
-      if (curState.viewState) {
+      const curTabs = readTabs(curState);
+      const allCanonsSet = new Set<string>();
+      curTabs.forEach((t) => {
+        if (t.canonicalPath) {
+          allCanonsSet.add(t.canonicalPath);
+        } else if (t.dsPath) {
+          allCanonsSet.add(getCanonicalPathFromDSPath(t.dsPath));
+        }
+      });
+      if (curState.viewState?.dsPath) {
+        allCanonsSet.add(getCanonicalPathFromDSPath(curState.viewState.dsPath));
+      }
+      projectFilesMap.forEach((files) => {
+        for (const f of files) {
+          if (f.filePath) {
+            allCanonsSet.add(
+              getCanonicalPathFromDSPath({
+                sourceId: { providerName: "localfs", resourceId: f.filePath },
+                path: ["."],
+              })
+            );
+          }
+        }
+      });
+
+      if (typeof tabActions.closeTabsForCanonicalPaths === "function") {
+        await tabActions.closeTabsForCanonicalPaths(Array.from(allCanonsSet), stateRef);
+      } else if (curState.viewState) {
         await awaitableUpdate_(stateRef, (st: AppState) => st.set("viewState", null) as AppState);
       }
       await pwManager.deleteAllProjects();
       setDeleteAllOpen(false);
+      refreshWorkspaceData();
     } catch (err) {
       console.error("Error deleting all projects:", err);
     }
@@ -1037,7 +1099,10 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
                     <ProjectFilesTable
                       files={files}
                       activeFilePath={activeFilePath}
-                      onOpenFile={handleOpenFile}
+                      onOpenFile={(file) => void handleOpenFile(file)}
+                      onDuplicateFile={(file) =>
+                        void handleOpenFile(file, { forceDuplicate: true })
+                      }
                       stateRef={stateRef}
                     />
                   </div>

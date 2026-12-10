@@ -14,6 +14,8 @@ export interface FilterEditorProps {
   stateRef: StateRef<AppState>;
   schema: reltab.Schema;
   filterExp: reltab.FilterExp | null;
+  initialDraftSql?: string;
+  onDraftSqlChange?: (sql: string) => void;
   liveUpdate: boolean;
   requestRawSqlSignal?: number;
   onToggleLiveUpdate: (live: boolean) => void;
@@ -714,6 +716,8 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   stateRef,
   schema,
   filterExp,
+  initialDraftSql,
+  onDraftSqlChange,
   liveUpdate,
   requestRawSqlSignal,
   onToggleLiveUpdate,
@@ -732,14 +736,18 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const isWaitingForQueryRef = useRef<boolean>(false);
   const appliedSqlRef = useRef<string | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"tree" | "raw">("tree");
-  const [rawSqlText, setRawSqlText] = useState<string>("");
+  const [viewMode, setViewMode] = useState<"tree" | "raw">(() =>
+    initialDraftSql && initialDraftSql.trim().length > 0 ? "raw" : "tree"
+  );
+  const [rawSqlText, setRawSqlText] = useState<string>(
+    () => initialDraftSql ?? ""
+  );
   const rawSqlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const queryStartRef = useRef<number>(performance.now());
   const [latency, setLatency] = useState<number>(1.2);
 
-  const queryView = appState.viewState.queryView;
+  const queryView = appState.viewState?.queryView;
   const totalRows = queryView?.baseRowCount ?? 0;
   const matchedRows = queryView?.filterRowCount ?? queryView?.rowCount ?? 0;
 
@@ -1001,6 +1009,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
     queryStartRef.current = performance.now();
     if (viewMode === "raw") {
       setRawSqlText("");
+      onDraftSqlChange?.("");
       onQueryChange(new FilterExp());
       return;
     }
@@ -1035,6 +1044,9 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const handleClearAllRef = useRef(handleClearAll);
   handleClearAllRef.current = handleClearAll;
 
+  const onDraftSqlChangeRef = useRef(onDraftSqlChange);
+  onDraftSqlChangeRef.current = onDraftSqlChange;
+
   const switchToRawSql = useCallback((focusInput: boolean = true) => {
     if (!rawSqlTextRef.current) {
       let sql = "";
@@ -1044,6 +1056,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         sql = "";
       }
       setRawSqlText(sql);
+      onDraftSqlChangeRef.current?.(sql);
     }
     setViewMode("raw");
     if (focusInput && typeof setTimeout === "function") {
@@ -1331,6 +1344,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
             onChange={(e) => {
               const val = e.target.value;
               setRawSqlText(val);
+              onDraftSqlChange?.(val);
               if (liveUpdate) {
                 queryStartRef.current = performance.now();
                 const rawFE = new FilterExp("AND", [new RawSqlRelExp(val)]);

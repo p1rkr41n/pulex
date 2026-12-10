@@ -1,8 +1,9 @@
 import * as reltab from "reltab";
 import * as log from "loglevel";
-import { StateRef, mutableGet } from "oneref";
-import { AppState } from "./AppState";
+import { StateRef, mutableGet, update } from "oneref";
+import type { AppState, ActiveLoadingFileInfo } from "./AppState";
 import { getDefaultPageSize } from "./ViewState";
+import { syncActiveTabToAppState, TabEntry } from "./tabManager";
 import * as actions from "./actions";
 import { getHostBridge } from "host-bridge";
 
@@ -134,6 +135,12 @@ export interface FirstPageCacheEntry {
   estimatedBytes?: number;
 }
 
+export interface PendingTabOpenEntry {
+  tabId: string;
+  canonicalPath: string;
+  dsPath: reltab.DataSourcePath;
+}
+
 export type QueueChangeListener = () => void;
 
 /**
@@ -234,6 +241,7 @@ export class MultipleLoadingManager {
   private listeners: Set<QueueChangeListener> = new Set();
   private stateRef: StateRef<AppState> | null = null;
   private pendingActiveOpenKey: string | null = null;
+  private pendingTabOpens: Map<string, PendingTabOpenEntry> = new Map();
   private isPaused: boolean = false;
   private firstPageCache: Map<string, FirstPageCacheEntry> = new Map();
   private currentRewarmSize: number = 0;
@@ -349,6 +357,91 @@ export class MultipleLoadingManager {
 
   public setStateRef(stateRef: StateRef<AppState>) {
     this.stateRef = stateRef;
+  }
+
+  private normalizeCanonPath(pathOrKey: string): string {
+    return (pathOrKey || "").replace(/[\/\\]+/g, "\\").toLowerCase();
+  }
+
+  public registerPendingTabOpen(tabId: string, dsPath: reltab.DataSourcePath): void {
+    if (!tabId || !dsPath) return;
+    this.pendingTabOpens.set(tabId, {
+      tabId,
+      canonicalPath: this.normalizeCanonPath(getCanonicalPathFromDSPath(dsPath)),
+      dsPath,
+    });
+  }
+
+  public unregisterPendingTabOpen(tabId: string): void {
+    if (!tabId) return;
+    this.pendingTabOpens.delete(tabId);
+  }
+
+  private collectAndConsumePendingTabOpensForCanon(
+    canon: string
+  ): PendingTabOpenEntry[] {
+    const normCanon = this.normalizeCanonPath(canon);
+    const matched: PendingTabOpenEntry[] = [];
+    for (const [tabId, entry] of this.pendingTabOpens.entries()) {
+      if (entry.canonicalPath === normCanon) {
+        matched.push(entry);
+        this.pendingTabOpens.delete(tabId);
+      }
+    }
+    return matched;
+  }
+
+  private getPendingTabIdsForCanon(canon: string): Set<string> {
+    const normCanon = this.normalizeCanonPath(canon);
+    const ids = new Set<string>();
+    for (const [tabId, entry] of this.pendingTabOpens.entries()) {
+      if (entry.canonicalPath === normCanon) {
+        ids.add(tabId);
+      }
+    }
+    return ids;
+  }
+
+  private updateTabsLoadingStateByCanon(
+    canon: string,
+    buildLoadingState: (
+      prev: ActiveLoadingFileInfo | null
+    ) => ActiveLoadingFileInfo | null,
+    explicitTabIds?: Set<string>
+  ): void {
+    if (!this.stateRef) return;
+    const normCanon = this.normalizeCanonPath(canon);
+    update(this.stateRef, (st: AppState): AppState => {
+      if (!st.tabs || st.tabs.isEmpty()) {
+        return st;
+      }
+      let changed = false;
+      const nextTabs = st.tabs.map((tab) => {
+        const tabCanon = tab.canonicalPath
+          ? this.normalizeCanonPath(tab.canonicalPath)
+          : "";
+        const matchesCanon = tabCanon === normCanon;
+        const matchesExplicit = Boolean(
+          explicitTabIds && explicitTabIds.has(tab.tabId)
+        );
+        if (
+          (matchesCanon && tab.loadingState?.isLoading) ||
+          matchesExplicit
+        ) {
+          const nextLoading = buildLoadingState(tab.loadingState);
+          if (nextLoading !== tab.loadingState) {
+            changed = true;
+            return tab.set("loadingState", nextLoading) as TabEntry;
+          }
+        }
+        return tab;
+      }) as typeof st.tabs;
+
+      if (!changed) {
+        return st;
+      }
+      return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+    });
   }
 
   public subscribe(listener: QueueChangeListener): () => void {
@@ -508,6 +601,7 @@ export class MultipleLoadingManager {
     this.activeItems.delete(filePathOrKey);
     this.activeDispatchTokens.delete(filePathOrKey);
     this.cancelledKeys.delete(filePathOrKey);
+    this.collectAndConsumePendingTabOpensForCanon(canon);
     this.clearFirstPageCache(filePathOrKey);
     this.notify();
   }
@@ -524,6 +618,7 @@ export class MultipleLoadingManager {
     this.finishedDispatchTokens.clear();
     this.cancelledKeys.clear();
     this.pendingActiveOpenKey = null;
+    this.pendingTabOpens.clear();
     this.notify();
   }
 
@@ -678,15 +773,24 @@ export class MultipleLoadingManager {
   /**
    * User clicked on file: boost to highest priority for immediate loading.
    */
-  public prioritize(keyOrCanon: string, stateRef?: StateRef<AppState>) {
+  public prioritize(
+    keyOrCanon: string,
+    stateRef?: StateRef<AppState>,
+    targetTabId?: string
+  ) {
     if (stateRef) {
       this.stateRef = stateRef;
     }
     const normKeyOrCanon = keyOrCanon.replace(/[\/\\]+/g, "\\").toLowerCase();
+    const resolvedCacheKey = this.resolveCacheKey(keyOrCanon);
     const item =
       this.files.get(keyOrCanon) ||
       this.getItemByCanonical(normKeyOrCanon) ||
-      this.getItemByCanonical(keyOrCanon);
+      this.getItemByCanonical(keyOrCanon) ||
+      (resolvedCacheKey
+        ? this.files.get(resolvedCacheKey) ||
+          this.getItemByCanonical(resolvedCacheKey)
+        : undefined);
     if (!item) return;
     const key = item.key;
     this.cancelledKeys.delete(key);
@@ -698,10 +802,14 @@ export class MultipleLoadingManager {
     }
     const rawResourceId = extractRawResourceId(item.dsPath) || item.canonicalPath;
 
-    this.pendingActiveOpenKey = key;
+    if (targetTabId) {
+      this.registerPendingTabOpen(targetTabId, item.dsPath);
+    } else {
+      this.pendingActiveOpenKey = key;
+    }
 
     // If this file or any sibling sharing canonicalPath is already processing,
-    // bump priority, record pendingActiveOpenKey, and return without demoting to pending.
+    // bump priority, record pendingActiveOpenKey / pendingTabOpens, and return without demoting to pending.
     const siblingKeys = this.canonicalMap.get(item.canonicalPath);
     let isAlreadyProcessing = item.status === "processing" || this.activeItems.has(item.key);
     let activeSibling: FileIngestItem | undefined = this.activeItems.get(item.key);
@@ -726,7 +834,9 @@ export class MultipleLoadingManager {
       if (this.activeItems.has(key)) {
         this.activeItems.set(key, updated);
       }
-      this.pendingActiveOpenKey = item.key;
+      if (!targetTabId) {
+        this.pendingActiveOpenKey = item.key;
+      }
       if (this.isTauriQueueRuntime(item.dsc)) {
         const targetJobId = item.jobId || activeSibling?.jobId;
         const targetFileId = item.backendFileId || activeSibling?.backendFileId;
@@ -764,8 +874,14 @@ export class MultipleLoadingManager {
       return;
     }
 
-    // Already ready — no need to re-queue
+    // Already ready — open into targetTabId if requested, otherwise no need to re-queue
     if (item.status === "ready") {
+      if (targetTabId && this.stateRef) {
+        this.unregisterPendingTabOpen(targetTabId);
+        void getActions().openDataSourcePath(item.dsPath, this.stateRef, undefined, {
+          targetTabId,
+        });
+      }
       return;
     }
 
@@ -775,11 +891,17 @@ export class MultipleLoadingManager {
         const cStatus = (item.dsc as any).getCacheStatus(item.dsPath);
         if (cStatus === "VALID") {
           this.markReady(item.dsPath);
+          if (targetTabId && this.stateRef) {
+            this.unregisterPendingTabOpen(targetTabId);
+            void getActions().openDataSourcePath(item.dsPath, this.stateRef, undefined, {
+              targetTabId,
+            });
+          }
           return;
         } else if (cStatus === "MODIFIED") {
           const modItem = { ...item, status: "modified" as FileIngestStatus };
           this.files.set(key, modItem);
-          this.prioritize(key, stateRef);
+          this.prioritize(key, stateRef, targetTabId);
           return;
         }
       } catch { }
@@ -787,6 +909,12 @@ export class MultipleLoadingManager {
       try {
         if ((item.dsc as any).isCacheReady(item.dsPath)) {
           this.markReady(item.dsPath);
+          if (targetTabId && this.stateRef) {
+            this.unregisterPendingTabOpen(targetTabId);
+            void getActions().openDataSourcePath(item.dsPath, this.stateRef, undefined, {
+              targetTabId,
+            });
+          }
           return;
         }
       } catch { }
@@ -896,9 +1024,14 @@ export class MultipleLoadingManager {
     if (this.pendingActiveOpenKey && keysToReset.has(this.pendingActiveOpenKey)) {
       this.pendingActiveOpenKey = null;
     }
+    const cancelCanon = this.normalizeCanonPath(item.canonicalPath);
+    const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(cancelCanon);
+    const explicitTabIds = new Set(pendingForCanon.map((e) => e.tabId));
     if (this.stateRef) {
       const appState = mutableGet(this.stateRef);
-      if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
+      if (appState.tabs && !appState.tabs.isEmpty()) {
+        this.updateTabsLoadingStateByCanon(cancelCanon, () => null, explicitTabIds);
+      } else if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
         const activeCanon = appState.activeLoadingFile.dsPath
           ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
           : "";
@@ -1294,9 +1427,15 @@ export class MultipleLoadingManager {
         this.pendingActiveOpenKey = null;
       }
 
+      const cancelCanon = this.normalizeCanonPath(updated.canonicalPath);
+      const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(cancelCanon);
+      const explicitTabIds = new Set(pendingForCanon.map((e) => e.tabId));
+
       if (this.stateRef) {
         const appState = mutableGet(this.stateRef);
-        if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
+        if (appState.tabs && !appState.tabs.isEmpty()) {
+          this.updateTabsLoadingStateByCanon(cancelCanon, () => null, explicitTabIds);
+        } else if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
           const activeCanon = appState.activeLoadingFile.dsPath
             ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
             : "";
@@ -1358,27 +1497,45 @@ export class MultipleLoadingManager {
         this.pendingActiveOpenKey = null;
       }
 
+      const failCanon = this.normalizeCanonPath(updated.canonicalPath);
+      const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(failCanon);
+      const explicitTabIds = new Set(pendingForCanon.map((e) => e.tabId));
+
       if (this.stateRef) {
         const appState = mutableGet(this.stateRef);
-        const activeCanon = appState.activeLoadingFile?.dsPath
-          ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
-          : "";
-        if (
-          (appState.activeLoadingFile &&
-            appState.activeLoadingFile.isLoading &&
-            activeCanon === updated.canonicalPath) ||
-          wasPendingOpen
-        ) {
-          getActions().setActiveLoadingFile(
-            {
+        if (appState.tabs && !appState.tabs.isEmpty()) {
+          this.updateTabsLoadingStateByCanon(
+            failCanon,
+            () => ({
               isLoading: false,
               fileName: updated.fileName,
               dsPath: updated.dsPath,
               percent: 0,
               error: errMsg,
-            },
-            this.stateRef
+            }),
+            explicitTabIds
           );
+        } else {
+          const activeCanon = appState.activeLoadingFile?.dsPath
+            ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
+            : "";
+          if (
+            (appState.activeLoadingFile &&
+              appState.activeLoadingFile.isLoading &&
+              activeCanon === updated.canonicalPath) ||
+            wasPendingOpen
+          ) {
+            getActions().setActiveLoadingFile(
+              {
+                isLoading: false,
+                fileName: updated.fileName,
+                dsPath: updated.dsPath,
+                percent: 0,
+                error: errMsg,
+              },
+              this.stateRef
+            );
+          }
         }
       }
 
@@ -1405,7 +1562,23 @@ export class MultipleLoadingManager {
         }
         if (this.stateRef) {
           const appState = mutableGet(this.stateRef);
-          if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
+          if (appState.tabs && !appState.tabs.isEmpty()) {
+            const readyCanon = this.normalizeCanonPath(preReady.canonicalPath);
+            const pendingTabIds = this.getPendingTabIdsForCanon(readyCanon);
+            this.updateTabsLoadingStateByCanon(
+              readyCanon,
+              (prev) => ({
+                isLoading: true,
+                fileName: prev?.fileName || preReady.fileName,
+                dsPath: prev?.dsPath || preReady.dsPath,
+                percent: 100,
+                speedMBs: preReady.speedMBs,
+                etaSec: preReady.etaSec,
+                statusText: preReady.statusText,
+              }),
+              pendingTabIds
+            );
+          } else if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
             const activeCanon = appState.activeLoadingFile.dsPath
               ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
               : "";
@@ -1467,7 +1640,23 @@ export class MultipleLoadingManager {
 
       if (this.stateRef) {
         const appState = mutableGet(this.stateRef);
-        if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
+        if (appState.tabs && !appState.tabs.isEmpty()) {
+          const readyCanon = this.normalizeCanonPath(updated.canonicalPath);
+          const pendingTabIds = this.getPendingTabIdsForCanon(readyCanon);
+          this.updateTabsLoadingStateByCanon(
+            readyCanon,
+            (prev) => ({
+              isLoading: true,
+              fileName: prev?.fileName || updated.fileName,
+              dsPath: prev?.dsPath || updated.dsPath,
+              percent: 100,
+              speedMBs: updated.speedMBs,
+              etaSec: updated.etaSec,
+              statusText: updated.statusText,
+            }),
+            pendingTabIds
+          );
+        } else if (appState.activeLoadingFile && appState.activeLoadingFile.isLoading) {
           const activeCanon = appState.activeLoadingFile.dsPath
             ? getCanonicalPathFromDSPath(appState.activeLoadingFile.dsPath)
             : "";
@@ -1542,10 +1731,26 @@ export class MultipleLoadingManager {
       }
     }
 
-    // Sync to AppState if this file is currently displayed on the main loading screen
+    // Sync to matching tabs (or legacy activeLoadingFile when no tabs exist)
     if (this.stateRef) {
       const appState = mutableGet(this.stateRef);
-      if (
+      if (appState.tabs && !appState.tabs.isEmpty()) {
+        const progCanon = this.normalizeCanonPath(updated.canonicalPath);
+        const pendingTabIds = this.getPendingTabIdsForCanon(progCanon);
+        this.updateTabsLoadingStateByCanon(
+          progCanon,
+          (prev) => ({
+            isLoading: true,
+            fileName: prev?.fileName || updated.fileName,
+            dsPath: prev?.dsPath || updated.dsPath,
+            percent: updated.percent,
+            speedMBs: updated.speedMBs,
+            etaSec: updated.etaSec,
+            statusText: computedStatusText,
+          }),
+          pendingTabIds
+        );
+      } else if (
         appState.activeLoadingFile &&
         appState.activeLoadingFile.isLoading
       ) {
@@ -1969,7 +2174,45 @@ export class MultipleLoadingManager {
     this.activeItems.delete(processingItem.key);
     this.notify();
 
-    // Check if user is currently waiting on the loading screen for this file:
+    // Route ready completion to any waiting tabs (and fallback to legacy single-view open)
+    const readyCanon = this.normalizeCanonPath(readyItem.canonicalPath);
+    const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(readyCanon);
+    const waitingTabsMap = new Map<string, reltab.DataSourcePath>();
+    for (const entry of pendingForCanon) {
+      waitingTabsMap.set(entry.tabId, entry.dsPath);
+    }
+
+    let hasAnyTabs = false;
+    if (this.stateRef) {
+      const appState = mutableGet(this.stateRef);
+      hasAnyTabs = Boolean(appState.tabs && !appState.tabs.isEmpty());
+      if (hasAnyTabs) {
+        appState.tabs.forEach((tab) => {
+          const tabCanon = tab.canonicalPath
+            ? this.normalizeCanonPath(tab.canonicalPath)
+            : "";
+          if (tabCanon === readyCanon && tab.loadingState?.isLoading) {
+            if (!waitingTabsMap.has(tab.tabId)) {
+              waitingTabsMap.set(tab.tabId, tab.dsPath || readyItem.dsPath);
+            }
+          }
+        });
+      }
+    }
+
+    if (waitingTabsMap.size > 0 && this.stateRef) {
+      this.pendingActiveOpenKey = null;
+      const waitingTabIds = new Set(waitingTabsMap.keys());
+      this.updateTabsLoadingStateByCanon(readyCanon, () => null, waitingTabIds);
+      for (const [tabId, tabDsPath] of waitingTabsMap.entries()) {
+        await getActions().openDataSourcePath(tabDsPath, this.stateRef, undefined, {
+          targetTabId: tabId,
+        });
+      }
+      setTimeout(() => this.checkAndProcessQueue(), 300);
+      return;
+    }
+
     let shouldOpenOnMain = false;
     const isPendingOpen =
       this.pendingActiveOpenKey === processingItem.key ||
@@ -1978,7 +2221,7 @@ export class MultipleLoadingManager {
           this.pendingActiveOpenKey &&
           resolvedSiblings.has(this.pendingActiveOpenKey)
       );
-    if (this.stateRef) {
+    if (this.stateRef && !hasAnyTabs) {
       const appState = mutableGet(this.stateRef);
       if (
         appState.activeLoadingFile &&
@@ -2054,21 +2297,43 @@ export class MultipleLoadingManager {
     }
     this.notify();
 
+    const failCanon = this.normalizeCanonPath(targetItem.canonicalPath);
+    const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(failCanon);
+    const explicitTabIds = new Set(pendingForCanon.map((e) => e.tabId));
+
     const wasPendingOpen =
       this.pendingActiveOpenKey === targetItem.key ||
       Boolean(siblingKeys && this.pendingActiveOpenKey && siblingKeys.has(this.pendingActiveOpenKey));
-    if (wasPendingOpen && this.stateRef) {
+    if (wasPendingOpen) {
       this.pendingActiveOpenKey = null;
-      getActions().setActiveLoadingFile(
-        {
-          isLoading: false,
-          fileName: targetItem.fileName,
-          dsPath: targetItem.dsPath,
-          percent: 0,
-          error: errorItem.error,
-        },
-        this.stateRef
-      );
+    }
+
+    if (this.stateRef) {
+      const appState = mutableGet(this.stateRef);
+      if (appState.tabs && !appState.tabs.isEmpty()) {
+        this.updateTabsLoadingStateByCanon(
+          failCanon,
+          () => ({
+            isLoading: false,
+            fileName: targetItem.fileName,
+            dsPath: targetItem.dsPath,
+            percent: 0,
+            error: errorItem.error,
+          }),
+          explicitTabIds
+        );
+      } else if (wasPendingOpen) {
+        getActions().setActiveLoadingFile(
+          {
+            isLoading: false,
+            fileName: targetItem.fileName,
+            dsPath: targetItem.dsPath,
+            percent: 0,
+            error: errorItem.error,
+          },
+          this.stateRef
+        );
+      }
     }
 
     // Dispatch next queued file
@@ -2117,12 +2382,21 @@ export class MultipleLoadingManager {
       }
     }
 
+    const cancelCanon = this.normalizeCanonPath(targetItem.canonicalPath);
+    const pendingForCanon = this.collectAndConsumePendingTabOpensForCanon(cancelCanon);
+    const explicitTabIds = new Set(pendingForCanon.map((e) => e.tabId));
+
     const wasPendingOpen =
       this.pendingActiveOpenKey === targetItem.key ||
       Boolean(siblingKeys && this.pendingActiveOpenKey && siblingKeys.has(this.pendingActiveOpenKey));
     if (wasPendingOpen) {
       this.pendingActiveOpenKey = null;
-      if (this.stateRef) {
+    }
+    if (this.stateRef) {
+      const appState = mutableGet(this.stateRef);
+      if (appState.tabs && !appState.tabs.isEmpty()) {
+        this.updateTabsLoadingStateByCanon(cancelCanon, () => null, explicitTabIds);
+      } else if (wasPendingOpen) {
         getActions().setActiveLoadingFile(null, this.stateRef);
       }
     }
@@ -2241,6 +2515,7 @@ export class MultipleLoadingManager {
     this.finishedDispatchTokens.clear();
     this.cancelledKeys.clear();
     this.pendingActiveOpenKey = null;
+    this.pendingTabOpens.clear();
     this.notify();
   }
 }

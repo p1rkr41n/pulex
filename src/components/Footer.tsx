@@ -1,9 +1,11 @@
 import * as React from "react";
+import * as Immutable from "immutable";
 import * as reltab from "reltab";
 import * as actions from "../actions";
 import { FilterEditor } from "./FilterEditor";
 import { AppState } from "../AppState";
-import { StateRef } from "oneref";
+import { AppStateWithTabs, TabEntry, TabUiState } from "../tabManager";
+import { mutableGet, StateRef } from "oneref";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { getDefaultDialect } from "reltab";
 import { Button, Spinner, Tag, Intent } from "@blueprintjs/core";
@@ -45,6 +47,38 @@ export interface FooterProps {
   onExpandedChange?: (expanded: boolean) => void;
 }
 
+interface TabUiActionsApi {
+  updateTabUiState?: (
+    tabId: string,
+    patch: Partial<TabUiState>,
+    stateRef: StateRef<AppState>
+  ) => void;
+}
+
+const tabActions = actions as unknown as TabUiActionsApi;
+
+function readTabsFromState(st: AppState): Immutable.List<TabEntry> {
+  const typed = st as unknown as AppStateWithTabs;
+  if (Immutable.List.isList(typed.tabs)) {
+    return typed.tabs as Immutable.List<TabEntry>;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  return Immutable.List.isList(raw)
+    ? (raw as Immutable.List<TabEntry>)
+    : Immutable.List<TabEntry>();
+}
+
+function readActiveTabIdFromState(st: AppState): string | null {
+  const typed = st as unknown as AppStateWithTabs;
+  if (typed.activeTabId !== undefined) {
+    return typed.activeTabId;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.(
+    "activeTabId"
+  );
+  return typeof raw === "string" ? raw : null;
+}
+
 export const Footer: React.FunctionComponent<FooterProps> = (
   props: FooterProps
 ) => {
@@ -56,7 +90,18 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     registerFooterControl,
     onExpandedChange,
   } = props;
-  const [expanded, setExpanded] = useState(false);
+  const tabs = readTabsFromState(appState);
+  const activeTabId = readActiveTabIdFromState(appState);
+  const activeTab = activeTabId
+    ? tabs.find((t) => t.tabId === activeTabId) ?? null
+    : null;
+
+  const [legacyExpanded, setLegacyExpanded] = useState<boolean>(() =>
+    Boolean(activeTab?.uiState?.filterOpen)
+  );
+  const expanded = activeTab
+    ? Boolean(activeTab.uiState?.filterOpen)
+    : legacyExpanded;
   const [dirty, setDirty] = useState(false);
   const [footerHeight, setFooterHeight] = useState<number>(200);
   const [isResizing, setIsResizing] = useState(false);
@@ -82,7 +127,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     }
   }, [expanded]);
 
-  const viewState = appState.viewState;
+  const viewState = activeTab ? activeTab.viewState : appState.viewState;
   const currentAppFE = viewState?.viewParams?.filterExp || new reltab.FilterExp();
 
   const [appliedFE, setAppliedFE] = useState<reltab.FilterExp>(currentAppFE);
@@ -110,8 +155,53 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const FILTER_DEBOUNCE_MS = 180;
 
   useEffect(() => {
+    expandedRef.current = expanded;
     onExpandedChangeRef.current?.(expanded);
   }, [expanded]);
+
+  const setExpandedState = useCallback(
+    (next: boolean) => {
+      expandedRef.current = next;
+      const curState = mutableGet(stateRef);
+      const curActiveTabId = readActiveTabIdFromState(curState);
+      const curTabs = readTabsFromState(curState);
+      const hasActiveTab = Boolean(
+        curActiveTabId && curTabs.some((t) => t.tabId === curActiveTabId)
+      );
+      if (
+        hasActiveTab &&
+        curActiveTabId &&
+        typeof tabActions.updateTabUiState === "function"
+      ) {
+        tabActions.updateTabUiState(
+          curActiveTabId,
+          { filterOpen: next },
+          stateRef
+        );
+      } else {
+        setLegacyExpanded(next);
+      }
+    },
+    [stateRef]
+  );
+
+  const handleDraftSqlChange = useCallback(
+    (sql: string) => {
+      const curState = mutableGet(stateRef);
+      const curActiveTabId = readActiveTabIdFromState(curState);
+      if (
+        curActiveTabId &&
+        typeof tabActions.updateTabUiState === "function"
+      ) {
+        tabActions.updateTabUiState(
+          curActiveTabId,
+          { filterDraftSql: sql },
+          stateRef
+        );
+      }
+    },
+    [stateRef]
+  );
 
   const clearPendingDebounce = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -134,8 +224,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       setActiveFE(currentAppFERef.current);
       setDirty(false);
     }
-    expandedRef.current = nextState;
-    setExpanded(nextState);
+    setExpandedState(nextState);
     setFocusZone(nextState ? "filter" : "grid");
   };
 
@@ -147,8 +236,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       onFilter?.(fe);
     }
     setActiveFE(fe);
-    expandedRef.current = false;
-    setExpanded(false);
+    setExpandedState(false);
     setDirty(false);
     setFocusZone("grid");
   };
@@ -166,8 +254,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   handleFilterApplyRef.current = handleFilterApply;
 
   const handleFilterDone = () => {
-    expandedRef.current = false;
-    setExpanded(false);
+    setExpandedState(false);
     setDirty(false);
     setFocusZone("grid");
   };
@@ -227,8 +314,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setActiveFE(currentAppFERef.current);
             setDirty(false);
           }
-          expandedRef.current = nextState;
-          setExpanded(nextState);
+          setExpandedState(nextState);
           setFocusZone(nextState ? "filter" : "grid");
         },
         setExpanded: (val: boolean) => {
@@ -237,8 +323,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setActiveFE(currentAppFERef.current);
             setDirty(false);
           }
-          expandedRef.current = val;
-          setExpanded(val);
+          setExpandedState(val);
           setFocusZone(val ? "filter" : "grid");
         },
         applyFilter: () => {
@@ -249,8 +334,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
             setDirty(false);
-            expandedRef.current = true;
-            setExpanded(true);
+            setExpandedState(true);
           }
           setFocusZone("filter");
           if (typeof setTimeout === "function") {
@@ -276,8 +360,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
             setDirty(false);
-            expandedRef.current = true;
-            setExpanded(true);
+            setExpandedState(true);
           }
           setRawSqlSignal((prev) => prev + 1);
           setFocusZone("filter");
@@ -293,7 +376,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
         },
       });
     }
-  }, [handleAddRuleFromDetail, registerFooterControl]);
+  }, [handleAddRuleFromDetail, registerFooterControl, setExpandedState]);
 
   // Drag resizer handlers
   const handleResizerMouseDown = (e: React.MouseEvent) => {
@@ -349,10 +432,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   const editorComponent = expanded ? (
     <FilterEditor
+      key={activeTabId || "default"}
       appState={appState}
       stateRef={stateRef}
-      schema={viewState.baseSchema}
+      schema={viewState?.baseSchema}
       filterExp={activeFE}
+      initialDraftSql={activeTab?.uiState?.filterDraftSql}
+      onDraftSqlChange={handleDraftSqlChange}
       liveUpdate={liveUpdate}
       requestRawSqlSignal={rawSqlSignal}
       onToggleLiveUpdate={handleToggleLiveUpdate}
@@ -364,8 +450,10 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     />
   ) : null;
 
-  const vs = appState.viewState;
-  const isParseOpen = appState.activity === "Parse" || appState.regexDialogOpen;
+  const vs = viewState;
+  const isParseOpen =
+    appState.activity === "Parse" ||
+    Boolean(activeTab ? activeTab.uiState?.regexDialogOpen : appState.regexDialogOpen);
   const currentPage = vs?.currentPage || 1;
   const pageSize = vs?.pageSize || 1000;
   const [inputPage, setInputPage] = useState<string>(String(currentPage));
@@ -377,7 +465,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   let pagerBlock = null;
   let rowCountBlock = null;
   let statusBlock = null;
-  const queryView = appState.viewState?.queryView;
+  const queryView = vs?.queryView;
   if (queryView) {
     const numFmt = (num: number) =>
       num.toLocaleString(undefined, { useGrouping: true });

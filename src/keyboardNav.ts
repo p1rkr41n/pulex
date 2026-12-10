@@ -1,7 +1,9 @@
+import * as Immutable from "immutable";
 import { mutableGet, StateRef } from "oneref";
 import * as actions from "./actions";
 import { AppState } from "./AppState";
 import { Activity } from "./components/defs";
+import { AppStateWithTabs, TabEntry } from "./tabManager";
 import { toggleActiveTheme } from "./toadTheme";
 
 export type FocusZone =
@@ -86,6 +88,9 @@ export interface TuiKeyCallbacks {
   openFilterRawSql?: () => void;
   toggleTheme?: () => void;
   isModalOpen?: () => boolean;
+  nextTab?: () => void;
+  prevTab?: () => void;
+  closeActiveTab?: () => void;
 }
 
 export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
@@ -99,6 +104,7 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
       { keys: "d / Alt+D", description: "Toggle Event Detail for active row" },
       { keys: "j k h l / Arrows", description: "Navigate rows, columns, or list items" },
       { keys: "gg / G", description: "Jump to first / last row on page" },
+      { keys: "gt / gT / gx", description: "Next tab / prev tab / close active tab" },
       { keys: "Enter", description: "Inspect active row or activate item" },
       { keys: "[ ] / { }", description: "Prev / next page, or first / last page" },
       { keys: "y / Y", description: "Copy active cell / copy row as JSON" },
@@ -943,6 +949,58 @@ const ZONE_TO_ACTIVITY: Partial<Record<FocusZone, Activity>> = {
   settings: "Settings",
 };
 
+function switchTabRelative(stateRef: StateRef<AppState>, delta: 1 | -1): void {
+  const st = safeGetAppState(stateRef);
+  if (!st) return;
+  const typed = st as unknown as AppStateWithTabs;
+  const rawTabs =
+    typed.tabs ?? (st as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  if (!Immutable.List.isList(rawTabs) || rawTabs.size <= 1) return;
+  const tabs = rawTabs as Immutable.List<TabEntry>;
+  const activeTabId =
+    typed.activeTabId !== undefined
+      ? typed.activeTabId
+      : (((st as unknown as { get?: (k: string) => unknown }).get?.("activeTabId") as
+          | string
+          | null) ?? null);
+  const curIdx = activeTabId ? tabs.findIndex((t) => t.tabId === activeTabId) : -1;
+  const nextIdx =
+    curIdx >= 0
+      ? (curIdx + delta + tabs.size) % tabs.size
+      : delta > 0
+        ? 0
+        : tabs.size - 1;
+  const target = tabs.get(nextIdx);
+  const switchFn = (
+    actions as unknown as {
+      switchTab?: (tabId: string, sr: StateRef<AppState>) => Promise<void>;
+    }
+  ).switchTab;
+  if (target && typeof switchFn === "function") {
+    void switchFn(target.tabId, stateRef);
+  }
+}
+
+function closeCurrentActiveTab(stateRef: StateRef<AppState>): void {
+  const st = safeGetAppState(stateRef);
+  if (!st) return;
+  const typed = st as unknown as AppStateWithTabs;
+  const activeTabId =
+    typed.activeTabId !== undefined
+      ? typed.activeTabId
+      : (((st as unknown as { get?: (k: string) => unknown }).get?.("activeTabId") as
+          | string
+          | null) ?? null);
+  const closeFn = (
+    actions as unknown as {
+      closeTab?: (tabId: string, sr: StateRef<AppState>) => Promise<void>;
+    }
+  ).closeTab;
+  if (activeTabId && typeof closeFn === "function") {
+    void closeFn(activeTabId, stateRef);
+  }
+}
+
 function openSidebarZone(zone: FocusZone, stateRef: StateRef<AppState>): void {
   const activity = ZONE_TO_ACTIVITY[zone];
   if (activity && stateRef) {
@@ -1180,6 +1238,15 @@ export function handleTuiKeyDown(
       return true;
     }
     clearPendingChord();
+    if (key === "T" || (e.shiftKey && keyLower === "t")) {
+      stopEvent(e);
+      if (callbacks?.prevTab) {
+        callbacks.prevTab();
+      } else {
+        switchTabRelative(stateRef, -1);
+      }
+      return true;
+    }
     if (!e.shiftKey) {
       if (key === "g") {
         if (zone === "grid") {
@@ -1188,6 +1255,24 @@ export function handleTuiKeyDown(
           return true;
         }
         return false;
+      }
+      if (key === "t") {
+        stopEvent(e);
+        if (callbacks?.nextTab) {
+          callbacks.nextTab();
+        } else {
+          switchTabRelative(stateRef, 1);
+        }
+        return true;
+      }
+      if (key === "x") {
+        stopEvent(e);
+        if (callbacks?.closeActiveTab) {
+          callbacks.closeActiveTab();
+        } else {
+          closeCurrentActiveTab(stateRef);
+        }
+        return true;
       }
       if (key === "p") {
         stopEvent(e);

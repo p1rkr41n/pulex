@@ -8,6 +8,7 @@ if (typeof BigInt !== "undefined" && !(BigInt.prototype as any).toJSON) {
 import * as actions from "./actions";
 import "./slickgrid.scss";
 import "../less/tadviewer.less";
+import "../less/tabBar.less";
 import "../less/activityBar.less";
 import "../less/sidebar.less";
 import "../less/columnSelector.less";
@@ -22,6 +23,7 @@ import "../less/nested-dialog.less";
 
 export { initAppState } from "./actions";
 export * from "./AppState";
+export * from "./tabManager";
 export * from "./components/AppPane";
 export * from "./components/EventDetailSidebar";
 export * from "./components/CellClickData";

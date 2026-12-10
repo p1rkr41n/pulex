@@ -8,7 +8,7 @@ import { DataRow } from "../PagedDataView";
 import { ViewState } from "../ViewState";
 import * as actions from "../actions";
 import * as util from "../util";
-import { DataGrid, DataGridProps } from "./DataGrid";
+import { DataGrid, DataGridProps, DataGridScrollController } from "./DataGrid";
 import { SimpleClipboard } from "./SimpleClipboard";
 
 import { CellClickData } from "./CellClickData";
@@ -27,6 +27,12 @@ export interface GridPaneProps {
   onSelectionChange?: (data: SelectionChangeData) => void;
   onExpandEvent?: (dataRow: DataRow, rowIndex: number, forceOpen?: boolean) => void;
   expandedRowIndex?: number | null;
+  registerScrollController?: (ctrl: DataGridScrollController | null) => void;
+  activeTabId?: string | null;
+  initialScrollTop?: number;
+  initialScrollLeft?: number;
+  initialActiveRow?: number | null;
+  initialActiveCol?: number | null;
 }
 
 // GridPaneInternal the un-memoized GridPane component
@@ -41,6 +47,12 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
   onSelectionChange,
   onExpandEvent,
   expandedRowIndex,
+  registerScrollController,
+  activeTabId,
+  initialScrollTop,
+  initialScrollLeft,
+  initialActiveRow,
+  initialActiveCol,
 }) => {
   const viewStateRef = useRef<ViewState>(viewState);
 
@@ -275,6 +287,12 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
     clipboard,
     openURL,
     embedded,
+    registerScrollController,
+    activeTabId,
+    initialScrollTop,
+    initialScrollLeft,
+    initialActiveRow,
+    initialActiveCol,
   };
 
   return <DataGrid {...dataGridProps} />;
@@ -295,7 +313,8 @@ const gridPanePropsEqual = (oldProps: any, nextProps: any): boolean => {
     util.shallowEqual(vs, nvs) &&
     oldProps.appState.showColumnHistograms ===
       nextProps.appState.showColumnHistograms &&
-    oldProps.expandedRowIndex === nextProps.expandedRowIndex;
+    oldProps.expandedRowIndex === nextProps.expandedRowIndex &&
+    oldProps.activeTabId === nextProps.activeTabId;
   return ret;
 };
 

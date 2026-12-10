@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useEffect, useRef, useState } from "react";
+import * as Immutable from "immutable";
 import {
   Icon,
   IconName,
@@ -9,6 +10,7 @@ import {
 } from "@blueprintjs/core";
 import { mutableGet, StateRef } from "oneref";
 import { AppState } from "../AppState";
+import { AppStateWithTabs, TabEntry } from "../tabManager";
 import { Activity } from "./defs";
 import { Sidebar } from "./Sidebar";
 import {
@@ -25,8 +27,10 @@ import { SunIcon } from "./icons/SunIcon";
 import {
   addFilesToActiveProject,
   addFolderToActiveProject,
+  closeActiveTab,
+  duplicateActiveTab,
   getZoomPercent,
-  newWindow,
+  newTab,
   openAboutDialog,
   openExportDialog,
   openFeedback,
@@ -95,11 +99,32 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   }, []);
 
   const effectiveState = appState ?? mutableGet(stateRef);
-  const hasDsPath = Boolean(effectiveState.viewState?.dsPath);
-  const hasDataView = Boolean(effectiveState.viewState?.dataView);
-  const hasViewState = Boolean(effectiveState.viewState);
+  const typedEffectiveState = effectiveState as unknown as AppStateWithTabs;
+  const rawTabs =
+    typedEffectiveState.tabs ??
+    (effectiveState as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  const tabsList = Immutable.List.isList(rawTabs)
+    ? (rawTabs as Immutable.List<TabEntry>)
+    : Immutable.List<TabEntry>();
+  const currentActiveTabId =
+    typedEffectiveState.activeTabId !== undefined
+      ? typedEffectiveState.activeTabId
+      : (((effectiveState as unknown as { get?: (k: string) => unknown }).get?.(
+          "activeTabId"
+        ) as string | null) ?? null);
+  const currentActiveTab = currentActiveTabId
+    ? tabsList.find((t) => t.tabId === currentActiveTabId) ?? null
+    : null;
+  const effectiveViewState = currentActiveTab
+    ? currentActiveTab.viewState
+    : effectiveState.viewState;
+  const hasDsPath = Boolean(
+    currentActiveTab?.dsPath ?? effectiveViewState?.dsPath
+  );
+  const hasDataView = Boolean(effectiveViewState?.dataView);
+  const hasViewState = Boolean(effectiveViewState);
   const showHiddenCols = Boolean(
-    effectiveState.viewState?.viewParams?.showHiddenCols
+    effectiveViewState?.viewParams?.showHiddenCols
   );
   const isExpanded = expanded ?? activity === "Settings";
 
@@ -179,11 +204,26 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         return (
           <>
             <MenuItem
-              icon="application"
-              text="New Pulex Window"
-              label="Ctrl+N"
-              onClick={() => void newWindow()}
+              icon="plus"
+              text="New Tab"
+              label="Ctrl+T"
+              onClick={() => void newTab(stateRef)}
             />
+            <MenuItem
+              icon="duplicate"
+              text="Duplicate Active Tab"
+              label="Ctrl+Shift+T"
+              disabled={!currentActiveTab}
+              onClick={() => void duplicateActiveTab(stateRef)}
+            />
+            <MenuItem
+              icon="cross"
+              text="Close Active Tab"
+              label="Ctrl+W"
+              disabled={!currentActiveTab}
+              onClick={() => void closeActiveTab(stateRef)}
+            />
+            <MenuDivider />
             <MenuItem
               icon="document-open"
               text="Add Files to Active Project..."

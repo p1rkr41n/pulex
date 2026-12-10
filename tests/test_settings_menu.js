@@ -913,7 +913,9 @@ async function runSettingsMenuTests() {
         assert.strictEqual(z.zoom, 1.3);
         assert.strictEqual(appCommands.getZoomFactor(), 1.3);
         await appCommands.quitApp();
-        await appCommands.newWindow();
+        await appCommands.newTab(stateRef);
+        await appCommands.duplicateActiveTab(stateRef);
+        await appCommands.closeActiveTab(stateRef);
         await appCommands.openFeedback();
         await appCommands.openSampleDataset(stateRef);
         await appCommands.saveWorkspaceAs(stateRef);
@@ -929,7 +931,7 @@ async function runSettingsMenuTests() {
     });
   });
 
-  await asyncTest("2.4 quitApp, openFeedback, openSampleDataset, and newWindow invoke expected IPC commands", async () => {
+  await asyncTest("2.4 quitApp, openFeedback, openSampleDataset invoke expected IPC commands and tab commands manage tabs", async () => {
     const appCommands = requireAppCommands();
     const calls = [];
     const stateRef = makeMockStateRef();
@@ -943,21 +945,31 @@ async function runSettingsMenuTests() {
         return { success: true };
       },
       async () => {
-        await appCommands.newWindow();
+        const createdId = await appCommands.newTab(stateRef);
+        assert.ok(createdId, "newTab must return created tabId");
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, createdId);
+
+        const dupId = await appCommands.duplicateActiveTab(stateRef);
+        assert.ok(dupId && dupId !== createdId);
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2);
+
+        await appCommands.closeActiveTab(stateRef);
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
+
         await appCommands.openFeedback();
         await appCommands.openSampleDataset(stateRef);
         await appCommands.quitApp();
       }
     );
 
-    assert.strictEqual(calls[0].cmd, "toad:new_window");
-    assert.strictEqual(calls[1].cmd, "toad:open_url");
+    assert.strictEqual(calls[0].cmd, "toad:open_url");
     assert.strictEqual(
-      calls[1].args.url,
+      calls[0].args.url,
       "https://github.com/HelloKittyXamKinLung/pulex/issues"
     );
-    assert.strictEqual(calls[2].cmd, "toad:open_example");
-    assert.strictEqual(calls[3].cmd, "toad:quit_app");
+    assert.strictEqual(calls[1].cmd, "toad:open_example");
+    assert.strictEqual(calls[2].cmd, "toad:quit_app");
   });
 
   test("2.5 AboutDialog reactive store transitions open/closed and notifies subscribers", () => {
@@ -1048,7 +1060,7 @@ async function runSettingsMenuTests() {
     );
   });
 
-  await asyncTest("3.2 All global shortcuts (Ctrl+F/N/O/Shift+O/Shift+S/B/Shift+H/0/+/- and CapsLock) route cleanly", async () => {
+  await asyncTest("3.2 All global shortcuts (Ctrl+F/T/Shift+T/W/Tab/PageDown/PageUp/1..9/O/Shift+O/Shift+S/B/Shift+H/0/+/- and CapsLock) route cleanly", async () => {
     const appCommands = requireAppCommands();
     const calls = [];
     const stateRef = makeMockStateRef({ withViewState: true, showHiddenCols: false, activity: "None" });
@@ -1079,13 +1091,82 @@ async function runSettingsMenuTests() {
         assert.strictEqual(ctrlF.preventDefaultCalled, true);
         assert.strictEqual(filterToggled, 1);
 
-        // Ctrl+N (and repeat guard)
-        const ctrlN = makeKeyEvent({ key: "N", ctrlKey: true });
-        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlN, stateRef), true);
-        assert.strictEqual(ctrlN.preventDefaultCalled, true);
-        const ctrlNRepeat = makeKeyEvent({ key: "n", ctrlKey: true, repeat: true });
-        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlNRepeat, stateRef), true);
-        assert.strictEqual(ctrlNRepeat.preventDefaultCalled, true);
+        // Ctrl+T (and repeat guard), Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown, Ctrl+PageUp, Ctrl+1..9, Ctrl+W
+        const ctrlT = makeKeyEvent({ key: "T", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlT, stateRef), true);
+        assert.strictEqual(ctrlT.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
+
+        const ctrlTRepeat = makeKeyEvent({ key: "t", ctrlKey: true, repeat: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlTRepeat, stateRef), true);
+        assert.strictEqual(ctrlTRepeat.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1, "e.repeat on Ctrl+T must suppress duplicate tab creation");
+
+        const ctrlShiftT = makeKeyEvent({ key: "T", ctrlKey: true, shiftKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftT, stateRef), true);
+        assert.strictEqual(ctrlShiftT.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2);
+
+        const firstTabId = oneref.mutableGet(stateRef).tabs.get(0).tabId;
+        const secondTabId = oneref.mutableGet(stateRef).tabs.get(1).tabId;
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, secondTabId);
+
+        const ctrlTab = makeKeyEvent({ key: "Tab", code: "Tab", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlTab, stateRef), true);
+        assert.strictEqual(ctrlTab.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, firstTabId);
+
+        const ctrlShiftTab = makeKeyEvent({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlShiftTab, stateRef), true);
+        assert.strictEqual(ctrlShiftTab.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, secondTabId);
+
+        const ctrlPageDown = makeKeyEvent({ key: "PageDown", code: "PageDown", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlPageDown, stateRef), true);
+        assert.strictEqual(ctrlPageDown.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, firstTabId);
+
+        const ctrlPageUp = makeKeyEvent({ key: "PageUp", code: "PageUp", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlPageUp, stateRef), true);
+        assert.strictEqual(ctrlPageUp.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, secondTabId);
+
+        const ctrl1 = makeKeyEvent({ key: "1", code: "Digit1", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrl1, stateRef), true);
+        assert.strictEqual(ctrl1.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, firstTabId);
+
+        const ctrl9 = makeKeyEvent({ key: "9", code: "Digit9", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrl9, stateRef), true);
+        assert.strictEqual(ctrl9.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).activeTabId, secondTabId);
+
+        const ctrlW = makeKeyEvent({ key: "W", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlW, stateRef), true);
+        assert.strictEqual(ctrlW.preventDefaultCalled, true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 1);
+
+        // Close remaining empty tab so legacy viewState check below exercises stateRef cleanly
+        const ctrlW2 = makeKeyEvent({ key: "w", ctrlKey: true });
+        assert.strictEqual(appCommands.handleGlobalKeyDown(ctrlW2, stateRef), true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 0);
+
+        // Restore legacy viewState for Ctrl+Shift+H assertion below
+        const legacyVp = new ViewParams({ showHiddenCols: false });
+        oneref.update(stateRef, (st) =>
+          st.set("viewState", new ViewState({ viewParams: legacyVp, initialViewParams: legacyVp }))
+        );
 
         // Ctrl+O & Ctrl+Shift+O
         const ctrlO = makeKeyEvent({ key: "o", ctrlKey: true });
@@ -1140,8 +1221,8 @@ async function runSettingsMenuTests() {
       }
     );
 
-    const newWindowCalls = calls.filter((c) => c.cmd === "toad:new_window");
-    assert.strictEqual(newWindowCalls.length, 1, "e.repeat on Ctrl+N must suppress duplicate window spawn");
+    const quitCalls = calls.filter((c) => c.cmd === "toad:quit_app");
+    assert.strictEqual(quitCalls.length, 0, "Ctrl+W must close active tab without invoking toad:quit_app");
   });
 
   test("3.3 Ctrl+X/C/V/A/Z, Alt-modified keys, and regular keys are never intercepted", () => {
@@ -1445,7 +1526,10 @@ async function runSettingsMenuTests() {
       assert.ok(tabpanel);
       assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
       assert.strictEqual(tabpanel.getAttribute("aria-labelledby"), "pulex-settings-tab-file");
-      assert.ok(tabpanel.textContent.includes("New Pulex Window"));
+      assert.ok(tabpanel.textContent.includes("New Tab"));
+      assert.ok(tabpanel.textContent.includes("Duplicate Active Tab"));
+      assert.ok(tabpanel.textContent.includes("Close Active Tab"));
+      assert.strictEqual(tabpanel.textContent.includes("New Pulex Window"), false);
 
       // Bottom row: 3 icon-only quick-action buttons (.pulex-settings-actions-left: Theme + Triggers; right: Quit)
       assert.strictEqual(
@@ -1538,7 +1622,12 @@ async function runSettingsMenuTests() {
           );
           let tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-file");
-          assert.ok(findMenuItem("New Pulex Window") && tabpanel.textContent.includes("Ctrl+N"));
+          assert.ok(findMenuItem("New Tab") && tabpanel.textContent.includes("Ctrl+T"));
+          assert.ok(findMenuItem("Duplicate Active Tab") && tabpanel.textContent.includes("Ctrl+Shift+T"));
+          assert.ok(findMenuItem("Close Active Tab") && tabpanel.textContent.includes("Ctrl+W"));
+          assert.strictEqual(findMenuItem("New Tab").classList.contains("bp4-disabled"), false);
+          assert.strictEqual(findMenuItem("Duplicate Active Tab").classList.contains("bp4-disabled"), true);
+          assert.strictEqual(findMenuItem("Close Active Tab").classList.contains("bp4-disabled"), true);
           assert.ok(findMenuItem("Add Files to Active Project...") && tabpanel.textContent.includes("Ctrl+O"));
           assert.ok(findMenuItem("Add Folder to Active Project...") && tabpanel.textContent.includes("Ctrl+Shift+O"));
           assert.ok(findMenuItem("Reload Current File") && tabpanel.textContent.includes("Ctrl+R / F5"));

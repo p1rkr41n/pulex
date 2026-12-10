@@ -1,5 +1,6 @@
 import { Intent } from "@blueprintjs/core";
 import { getHostBridge } from "host-bridge";
+import * as Immutable from "immutable";
 import { mutableGet, StateRef } from "oneref";
 import { DataSourcePath } from "reltab";
 import * as actions from "./actions";
@@ -7,6 +8,7 @@ import { AppState } from "./AppState";
 import { getAppToaster } from "./appToaster";
 import { handleTuiKeyDown, TuiKeyCallbacks } from "./keyboardNav";
 import { ProjectWorkspaceManager } from "./ProjectWorkspaceManager";
+import { AppStateWithTabs, TabEntry } from "./tabManager";
 import { ViewParams } from "./ViewParams";
 
 export const PULEX_ISSUES_URL = "https://github.com/HelloKittyXamKinLung/pulex/issues";
@@ -352,14 +354,112 @@ export async function ingestAndOpenPaths(
 }
 
 // ---------------------------------------------------------------------------
-// File, View, Help & Application Commands
+// File, Tab, View, Help & Application Commands
 // ---------------------------------------------------------------------------
 
-export async function newWindow(): Promise<void> {
-  try {
-    await getHostBridge().invoke("toad:new_window", {});
-  } catch (err) {
-    console.error("[appCommands] Error opening new window:", err);
+interface TabActionsBridge {
+  openEmptyTab?: (stateRef: StateRef<AppState>) => Promise<string>;
+  duplicateTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<string | null>;
+  closeTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<void>;
+  switchTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<void>;
+}
+
+const tabActions = actions as unknown as TabActionsBridge;
+
+function readTabsFromState(st: AppState): Immutable.List<TabEntry> {
+  const typed = st as unknown as AppStateWithTabs;
+  if (Immutable.List.isList(typed.tabs)) {
+    return typed.tabs as Immutable.List<TabEntry>;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  return Immutable.List.isList(raw)
+    ? (raw as Immutable.List<TabEntry>)
+    : Immutable.List<TabEntry>();
+}
+
+function readActiveTabIdFromState(st: AppState): string | null {
+  const typed = st as unknown as AppStateWithTabs;
+  if (typed.activeTabId !== undefined) {
+    return typed.activeTabId;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.("activeTabId");
+  return typeof raw === "string" ? raw : null;
+}
+
+export async function newTab(stateRef: StateRef<AppState>): Promise<string> {
+  if (typeof tabActions.openEmptyTab === "function") {
+    return await tabActions.openEmptyTab(stateRef);
+  }
+  return "";
+}
+
+export async function duplicateActiveTab(
+  stateRef: StateRef<AppState>
+): Promise<string | null> {
+  const st = mutableGet(stateRef);
+  const activeTabId = readActiveTabIdFromState(st);
+  if (!activeTabId || typeof tabActions.duplicateTab !== "function") {
+    return null;
+  }
+  return await tabActions.duplicateTab(activeTabId, stateRef);
+}
+
+export async function closeActiveTab(
+  stateRef: StateRef<AppState>
+): Promise<void> {
+  const st = mutableGet(stateRef);
+  const activeTabId = readActiveTabIdFromState(st);
+  if (!activeTabId || typeof tabActions.closeTab !== "function") {
+    return;
+  }
+  await tabActions.closeTab(activeTabId, stateRef);
+}
+
+export async function nextTab(stateRef: StateRef<AppState>): Promise<void> {
+  const st = mutableGet(stateRef);
+  const tabs = readTabsFromState(st);
+  if (tabs.size <= 1 || typeof tabActions.switchTab !== "function") {
+    return;
+  }
+  const activeTabId = readActiveTabIdFromState(st);
+  const curIdx = activeTabId ? tabs.findIndex((t) => t.tabId === activeTabId) : -1;
+  const nextIdx = curIdx >= 0 ? (curIdx + 1) % tabs.size : 0;
+  const target = tabs.get(nextIdx);
+  if (target) {
+    await tabActions.switchTab(target.tabId, stateRef);
+  }
+}
+
+export async function prevTab(stateRef: StateRef<AppState>): Promise<void> {
+  const st = mutableGet(stateRef);
+  const tabs = readTabsFromState(st);
+  if (tabs.size <= 1 || typeof tabActions.switchTab !== "function") {
+    return;
+  }
+  const activeTabId = readActiveTabIdFromState(st);
+  const curIdx = activeTabId ? tabs.findIndex((t) => t.tabId === activeTabId) : -1;
+  const prevIdx = curIdx >= 0 ? (curIdx - 1 + tabs.size) % tabs.size : tabs.size - 1;
+  const target = tabs.get(prevIdx);
+  if (target) {
+    await tabActions.switchTab(target.tabId, stateRef);
+  }
+}
+
+export async function selectTabByNumber(
+  num: number,
+  stateRef: StateRef<AppState>
+): Promise<void> {
+  if (!Number.isInteger(num) || num < 1 || num > 9) {
+    return;
+  }
+  const st = mutableGet(stateRef);
+  const tabs = readTabsFromState(st);
+  if (tabs.isEmpty() || typeof tabActions.switchTab !== "function") {
+    return;
+  }
+  const target = num === 9 ? tabs.get(tabs.size - 1) : tabs.get(num - 1);
+  if (target) {
+    await tabActions.switchTab(target.tabId, stateRef);
   }
 }
 
@@ -403,9 +503,19 @@ export async function addFolderToActiveProject(
 export async function reloadCurrentFile(
   stateRef: StateRef<AppState>
 ): Promise<void> {
-  if (!mutableGet(stateRef).viewState?.dsPath) return;
+  const st = mutableGet(stateRef);
+  const activeTabId = readActiveTabIdFromState(st);
+  const activeTab = activeTabId
+    ? readTabsFromState(st).find((t) => t.tabId === activeTabId)
+    : undefined;
+  if (!(activeTab?.dsPath ?? st.viewState?.dsPath)) return;
   try {
-    await actions.reopenCurrentView(stateRef);
+    await (
+      actions.reopenCurrentView as (
+        sr: StateRef<AppState>,
+        targetTabId?: string | null
+      ) => Promise<void>
+    )(stateRef, activeTabId);
   } catch (err) {
     console.error("[appCommands] Error reloading current file:", err);
   }
@@ -537,8 +647,29 @@ export function handleGlobalKeyDown(
     (options !== undefined || typeof document !== "undefined") &&
     options?.enableTui !== false;
 
+  const tuiCallbacks: TuiKeyCallbacks | undefined = canDelegateToTui
+    ? {
+        ...options,
+        nextTab:
+          options?.nextTab ??
+          (() => {
+            void nextTab(stateRef);
+          }),
+        prevTab:
+          options?.prevTab ??
+          (() => {
+            void prevTab(stateRef);
+          }),
+        closeActiveTab:
+          options?.closeActiveTab ??
+          (() => {
+            void closeActiveTab(stateRef);
+          }),
+      }
+    : undefined;
+
   if (e.altKey) {
-    return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
+    return tuiCallbacks ? handleTuiKeyDown(e, stateRef, tuiCallbacks) : false;
   }
 
   const key = (e.key || "").toLowerCase();
@@ -555,7 +686,7 @@ export function handleGlobalKeyDown(
   }
 
   if (!hasMod) {
-    return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
+    return tuiCallbacks ? handleTuiKeyDown(e, stateRef, tuiCallbacks) : false;
   }
 
   // Never interfere with native editing/clipboard/undo shortcuts
@@ -584,11 +715,65 @@ export function handleGlobalKeyDown(
     return true;
   }
 
-  // Ctrl/Cmd + N -> New Pulex Window
-  if (!e.shiftKey && key === "n") {
+  // Ctrl/Cmd + T -> New Tab
+  if (!e.shiftKey && (key === "t" || code === "KeyT")) {
     e.preventDefault();
     if (!e.repeat) {
-      void newWindow();
+      void newTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + Shift + T -> Duplicate Active Tab
+  if (e.shiftKey && (key === "t" || code === "KeyT")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void duplicateActiveTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + W -> Close Active Tab (without quitting app)
+  if (!e.shiftKey && (key === "w" || code === "KeyW")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void closeActiveTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl + Tab -> Next Tab
+  if (e.ctrlKey && !e.shiftKey && (key === "tab" || code === "Tab")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void nextTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl + Shift + Tab -> Previous Tab
+  if (e.ctrlKey && e.shiftKey && (key === "tab" || code === "Tab")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void prevTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + PageDown -> Next Tab
+  if (!e.shiftKey && (key === "pagedown" || code === "PageDown")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void nextTab(stateRef);
+    }
+    return true;
+  }
+
+  // Ctrl/Cmd + PageUp -> Previous Tab
+  if (!e.shiftKey && (key === "pageup" || code === "PageUp")) {
+    e.preventDefault();
+    if (!e.repeat) {
+      void prevTab(stateRef);
     }
     return true;
   }
@@ -645,6 +830,26 @@ export function handleGlobalKeyDown(
     return true;
   }
 
+  // Ctrl/Cmd + 1..9 -> Jump to Tab 1..8 or Last Tab (9)
+  if (!e.shiftKey) {
+    let tabNum: number | null = null;
+    if (key.length === 1 && key >= "1" && key <= "9") {
+      tabNum = Number(key);
+    } else {
+      const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(code);
+      if (digitMatch) {
+        tabNum = Number(digitMatch[1]);
+      }
+    }
+    if (tabNum !== null) {
+      e.preventDefault();
+      if (!e.repeat) {
+        void selectTabByNumber(tabNum, stateRef);
+      }
+      return true;
+    }
+  }
+
   // Ctrl/Cmd + = or Ctrl/Cmd + + -> Zoom In
   if (key === "=" || key === "+" || code === "Equal" || code === "NumpadAdd") {
     e.preventDefault();
@@ -660,5 +865,5 @@ export function handleGlobalKeyDown(
   }
 
   // Delegate remaining modifier combinations (such as Ctrl/Cmd+Enter) to TUI router
-  return canDelegateToTui ? handleTuiKeyDown(e, stateRef, options) : false;
+  return tuiCallbacks ? handleTuiKeyDown(e, stateRef, tuiCallbacks) : false;
 }

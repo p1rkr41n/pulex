@@ -49,6 +49,13 @@ const { Slick } = SlickGrid;
 export type OpenURLFn = (url: string) => void;
 export { autoFitGridColumn };
 
+export interface DataGridScrollController {
+  getViewportScroll: () => { scrollTop: number; scrollLeft: number };
+  restoreViewportScroll: (scrollTop: number, scrollLeft: number) => void;
+  getActiveCell: () => { row: number | null; col: number | null };
+  restoreActiveCell: (row: number | null, col: number | null) => void;
+}
+
 let divCounter = 0;
 
 const genContainerId = (): string => `epGrid${divCounter++}`;
@@ -636,6 +643,12 @@ export interface DataGridProps {
   ) => void;
   openURL: OpenURLFn;
   embedded: boolean;
+  registerScrollController?: (ctrl: DataGridScrollController | null) => void;
+  activeTabId?: string | null;
+  initialScrollTop?: number;
+  initialScrollLeft?: number;
+  initialActiveRow?: number | null;
+  initialActiveCol?: number | null;
 }
 
 export const DataGrid: React.FunctionComponent<DataGridProps> = (
@@ -655,11 +668,155 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
   const containerElementRef = useRef<HTMLDivElement | null>(null);
   const [gridState, setGridState] = useState<GridState | null>(null);
   const gridRef = useRef<any>(null);
+  const dataViewRef = useRef(dataView);
+  dataViewRef.current = dataView;
 
   // Keep gridRef in sync with gridState
   useEffect(() => {
     gridRef.current = gridState?.grid ?? null;
   }, [gridState]);
+
+  const getContainerEl = React.useCallback((): HTMLElement | null => {
+    return (
+      containerElementRef.current ||
+      (typeof document !== "undefined"
+        ? document.getElementById(containerIdRef.current)
+        : null)
+    );
+  }, []);
+
+  const getViewportScroll = React.useCallback((): {
+    scrollTop: number;
+    scrollLeft: number;
+  } => {
+    const container = getContainerEl();
+    const viewport = container?.querySelector?.(
+      ".slick-viewport"
+    ) as HTMLElement | null;
+    return {
+      scrollTop: viewport ? viewport.scrollTop || 0 : 0,
+      scrollLeft: viewport ? viewport.scrollLeft || 0 : 0,
+    };
+  }, [getContainerEl]);
+
+  const restoreViewportScroll = React.useCallback(
+    (scrollTop: number, scrollLeft: number): void => {
+      const nextTop = Math.max(0, scrollTop || 0);
+      const nextLeft = Math.max(0, scrollLeft || 0);
+      const applyScroll = () => {
+        const container = getContainerEl();
+        const viewport = container?.querySelector?.(
+          ".slick-viewport"
+        ) as HTMLElement | null;
+        if (!viewport) return;
+        viewport.scrollTop = nextTop;
+        viewport.scrollLeft = nextLeft;
+        const header = container?.querySelector?.(
+          ".slick-header"
+        ) as HTMLElement | null;
+        if (header) {
+          header.scrollLeft = nextLeft;
+        }
+        const grid = gridRef.current;
+        if (grid && typeof grid.render === "function") {
+          try {
+            grid.render();
+          } catch {}
+        }
+      };
+      applyScroll();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => applyScroll());
+      }
+    },
+    [getContainerEl]
+  );
+
+  const getActiveCell = React.useCallback((): {
+    row: number | null;
+    col: number | null;
+  } => {
+    const grid = gridRef.current;
+    if (!grid || typeof grid.getActiveCell !== "function") {
+      return { row: null, col: null };
+    }
+    const active = grid.getActiveCell();
+    return {
+      row: active && active.row != null ? active.row : null,
+      col: active && active.cell != null ? active.cell : null,
+    };
+  }, []);
+
+  const restoreActiveCell = React.useCallback(
+    (row: number | null, col: number | null): void => {
+      if (row == null || col == null || row < 0 || col < 0) return;
+      const grid = gridRef.current;
+      const dv = dataViewRef.current;
+      if (!grid || !dv || typeof grid.setActiveCell !== "function") return;
+      const rowCount =
+        typeof dv.getLength === "function" ? dv.getLength() : 0;
+      if (row >= rowCount) return;
+      const cols =
+        typeof grid.getColumns === "function" ? grid.getColumns() : null;
+      const targetCol =
+        Array.isArray(cols) && cols.length > 0
+          ? Math.min(col, cols.length - 1)
+          : col;
+      try {
+        grid.setActiveCell(row, targetCol);
+      } catch {}
+    },
+    []
+  );
+
+  useEffect(() => {
+    const register = props.registerScrollController;
+    if (!register) return;
+    const ctrl: DataGridScrollController = {
+      getViewportScroll,
+      restoreViewportScroll,
+      getActiveCell,
+      restoreActiveCell,
+    };
+    register(ctrl);
+    return () => {
+      register(null);
+    };
+  }, [
+    props.registerScrollController,
+    getViewportScroll,
+    restoreViewportScroll,
+    getActiveCell,
+    restoreActiveCell,
+  ]);
+
+  const restoredTabKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    restoredTabKeyRef.current = null;
+  }, [props.activeTabId]);
+
+  useEffect(() => {
+    if (!props.activeTabId || !gridState?.grid || !dataView) return;
+    if (restoredTabKeyRef.current === props.activeTabId) return;
+    restoredTabKeyRef.current = props.activeTabId;
+    restoreViewportScroll(
+      props.initialScrollTop || 0,
+      props.initialScrollLeft || 0
+    );
+    if (props.initialActiveRow != null && props.initialActiveCol != null) {
+      restoreActiveCell(props.initialActiveRow, props.initialActiveCol);
+    }
+  }, [
+    props.activeTabId,
+    gridState,
+    dataView,
+    props.initialScrollTop,
+    props.initialScrollLeft,
+    props.initialActiveRow,
+    props.initialActiveCol,
+    restoreViewportScroll,
+    restoreActiveCell,
+  ]);
 
   // Native ResizeObserver with mutable gridRef to guarantee valid layout dimensions
   useEffect(() => {

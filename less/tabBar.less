@@ -1,0 +1,295 @@
+/* ==========================================================================
+   Pulex Browser-Style Multi-Tab Bar (32px Compact Header)
+   Standalone LESS (no ~ imports), Light & Dark Theme, Zero Blue Focus Rings
+   ========================================================================== */
+
+.pulex-tab-bar {
+  display: flex;
+  align-items: stretch;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  flex: 0 0 32px;
+  width: 100%;
+  box-sizing: border-box;
+  background-color: var(--md-sys-color-surface-container, #f1f5f9);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  user-select: none;
+  overflow: hidden;
+}
+
+.pulex-tab-list {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+
+  &::-webkit-scrollbar {
+    height: 3px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: var(--toad-scrollbar-thumb, #cbd5e1);
+    border-radius: 2px;
+  }
+}
+
+.pulex-tab-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 188px;
+  min-width: 112px;
+  max-width: 220px;
+  height: 100%;
+  padding: 0 8px 0 10px;
+  box-sizing: border-box;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  background-color: transparent;
+  border-right: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  transition: background-color 0.12s ease, color 0.12s ease;
+
+  &:hover {
+    background-color: var(--md-sys-color-surface-container-low, #f8fafc);
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+
+    .pulex-tab-close-btn {
+      opacity: 0.85;
+    }
+  }
+
+  &.is-active {
+    background-color: var(--md-sys-color-surface, #ffffff);
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+    font-weight: 600;
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background-color: var(--pulex-group-data, #0284c7);
+      pointer-events: none;
+    }
+
+    .pulex-tab-close-btn {
+      opacity: 0.9;
+    }
+  }
+
+  &.is-dragging {
+    opacity: 0.52;
+  }
+
+  &.is-drop-before::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    width: 2px;
+    background-color: var(--pulex-group-data, #0284c7);
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  &.is-drop-after::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    right: 0;
+    width: 2px;
+    background-color: var(--pulex-group-data, #0284c7);
+    pointer-events: none;
+    z-index: 2;
+  }
+}
+
+.pulex-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+
+  .bp4-icon,
+  svg {
+    margin-right: 0 !important;
+  }
+}
+
+.pulex-tab-spinner {
+  flex-shrink: 0;
+}
+
+.pulex-tab-error-icon {
+  color: var(--pulex-status-danger, #dc2626);
+}
+
+.pulex-tab-empty-icon {
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  opacity: 0.78;
+}
+
+.pulex-tab-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 16px;
+}
+
+.pulex-tab-dirty-dot {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--pulex-group-transform, #d97706);
+}
+
+.pulex-tab-key-badge {
+  flex-shrink: 0;
+}
+
+.pulex-tab-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+
+  &:hover {
+    opacity: 1 !important;
+    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12));
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+}
+
+.pulex-tab-new-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 32px;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  border-left: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant, #444746);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+
+  &:hover {
+    background-color: var(--md-sys-color-surface-container-low, #f8fafc);
+    color: var(--md-sys-color-on-surface, #1f1f1f);
+  }
+}
+
+.pulex-tab-context-menu {
+  border-radius: 6px;
+}
+
+/* Dark theme support (.bp4-dark & .toad-dark) */
+.bp4-dark .pulex-tab-bar,
+.toad-dark .pulex-tab-bar {
+  background-color: var(--md-sys-color-surface-container, #25262c);
+  border-bottom-color: var(--md-sys-color-outline-variant, #3c3e47);
+  color: var(--md-sys-color-on-surface-variant, #9da1b0);
+
+  .pulex-tab-item {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+    border-right-color: var(--md-sys-color-outline-variant, #3c3e47);
+
+    &:hover {
+      background-color: var(--md-sys-color-surface-container-low, #1b1c21);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+
+    &.is-active {
+      background-color: var(--md-sys-color-surface, #1e1f24);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+
+      &::before {
+        background-color: var(--pulex-group-data, #38bdf8);
+      }
+    }
+
+    &.is-drop-before::after,
+    &.is-drop-after::after {
+      background-color: var(--pulex-group-data, #38bdf8);
+    }
+  }
+
+  .pulex-tab-empty-icon {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+  }
+
+  .pulex-tab-dirty-dot {
+    color: var(--pulex-group-transform, #fbbf24);
+  }
+
+  .pulex-tab-close-btn {
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+
+    &:hover {
+      background-color: rgba(255, 255, 255, 0.1);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+  }
+
+  .pulex-tab-new-btn {
+    border-left-color: var(--md-sys-color-outline-variant, #3c3e47);
+    color: var(--md-sys-color-on-surface-variant, #9da1b0);
+
+    &:hover {
+      background-color: var(--md-sys-color-surface-container-low, #1b1c21);
+      color: var(--md-sys-color-on-surface, #e3e3e8);
+    }
+  }
+}
+
+/* Zero blue focus rings across all tab bar controls */
+.pulex-tab-bar:focus,
+.pulex-tab-bar:focus-visible,
+.pulex-tab-bar:focus-within,
+.pulex-tab-list:focus,
+.pulex-tab-list:focus-visible,
+.pulex-tab-item:focus,
+.pulex-tab-item:focus-visible,
+.pulex-tab-item.is-focused,
+.pulex-tab-close-btn:focus,
+.pulex-tab-close-btn:focus-visible,
+.pulex-tab-new-btn:focus,
+.pulex-tab-new-btn:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+}

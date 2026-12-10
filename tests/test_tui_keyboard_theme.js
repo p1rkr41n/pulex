@@ -909,6 +909,7 @@ async function runTests() {
 
     const standaloneFiles = [
       "less/tuiTokens.less",
+      "less/tabBar.less",
       "less/activityBar.less",
       "less/sidebar.less",
       "less/footer.less",
@@ -954,6 +955,7 @@ async function runTests() {
 
     const styleFiles = [
       "less/tuiTokens.less",
+      "less/tabBar.less",
       "less/tadviewer.less",
       "less/activityBar.less",
       "less/sidebar.less",
@@ -2698,11 +2700,11 @@ async function runTests() {
     });
   });
 
-  await asyncTest("6.2 Grid chords (gg, G, p, {, }, gp, gf, gd, gs) & useGridCellExpand controller methods", async () => {
+  await asyncTest("6.2 Grid chords (gg, G, p, {, }, gp, gf, gd, gs, gt, gT, gx) & useGridCellExpand controller methods", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
 
-    await withDomShim(async () => {
+    await withDomShim(async ({ doc }) => {
       keyboardNav.setFocusZone("grid");
       const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
       const rowJumps = [];
@@ -2711,6 +2713,9 @@ async function runTests() {
       let rawSqlOpens = 0;
       let firstPages = 0;
       let lastPages = 0;
+      let nextTabCalls = 0;
+      let prevTabCalls = 0;
+      let closeTabCalls = 0;
       const chordEvents = [];
 
       const unsubChord = keyboardNav.subscribePendingChord((c) => chordEvents.push(c));
@@ -2742,6 +2747,15 @@ async function runTests() {
         },
         lastPage: () => {
           lastPages++;
+        },
+        nextTab: () => {
+          nextTabCalls++;
+        },
+        prevTab: () => {
+          prevTabCalls++;
+        },
+        closeActiveTab: () => {
+          closeTabCalls++;
         },
       };
 
@@ -2798,6 +2812,37 @@ async function runTests() {
         appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, callbacks);
         assert.strictEqual(keyboardNav.getFocusZone(), "settings");
         assert.strictEqual(oneref.mutableGet(stateRef).activity, "Settings");
+
+        // g t / g T / g x -> nextTab / prevTab / closeActiveTab
+        keyboardNav.setFocusZone("grid");
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "t" }), stateRef, callbacks), true);
+        assert.strictEqual(nextTabCalls, 1);
+
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks), true);
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "T", shiftKey: true }), stateRef, callbacks),
+          true
+        );
+        assert.strictEqual(prevTabCalls, 1);
+
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, callbacks), true);
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "x" }), stateRef, callbacks), true);
+        assert.strictEqual(closeTabCalls, 1);
+
+        // g-chord must be ignored inside editable <input>
+        const inputEl = doc.createElement("input");
+        doc.body.appendChild(inputEl);
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g", target: inputEl }), stateRef, callbacks),
+          false
+        );
+        assert.strictEqual(keyboardNav.getPendingChord(), null);
+        assert.strictEqual(
+          appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "t", target: inputEl }), stateRef, callbacks),
+          false
+        );
+        assert.strictEqual(nextTabCalls, 1);
 
         // Esc cancels pending chord before closing panels
         keyboardNav.setFocusZone("grid");
@@ -3855,17 +3900,19 @@ async function runTests() {
     // AppPane.tsx & Footer.tsx contract verification
     const appPaneSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"), "utf8");
     assert.ok(
-      /const\s*\[\s*filterPanelOpen\s*,\s*setFilterPanelOpen\s*\]\s*=\s*useState<boolean>\(false\)/.test(appPaneSrc),
-      "AppPane.tsx must track filterPanelOpen state"
+      /const\s+filterPanelOpen\s*=\s*activeTab\s*\?\s*Boolean\(activeTab\.uiState\.filterOpen\)\s*:\s*legacyFilterPanelOpen/.test(
+        appPaneSrc
+      ),
+      "AppPane.tsx must derive per-tab filterPanelOpen from activeTab.uiState.filterOpen with legacy fallback"
     );
     assert.ok(
       appPaneSrc.includes("isFooterMounted") &&
-        appPaneSrc.includes("setFilterPanelOpen(false)") &&
+        appPaneSrc.includes("setLegacyFilterPanelOpen(false)") &&
         appPaneSrc.includes("footerControlRef.current = null"),
-      "AppPane.tsx must reset filterPanelOpen and clear footerControlRef.current when !isFooterMounted"
+      "AppPane.tsx must reset legacyFilterPanelOpen and clear footerControlRef.current when !isFooterMounted"
     );
     assert.ok(
-      appPaneSrc.includes("onExpandedChange={setFilterPanelOpen}") &&
+      appPaneSrc.includes("onExpandedChange={handleFooterExpandedChange}") &&
         appPaneSrc.includes("filterOpen={filterPanelOpen}") &&
         /onToggleFilter=\{\(\)\s*=>\s*footerControlRef\.current\?\.toggleExpanded\?\.\(\)\}/.test(appPaneSrc),
       "AppPane.tsx must wire onExpandedChange, filterOpen, and onToggleFilter cleanly"

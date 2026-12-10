@@ -1,8 +1,10 @@
 import * as React from "react";
 import { useState, useMemo, useEffect, useReducer, useRef } from "react";
-import { Icon, IconName, Tooltip, Position, Spinner, Intent } from "@blueprintjs/core";
+import * as Immutable from "immutable";
+import { Icon, IconName, Menu, MenuItem, Tooltip, Position, Spinner, Intent } from "@blueprintjs/core";
 import { StateRef, mutableGet } from "oneref";
 import { AppState } from "../AppState";
+import { AppStateWithTabs, TabEntry } from "../tabManager";
 import { DataSourcePath } from "reltab";
 import { ProjectWorkspaceFile } from "../ProjectWorkspaceManager";
 import {
@@ -190,6 +192,7 @@ export interface ProjectFilesTableProps {
   files: ProjectWorkspaceFile[];
   activeFilePath?: string;
   onOpenFile: (file: ProjectWorkspaceFile) => void;
+  onDuplicateFile?: (file: ProjectWorkspaceFile) => void;
   stateRef?: StateRef<AppState>;
 }
 
@@ -197,6 +200,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
   files,
   activeFilePath,
   onOpenFile,
+  onDuplicateFile,
   stateRef,
 }) => {
   const [colWidths, setColWidths] = useState<ColWidths>(DEFAULT_COL_WIDTHS);
@@ -214,6 +218,11 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
   const [sortDir, setSortDir] = useState<TableSortDir>("asc");
   const [filterOpenCol, setFilterOpenCol] = useState<TableSortCol | null>(null);
   const [colFilters, setColFilters] = useState<{ [K in TableSortCol]?: string }>({});
+  const [rowContextMenu, setRowContextMenu] = useState<{
+    x: number;
+    y: number;
+    file: ProjectWorkspaceFile;
+  } | null>(null);
   const [updateTick, forceUpdate] = useReducer((x) => x + 1, 0);
 
   // Sync selectedRowPath if activeFilePath prop changes externally
@@ -238,14 +247,44 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
         setSelectedRowPath(null);
       }
     };
-    document.addEventListener("mousedown", handleOutsideClick);
-    window.addEventListener("keydown", handleKeyDown);
+    if (typeof document !== "undefined") {
+      document.addEventListener("mousedown", handleOutsideClick);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("keydown", handleKeyDown);
+    }
     return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.classList.remove("col-resizing");
+      if (typeof document !== "undefined") {
+        document.removeEventListener("mousedown", handleOutsideClick);
+        document.body?.classList?.remove("col-resizing");
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("keydown", handleKeyDown);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (!rowContextMenu || typeof window === "undefined") return;
+    const closeMenu = () => setRowContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRowContextMenu(null);
+      }
+    };
+    window.addEventListener("click", closeMenu);
+    window.addEventListener("contextmenu", closeMenu);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", closeMenu);
+    window.addEventListener("scroll", closeMenu, { capture: true });
+    return () => {
+      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("contextmenu", closeMenu);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", closeMenu);
+      window.removeEventListener("scroll", closeMenu, { capture: true });
+    };
+  }, [rowContextMenu]);
 
   // Subscribe to live status updates from MultipleLoadingManager
   useEffect(() => {
@@ -307,6 +346,20 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
 
     if (stateRef) {
       const appState = mutableGet(stateRef);
+      const rawTabs = (appState as unknown as AppStateWithTabs).tabs;
+      if (Immutable.List.isList(rawTabs)) {
+        const tabs = rawTabs as Immutable.List<TabEntry>;
+        const normTarget = canonical.replace(/[\/\\]+/g, "\\").toLowerCase();
+        const hasReadyTab = tabs.some(
+          (t) =>
+            t.canonicalPath != null &&
+            t.canonicalPath.replace(/[\/\\]+/g, "\\").toLowerCase() === normTarget &&
+            t.viewState?.dataView != null
+        );
+        if (hasReadyTab) {
+          return { status: "READY" };
+        }
+      }
       if (appState.viewState?.dsPath) {
         const curCanon = getCanonicalPathFromDSPath(appState.viewState.dsPath);
         if (curCanon === canonical) {
@@ -412,17 +465,18 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
   };
 
   const handleRowClick = (f: ProjectWorkspaceFile) => {
-    const isAlreadySelected =
-      selectedRowPath && normPath(selectedRowPath) === normPath(f.filePath);
-    const isAlreadyActive =
-      activeFilePath && normPath(activeFilePath) === normPath(f.filePath);
-    if (isAlreadySelected && isAlreadyActive) {
-      setSelectedRowPath(null); // toggle collapse only when already open in grid
-    } else {
-      setSelectedRowPath(f.filePath);
-      onOpenFile(f);
-    }
+    setSelectedRowPath(f.filePath);
+    onOpenFile(f);
   };
+
+  const menuLeft =
+    rowContextMenu && typeof window !== "undefined"
+      ? Math.max(8, Math.min(rowContextMenu.x, (window.innerWidth || 1024) - 220))
+      : rowContextMenu?.x ?? 0;
+  const menuTop =
+    rowContextMenu && typeof window !== "undefined"
+      ? Math.max(8, Math.min(rowContextMenu.y, (window.innerHeight || 768) - 110))
+      : rowContextMenu?.y ?? 0;
 
   const renderStatus = (status: string, percent?: number) => {
     const s = status.toUpperCase();
@@ -717,6 +771,16 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                   tabIndex={0}
                   style={rowStyle}
                   onClick={() => handleRowClick(f)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSelectedRowPath(f.filePath);
+                    setRowContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      file: f,
+                    });
+                  }}
                   title={f.filePath}
                 >
                   <td className="cell-name" title={f.filePath}>
@@ -819,6 +883,46 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
           )}
         </tbody>
       </table>
+      {rowContextMenu && (
+        <div
+          className="pulex-file-row-context-menu"
+          style={{
+            position: "fixed",
+            left: menuLeft,
+            top: menuTop,
+            zIndex: 2400,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <Menu className="bp4-elevation-3">
+            <MenuItem
+              icon="document-open"
+              text="Open / Focus Tab"
+              onClick={() => {
+                const targetFile = rowContextMenu.file;
+                setRowContextMenu(null);
+                setSelectedRowPath(targetFile.filePath);
+                onOpenFile(targetFile);
+              }}
+            />
+            <MenuItem
+              icon="duplicate"
+              text="Open in New Tab (Duplicate)"
+              onClick={() => {
+                const targetFile = rowContextMenu.file;
+                setRowContextMenu(null);
+                setSelectedRowPath(targetFile.filePath);
+                if (onDuplicateFile) {
+                  onDuplicateFile(targetFile);
+                } else {
+                  onOpenFile(targetFile);
+                }
+              }}
+            />
+          </Menu>
+        </div>
+      )}
     </div>
   );
 };

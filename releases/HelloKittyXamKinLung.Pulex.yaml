@@ -20,6 +20,6 @@ Installers:
       - RelativeFilePath: Pulex-3.1.0-x64-portable.exe
         PortableCommandAlias: pulex
     InstallerUrl: https://github.com/p1rkr41n/pulex/releases/download/v3.1.0/Pulex-3.1.0-x64-portable.zip
-    InstallerSha256: 9D536D782D65B88688CE347AECD13D987DD5104461BFD628828A8F2AEC8934A4
+    InstallerSha256: 77BED35A2F30353F6356306E74C3A49F4FB4B40E2368C5566A65BFD17D8A34BE
 ManifestType: singleton
 ManifestVersion: 1.6.0

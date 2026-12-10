@@ -8,6 +8,10 @@ import {
 } from "../keyboardNav";
 
 const GLOBAL_CTRL_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
+  { keys: "Ctrl+T", label: "New tab" },
+  { keys: "Ctrl+W", label: "Close tab" },
+  { keys: "Ctrl+Tab", label: "Switch tab" },
+  { keys: "Ctrl+1..9", label: "Jump to tab" },
   { keys: "Ctrl+F", label: "Filter" },
   { keys: "Ctrl+O", label: "Open" },
   { keys: "Ctrl+R", label: "Reload" },

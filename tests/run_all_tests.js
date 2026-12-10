@@ -77,6 +77,11 @@ const SUITES = [
     description: "Verifies 3-group semantic tokens, 2px zone focus line, zero blue focus rings, Settings TUI guide, keyboardNav routing, prefix-free hints, KeyHintOverlay, KeymapOverlay, and Footer pill",
   },
   {
+    name: "Multi-Tab Workspace Suite",
+    file: "test_multi_tab.js",
+    description: "Verifies Multi-Tab state model, TabBar UI, PivotRequester race isolation & LRU re-hydration, MultipleLoadingManager per-tab routing, AppPane/DataGrid/FilterEditor isolation, Projects cleanup, and tab shortcuts",
+  },
+  {
     name: "Stage 4 Hardening & v3.1.0 Release Gate Suite",
     file: "test_stage4_hardening_release.js",
     description: "Verifies v3.1.0 manifests, MSVC CFG/delayload/RES build.rs, portable window-state & SHA-256 DLL checks, 100MB log rotation, atomic derived_views, SQL/export watchdogs, cwd resolution, .txt/.gz ingestion, Clippy fixes, and English-only release hygiene",

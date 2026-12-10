@@ -4,10 +4,9 @@ import * as reltab from "reltab";
 import { DataSourcePath, DataSourceId } from "reltab";
 import { Timer } from "./Timer";
 import { Activity } from "./components/defs";
+import { TabEntry } from "./tabManager";
 /**
  * Immutable representation of application state
- *
- * Just a single view in a single untabbed window for now.
  */
 
 export type ExportFormat = "csv" | "parquet" | "jsonl";
@@ -63,9 +62,12 @@ export const defaultActiveLoadingFileInfo: ActiveLoadingFileInfo = {
 export interface AppStateProps {
   initialized: boolean; // Has main process initialization completed?
 
-  windowTitle: string; // Usually just the table name or file name
+  windowTitle: string; // Usually just the active tab title or file name
 
   rtc: reltab.ReltabConnection | null;
+
+  tabs: Immutable.List<TabEntry>;
+  activeTabId: string | null;
 
   viewState: ViewState | null;
   regexDialogOpen: boolean;
@@ -76,9 +78,6 @@ export interface AppStateProps {
   exportPath: string;
   exportPathBaseName: string;
   exportPercent: number;
-
-  viewConfirmDialogOpen: boolean;
-  viewConfirmSourcePath: DataSourcePath | null;
 
   appLoadingTimer: Timer;
   activity: Activity;
@@ -91,6 +90,8 @@ const defaultAppStateProps: AppStateProps = {
   initialized: false,
   windowTitle: "",
   rtc: null,
+  tabs: Immutable.List<TabEntry>(),
+  activeTabId: null,
   viewState: null,
   regexDialogOpen: false,
   parseTargetCol: null,
@@ -100,8 +101,6 @@ const defaultAppStateProps: AppStateProps = {
   exportPath: "",
   exportPathBaseName: "",
   exportPercent: 0,
-  viewConfirmDialogOpen: false,
-  viewConfirmSourcePath: null,
   appLoadingTimer: new Timer(),
   activity: "DataSource",
   showRecordCount: true,
@@ -112,11 +111,14 @@ const defaultAppStateProps: AppStateProps = {
 export class AppState extends Immutable.Record(defaultAppStateProps) {
   public readonly declare initialized: boolean; // Has main process initialization completed?
 
-  public readonly declare windowTitle: string; // Usually just the table name or file name
+  public readonly declare windowTitle: string; // Usually just the active tab title or file name
 
   public readonly declare rtc: reltab.ReltabConnection;
 
-  public readonly declare viewState: ViewState;
+  public readonly declare tabs: Immutable.List<TabEntry>;
+  public readonly declare activeTabId: string | null;
+
+  public readonly declare viewState: ViewState | null;
   public readonly declare regexDialogOpen: boolean;
   public readonly declare parseTargetCol: string | null;
   public readonly declare exportBeginDialogOpen: boolean;
@@ -125,8 +127,6 @@ export class AppState extends Immutable.Record(defaultAppStateProps) {
   public readonly declare exportPath: string;
   public readonly declare exportPathBaseName: string;
   public readonly declare exportPercent: number;
-  public readonly declare viewConfirmDialogOpen: boolean;
-  public readonly declare viewConfirmSourcePath: DataSourcePath | null;
   public readonly declare appLoadingTimer: Timer;
   public readonly declare activity: Activity;
   public readonly declare showRecordCount: boolean;

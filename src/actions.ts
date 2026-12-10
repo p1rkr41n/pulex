@@ -1,7 +1,9 @@
+import * as Immutable from "immutable";
 import { ViewParams } from "./ViewParams";
 import { ViewState, getDefaultPageSize, setDefaultPageSize } from "./ViewState";
 import { AppState, ExportFormat, IngestProgressInfo, ActiveLoadingFileInfo } from "./AppState";
 import { PagedDataView, DataRow } from "./PagedDataView";
+import { Timer } from "./Timer";
 import * as reltab from "reltab";
 import { Activity, ColumnListTypes } from "./components/defs";
 import { Path, PathTree } from "aggtree";
@@ -33,6 +35,21 @@ import {
   MultipleLoadingManager,
   getCanonicalPathFromDSPath,
 } from "./MultipleLoadingManager";
+import {
+  MAX_HOT_TAB_DATAVIEWS,
+  TabEntry,
+  TabUiState,
+  getTabTitleFromDSPath,
+  computeTabDirty,
+  nextActivationTimestamp,
+  createTabEntry,
+  findTabByCanonicalPath,
+  syncActiveTabToAppState,
+  evictColdTabDataViews,
+  applyTabViewStateUpdate,
+  computeNextActiveTabAfterClose,
+  captureActiveGridState,
+} from "./tabManager";
 import { getHostBridge } from "host-bridge";
 import { Intent } from "@blueprintjs/core";
 import { getAppToaster } from "./appToaster";
@@ -81,6 +98,43 @@ export async function initAppState(
   log.debug("initAppState: st: ", st.toJS());
 }
 
+function normalizeCanonicalPath(p: string | null | undefined): string {
+  return (p || "").replace(/[\/\\]+/g, "\\").toLowerCase();
+}
+
+function getFileNameFromDSPath(dsPath: DataSourcePath): string {
+  const pathArr = Array.isArray(dsPath.path) ? dsPath.path : [];
+  const lastSeg = pathArr[pathArr.length - 1];
+  return !lastSeg || lastSeg === "."
+    ? dsPath.sourceId && typeof (dsPath.sourceId as any).resourceId === "string"
+      ? (dsPath.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
+      : "dataset"
+    : lastSeg;
+}
+
+function stopViewStateLoadingTimer(vs: ViewState | null | undefined): void {
+  try {
+    vs?.loadingTimer?.stop();
+  } catch {
+    // Non-fatal in headless environments without window.clearInterval
+  }
+}
+
+function stopTabLoadingTimer(tab: TabEntry | null | undefined): void {
+  stopViewStateLoadingTimer(tab?.viewState);
+}
+
+function getTabViewState(
+  st: AppState,
+  tabId?: string | null
+): ViewState | null {
+  const resolvedTabId = tabId !== undefined ? tabId : st.activeTabId;
+  if (resolvedTabId != null) {
+    return st.tabs.find((t) => t.tabId === resolvedTabId)?.viewState ?? null;
+  }
+  return st.viewState ?? null;
+}
+
 export async function setActivity(
   activity: Activity,
   stateRef: StateRef<AppState>
@@ -89,6 +143,26 @@ export async function setActivity(
     stateRef,
     (st: AppState): AppState => {
       let next = st.set("activity", activity) as AppState;
+      if (st.activeTabId != null && !st.tabs.isEmpty()) {
+        const idx = st.tabs.findIndex((t) => t.tabId === st.activeTabId);
+        if (idx >= 0) {
+          const curTab = st.tabs.get(idx)!;
+          const nextUi: TabUiState =
+            activity === "Parse"
+              ? { ...curTab.uiState, regexDialogOpen: true }
+              : {
+                  ...curTab.uiState,
+                  regexDialogOpen: false,
+                  parseTargetCol: null,
+                };
+          const nextTabs = st.tabs.set(
+            idx,
+            curTab.set("uiState", nextUi) as TabEntry
+          );
+          next = next.set("tabs", nextTabs) as AppState;
+          return syncActiveTabToAppState(next);
+        }
+      }
       if (activity === "Parse") {
         next = next.set("regexDialogOpen", true) as AppState;
       } else {
@@ -170,7 +244,24 @@ export const setQueryView = async (
 
   await awaitableUpdate_(
     stateRef,
-    (st: AppState): AppState => st.set("viewState", viewState) as AppState
+    (st: AppState): AppState => {
+      if (st.activeTabId != null && !st.tabs.isEmpty()) {
+        const idx = st.tabs.findIndex((t) => t.tabId === st.activeTabId);
+        if (idx >= 0) {
+          const curTab = st.tabs.get(idx)!;
+          const updatedTab = curTab
+            .set("viewState", viewState)
+            .set("isDirty", computeTabDirty(viewState)) as TabEntry;
+          const nextTabs = evictColdTabDataViews(
+            st.tabs.set(idx, updatedTab),
+            st.activeTabId,
+            MAX_HOT_TAB_DATAVIEWS
+          );
+          return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+        }
+      }
+      return st.set("viewState", viewState) as AppState;
+    }
   );
 };
 
@@ -203,9 +294,18 @@ export const replaceCurrentView = async (
   dsPath: DataSourcePath,
   stateRef: StateRef<AppState>,
   viewParams?: ViewParams,
-  forceReopen?: boolean
+  forceReopen?: boolean,
+  targetTabId?: string | null,
+  createdNewTab?: boolean
 ): Promise<void> => {
-  log.debug("*** replaceCurrentView: dsPath: ", dsPath, " forceReopen: ", forceReopen);
+  log.debug(
+    "*** replaceCurrentView: dsPath: ",
+    dsPath,
+    " forceReopen: ",
+    forceReopen,
+    " targetTabId: ",
+    targetTabId
+  );
   const appState = mutableGet(stateRef);
 
   const manager = MultipleLoadingManager.getInstance();
@@ -214,6 +314,91 @@ export const replaceCurrentView = async (
   const ramCache = !forceReopen
     ? manager.getFirstPageCache(canon) || manager.getFirstPageCache(key)
     : null;
+
+  const handleContainerResult = async () => {
+    if (targetTabId != null) {
+      await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+        const idx = st.tabs.findIndex((t) => t.tabId === targetTabId);
+        if (idx < 0) return st;
+        if (createdNewTab) {
+          stopTabLoadingTimer(st.tabs.get(idx));
+          const nextActiveId = computeNextActiveTabAfterClose(
+            st.tabs,
+            targetTabId,
+            st.activeTabId
+          );
+          let nextTabs = st.tabs.remove(idx);
+          if (nextActiveId !== null) {
+            const nextIdx = nextTabs.findIndex(
+              (t) => t.tabId === nextActiveId
+            );
+            if (nextIdx >= 0) {
+              const nextTab = nextTabs.get(nextIdx)!;
+              nextTabs = nextTabs.set(
+                nextIdx,
+                nextTab.set(
+                  "lastActivatedAt",
+                  nextActivationTimestamp(nextTabs)
+                ) as TabEntry
+              );
+            }
+          }
+          const nextState = st
+            .set("tabs", nextTabs)
+            .set("activeTabId", nextActiveId) as AppState;
+          return nextTabs.isEmpty()
+            ? (nextState
+                .set("viewState", null)
+                .set("activeLoadingFile", null)
+                .set("regexDialogOpen", false)
+                .set("parseTargetCol", null)
+                .set("windowTitle", "Pulex") as AppState)
+            : syncActiveTabToAppState(nextState);
+        }
+        const curTab = st.tabs.get(idx)!;
+        const clearedTab = curTab
+          .set("loadingState", null)
+          .set("dsPath", curTab.viewState ? curTab.dsPath : null)
+          .set("canonicalPath", curTab.viewState ? curTab.canonicalPath : null)
+          .set("title", curTab.viewState ? curTab.title : "New Tab") as TabEntry;
+        return syncActiveTabToAppState(
+          st.set("tabs", st.tabs.set(idx, clearedTab)) as AppState
+        );
+      });
+    }
+    await setActivity("DataSource", stateRef);
+  };
+
+  const commitViewState = async (viewState: ViewState) => {
+    await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+      const resolvedTabId =
+        targetTabId !== undefined ? targetTabId : st.activeTabId;
+      if (resolvedTabId != null) {
+        const idx = st.tabs.findIndex((t) => t.tabId === resolvedTabId);
+        if (idx < 0) {
+          return st;
+        }
+        const curTab = st.tabs.get(idx)!;
+        const updatedTab = curTab
+          .set("viewState", viewState)
+          .set("dsPath", dsPath)
+          .set("canonicalPath", canon)
+          .set("title", getTabTitleFromDSPath(dsPath))
+          .set("loadingState", null)
+          .set("isDirty", computeTabDirty(viewState)) as TabEntry;
+        const nextTabs = evictColdTabDataViews(
+          st.tabs.set(idx, updatedTab),
+          st.activeTabId,
+          MAX_HOT_TAB_DATAVIEWS
+        );
+        return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+      }
+      if (st.tabs.isEmpty()) {
+        return st.set("viewState", viewState) as AppState;
+      }
+      return st;
+    });
+  };
 
   let clampedInputViewParams = viewParams;
   if (
@@ -285,7 +470,7 @@ export const replaceCurrentView = async (
       if (openMetaStr) {
         const openMeta = JSON.parse(openMetaStr);
         if (openMeta.isContainer) {
-          await setActivity("DataSource", stateRef);
+          await handleContainerResult();
           return;
         }
         const viewMetaStr = getMeta("pulexViewMeta");
@@ -462,10 +647,7 @@ export const replaceCurrentView = async (
             dataView,
           });
 
-          await awaitableUpdate_(
-            stateRef,
-            (st: AppState): AppState => st.set("viewState", viewState) as AppState
-          );
+          await commitViewState(viewState);
 
           try {
             MultipleLoadingManager.getInstance().markReady(dsPath);
@@ -478,7 +660,7 @@ export const replaceCurrentView = async (
 
   const targetNode = await resolvePath(appState.rtc, dsPath);
   if (targetNode.isContainer) {
-    await setActivity("DataSource", stateRef);
+    await handleContainerResult();
     return;
   }
 
@@ -568,13 +750,7 @@ export const replaceCurrentView = async (
     dataView: initialDataView,
   });
 
-  // We explicitly set rather than merge() because merge
-  // will attempt to deep convert JS objects to Immutables
-
-  await awaitableUpdate_(
-    stateRef,
-    (st: AppState): AppState => st.set("viewState", viewState) as AppState
-  );
+  await commitViewState(viewState);
 
   // Automatically sync file status to MultipleLoadingManager (Ready 100%)
   try {
@@ -583,16 +759,37 @@ export const replaceCurrentView = async (
 };
 
 /**
- * Wait until PivotRequester loads the first dataView for the current ViewState
+ * Wait until PivotRequester loads the first dataView for the target ViewState
  */
 export const waitForDataView = (
   stateRef: StateRef<AppState>,
-  timeoutMs: number = 8000
+  timeoutMs: number = 8000,
+  targetTabId?: string | null
 ): Promise<PagedDataView | null> => {
+  const readDataView = (st: AppState): PagedDataView | null => {
+    const resolvedTabId =
+      targetTabId !== undefined ? targetTabId : st.activeTabId;
+    if (resolvedTabId != null) {
+      return (
+        st.tabs.find((t) => t.tabId === resolvedTabId)?.viewState?.dataView ??
+        null
+      );
+    }
+    return st.viewState?.dataView ?? null;
+  };
+
   return new Promise((resolve) => {
     const curState = mutableGet(stateRef);
-    if (curState.viewState?.dataView) {
-      return resolve(curState.viewState.dataView);
+    if (
+      targetTabId != null &&
+      !curState.tabs.some((t) => t.tabId === targetTabId)
+    ) {
+      resolve(null);
+      return;
+    }
+    const initialDv = readDataView(curState);
+    if (initialDv) {
+      return resolve(initialDv);
     }
 
     let resolved = false;
@@ -614,26 +811,45 @@ export const waitForDataView = (
       if (!resolved) {
         resolved = true;
         cleanup();
-        resolve(mutableGet(stateRef).viewState?.dataView || null);
+        resolve(readDataView(mutableGet(stateRef)));
       }
     }, timeoutMs);
 
     listenerId = addStateChangeListener(stateRef, (st) => {
-      if (!resolved && st.viewState?.dataView) {
+      if (resolved) return;
+      const resolvedTabId =
+        targetTabId !== undefined ? targetTabId : st.activeTabId;
+      if (
+        resolvedTabId != null &&
+        !st.tabs.some((t) => t.tabId === resolvedTabId)
+      ) {
         resolved = true;
         cleanup();
-        resolve(st.viewState.dataView);
+        resolve(null);
+        return;
+      }
+      const dv = readDataView(st);
+      if (dv) {
+        resolved = true;
+        cleanup();
+        resolve(dv);
       }
     });
   });
 };
 
 export const reopenCurrentView = async (
-  stateRef: StateRef<AppState>
+  stateRef: StateRef<AppState>,
+  targetTabId?: string | null
 ): Promise<void> => {
   const appState = mutableGet(stateRef);
-  const curVs = appState.viewState;
-  const dsPath = curVs?.dsPath;
+  const resolvedTabId =
+    targetTabId !== undefined ? targetTabId : appState.activeTabId;
+  const targetTab = resolvedTabId
+    ? appState.tabs.find((t) => t.tabId === resolvedTabId)
+    : null;
+  const curVs = targetTab ? targetTab.viewState : appState.viewState;
+  const dsPath = curVs?.dsPath || targetTab?.dsPath;
   if (!dsPath) return;
 
   try {
@@ -667,216 +883,878 @@ export const reopenCurrentView = async (
         });
         await awaitableUpdate_(
           stateRef,
-          (st: AppState): AppState => st.set("viewState", restoredVs) as AppState
+          (st: AppState): AppState =>
+            applyTabViewStateUpdate(st, resolvedTabId ?? null, () => restoredVs)
         );
-        await waitForDataView(stateRef, 8000);
+        await waitForDataView(stateRef, 8000, resolvedTabId);
         return;
       } catch (derivedErr) {
         log.warn(
           `[Actions] Derived view ${activeTableName} unavailable after recovery, falling back to base dataset:`,
           derivedErr
         );
-        await replaceCurrentView(dsPath, stateRef, undefined, false).catch(() =>
-          replaceCurrentView(dsPath, stateRef, undefined, true)
+        await replaceCurrentView(
+          dsPath,
+          stateRef,
+          undefined,
+          false,
+          resolvedTabId
+        ).catch(() =>
+          replaceCurrentView(dsPath, stateRef, undefined, true, resolvedTabId)
         );
-        await waitForDataView(stateRef, 8000);
+        await waitForDataView(stateRef, 8000, resolvedTabId);
         return;
       }
     }
 
     try {
-      await replaceCurrentView(dsPath, stateRef, curViewParams, false);
+      await replaceCurrentView(
+        dsPath,
+        stateRef,
+        curViewParams,
+        false,
+        resolvedTabId
+      );
     } catch {
-      await replaceCurrentView(dsPath, stateRef, curViewParams, true);
+      await replaceCurrentView(
+        dsPath,
+        stateRef,
+        curViewParams,
+        true,
+        resolvedTabId
+      );
     }
-    await waitForDataView(stateRef, 8000);
+    await waitForDataView(stateRef, 8000, resolvedTabId);
   } finally {
     stopAppLoadingTimer(stateRef);
   }
 };
 
+async function openDataSourcePathInternal(
+  path: DataSourcePath,
+  stateRef: StateRef<AppState>,
+  viewParams?: ViewParams,
+  targetTabId?: string | null,
+  forceReopen?: boolean,
+  createdNewTab?: boolean
+): Promise<void> {
+  const appState = mutableGet(stateRef);
+  const targetTab = targetTabId
+    ? appState.tabs.find((t) => t.tabId === targetTabId)
+    : null;
+  const isAlreadyLoading = targetTab
+    ? Boolean(targetTab.loadingState?.isLoading)
+    : Boolean(appState.activeLoadingFile?.isLoading);
+
+  const manager = MultipleLoadingManager.getInstance();
+  const key = JSON.stringify(path);
+  const canon = getCanonicalPathFromDSPath(path);
+  const item = manager.getItem(key) || manager.getItemByCanonical(canon);
+  const isFileAlreadyReady = item && item.status === "ready";
+  const ramCache = !forceReopen
+    ? manager.getFirstPageCache(canon) || manager.getFirstPageCache(key)
+    : null;
+
+  const fileName = getFileNameFromDSPath(path);
+
+  if (!isAlreadyLoading && !ramCache) {
+    setActiveLoadingFile(
+      {
+        isLoading: true,
+        fileName,
+        dsPath: path,
+        percent: isFileAlreadyReady ? 100 : 0,
+        statusText: isFileAlreadyReady
+          ? "Opening table view... 100% completed"
+          : "Processing dataset with columnar engine...",
+      },
+      stateRef,
+      targetTabId
+    );
+  }
+
+  const prevCursor =
+    typeof document !== "undefined" && document.body
+      ? document.body.style.cursor
+      : "";
+  if (ramCache && typeof document !== "undefined" && document.body) {
+    document.body.style.cursor = "wait";
+  }
+
+  try {
+    manager.pause();
+    if (!ramCache) {
+      await startAppLoadingTimer(stateRef);
+    }
+    await replaceCurrentView(
+      path,
+      stateRef,
+      viewParams,
+      forceReopen,
+      targetTabId,
+      createdNewTab
+    );
+    if (
+      targetTabId != null &&
+      !mutableGet(stateRef).tabs.some((t) => t.tabId === targetTabId)
+    ) {
+      return;
+    }
+    const dv = await waitForDataView(stateRef, 8000, targetTabId);
+    if (dv && (!ramCache || ramCache.pageSize !== getDefaultPageSize())) {
+      try {
+        const vs = getTabViewState(mutableGet(stateRef), targetTabId);
+        if (vs && vs.baseSchema && (dv.tableRep || dv.rawData)) {
+          const pSize = getDefaultPageSize();
+          const tableName =
+            (vs.baseQuery as any)?._rep?.tableName || fileName;
+          const cachedTableRep = dv.tableRep
+            ? dv.tableRep.schema === dv.schema
+              ? dv.tableRep
+              : typeof (dv.tableRep as any).withSchema === "function"
+              ? (dv.tableRep as any).withSchema(dv.schema)
+              : dv.tableRep
+            : new reltab.TableRep(dv.schema, dv.rawData);
+          manager.setFirstPageCache(canon, {
+            tableName,
+            schema: dv.schema,
+            fullSchema: vs.baseSchema,
+            tableRep: cachedTableRep,
+            totalRowCount: dv.totalRowCount,
+            pageSize: pSize,
+            bufferPages: 3,
+            cachedAt: Date.now(),
+          });
+        }
+      } catch { }
+    }
+  } catch (err: any) {
+    console.error("[openDataSourcePath] Ingestion failed:", err?.stack || err);
+    const errMsg = err?.message || String(err);
+    try {
+      const mgr = manager as any;
+      if (typeof mgr.markError === "function") {
+        mgr.markError(path, errMsg);
+      } else {
+        const existing = mgr.getItem(key) || mgr.getItemByCanonical(canon);
+        if (existing) {
+          const errorItem = {
+            ...existing,
+            status: "error",
+            error: errMsg,
+            version: (existing.version || 0) + 1,
+          };
+          mgr.files.set(existing.key, errorItem);
+          const siblingKeys = mgr.canonicalMap?.get(existing.canonicalPath);
+          if (siblingKeys) {
+            for (const sKey of siblingKeys) {
+              const sib = mgr.files.get(sKey);
+              if (sib) {
+                mgr.files.set(sKey, {
+                  ...sib,
+                  status: "error",
+                  error: errMsg,
+                  version: (sib.version || 0) + 1,
+                });
+              }
+            }
+          }
+        } else {
+          mgr.files.set(key, {
+            key,
+            canonicalPath: canon,
+            dsPath: path,
+            dsc: null,
+            fileName,
+            status: "error",
+            error: errMsg,
+            percent: 0,
+            priority: 0,
+            addedTime: Date.now(),
+            version: 1,
+          });
+        }
+        mgr.activeItems?.delete(key);
+        if (typeof mgr.notify === "function") {
+          mgr.notify();
+        }
+      }
+    } catch (mErr) {
+      console.error(
+        "[openDataSourcePath] Error updating MultipleLoadingManager status:",
+        mErr
+      );
+    }
+    setActiveLoadingFile(
+      {
+        isLoading: false,
+        fileName,
+        dsPath: path,
+        percent: 0,
+        error: errMsg,
+      },
+      stateRef,
+      targetTabId
+    );
+  } finally {
+    if (ramCache && typeof document !== "undefined" && document.body) {
+      document.body.style.cursor = prevCursor || "default";
+    }
+    if (!ramCache) {
+      stopAppLoadingTimer(stateRef);
+    }
+    const curState = mutableGet(stateRef);
+    const curLoading =
+      targetTabId != null
+        ? curState.tabs.find((t) => t.tabId === targetTabId)?.loadingState
+        : curState.activeLoadingFile;
+    if (!curLoading?.error) {
+      setActiveLoadingFile(null, stateRef, targetTabId);
+    }
+    manager.resume();
+  }
+}
+
+export const openEmptyTab = async (
+  stateRef: StateRef<AppState>
+): Promise<string> => {
+  captureActiveGridState();
+  let createdTabId = "";
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const newTab = createTabEntry({
+      title: "New Tab",
+      lastActivatedAt: nextActivationTimestamp(st.tabs),
+    });
+    createdTabId = newTab.tabId;
+    const nextTabs = st.tabs.push(newTab);
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", newTab.tabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+  return createdTabId;
+};
+
+export const openTabForDataSource = async (
+  dsPath: DataSourcePath,
+  stateRef: StateRef<AppState>,
+  options?: {
+    viewParams?: ViewParams;
+    forceDuplicate?: boolean;
+    forceReopen?: boolean;
+  }
+): Promise<string> => {
+  const curState = mutableGet(stateRef);
+  const canon = normalizeCanonicalPath(getCanonicalPathFromDSPath(dsPath));
+  const key = JSON.stringify(dsPath);
+
+  if (!options?.forceDuplicate) {
+    const existing =
+      curState.tabs.find(
+        (t) =>
+          t.tabId === curState.activeTabId &&
+          t.canonicalPath != null &&
+          normalizeCanonicalPath(t.canonicalPath) === canon
+      ) ?? findTabByCanonicalPath(curState.tabs, canon);
+    if (existing) {
+      await switchTab(existing.tabId, stateRef);
+      if (options?.forceReopen) {
+        await openDataSourcePathInternal(
+          dsPath,
+          stateRef,
+          options?.viewParams,
+          existing.tabId,
+          true,
+          false
+        );
+      }
+      return existing.tabId;
+    }
+  }
+
+  captureActiveGridState();
+
+  let targetTabId = "";
+  let createdNewTab = false;
+  const title = getTabTitleFromDSPath(dsPath);
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const nowTs = nextActivationTimestamp(st.tabs);
+    const activeTab = st.activeTabId
+      ? st.tabs.find((t) => t.tabId === st.activeTabId)
+      : undefined;
+
+    if (
+      !options?.forceDuplicate &&
+      activeTab &&
+      activeTab.dsPath === null &&
+      activeTab.viewState === null &&
+      !activeTab.loadingState?.isLoading
+    ) {
+      targetTabId = activeTab.tabId;
+      createdNewTab = false;
+      const idx = st.tabs.findIndex((t) => t.tabId === targetTabId);
+      const updatedTab = activeTab
+        .set("title", title)
+        .set("dsPath", dsPath)
+        .set("canonicalPath", canon)
+        .set("lastActivatedAt", nowTs) as TabEntry;
+      const nextTabs = evictColdTabDataViews(
+        st.tabs.set(idx, updatedTab),
+        targetTabId,
+        MAX_HOT_TAB_DATAVIEWS
+      );
+      const nextState = st
+        .set("tabs", nextTabs)
+        .set("activeTabId", targetTabId) as AppState;
+      return syncActiveTabToAppState(nextState);
+    }
+
+    createdNewTab = true;
+    const newTab = createTabEntry({
+      title,
+      dsPath,
+      canonicalPath: canon,
+      viewState: null,
+      lastActivatedAt: nowTs,
+    });
+    targetTabId = newTab.tabId;
+
+    let nextTabs = st.tabs;
+    if (options?.forceDuplicate) {
+      const sourceIdx = st.activeTabId
+        ? st.tabs.findIndex(
+            (t) =>
+              t.tabId === st.activeTabId &&
+              t.canonicalPath != null &&
+              normalizeCanonicalPath(t.canonicalPath) === canon
+          )
+        : -1;
+      const matchingIdx =
+        sourceIdx >= 0
+          ? sourceIdx
+          : st.tabs.findIndex(
+              (t) =>
+                t.canonicalPath != null &&
+                normalizeCanonicalPath(t.canonicalPath) === canon
+            );
+      if (matchingIdx >= 0) {
+        nextTabs = st.tabs.insert(matchingIdx + 1, newTab);
+      } else {
+        nextTabs = st.tabs.push(newTab);
+      }
+    } else {
+      nextTabs = st.tabs.push(newTab);
+    }
+
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      targetTabId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", targetTabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+
+  const manager = MultipleLoadingManager.getInstance();
+  const ramCache =
+    manager.getFirstPageCache(canon) || manager.getFirstPageCache(key);
+  const item = manager.getItem(key) || manager.getItemByCanonical(canon);
+
+  if (!options?.forceReopen && !ramCache && item && item.status !== "ready") {
+    const fileName = getFileNameFromDSPath(dsPath);
+    setActiveLoadingFile(
+      {
+        isLoading: true,
+        fileName,
+        dsPath,
+        percent: item.percent ?? 0,
+        speedMBs: item.speedMBs,
+        etaSec: item.etaSec,
+        statusText: item.statusText || "Prioritizing loading...",
+      },
+      stateRef,
+      targetTabId
+    );
+    manager.prioritize(item.key, stateRef, targetTabId);
+    return targetTabId;
+  }
+
+  await openDataSourcePathInternal(
+    dsPath,
+    stateRef,
+    options?.viewParams,
+    targetTabId,
+    options?.forceReopen,
+    createdNewTab
+  );
+  return targetTabId;
+};
+
 export const openDataSourcePath = async (
   path: DataSourcePath,
   stateRef: StateRef<AppState>,
-  viewParams?: ViewParams
-): Promise<void> => {
-  const appState = mutableGet(stateRef);
-
-  const modifiedViewParams =
-    appState.viewState?.viewParams !== appState.viewState?.initialViewParams;
-
-  if (modifiedViewParams) {
-    setViewConfirmDialogOpen(true, path, stateRef);
-  } else {
-    const isAlreadyLoading =
-      appState.activeLoadingFile && appState.activeLoadingFile.isLoading;
-    const manager = MultipleLoadingManager.getInstance();
-    const key = JSON.stringify(path);
-    const canon = getCanonicalPathFromDSPath(path);
-    const item = manager.getItem(key) || manager.getItemByCanonical(canon);
-    const isFileAlreadyReady = item && item.status === "ready";
-    const ramCache = manager.getFirstPageCache(canon) || manager.getFirstPageCache(key);
-
-    const lastSeg = path.path[path.path.length - 1];
-    const fileName =
-      !lastSeg || lastSeg === "."
-        ? path.sourceId && typeof (path.sourceId as any).resourceId === "string"
-          ? (path.sourceId as any).resourceId.split(/[/\\]/).pop() || "dataset"
-          : "dataset"
-        : lastSeg;
-
-    if (!isAlreadyLoading && !ramCache) {
-      setActiveLoadingFile(
-        {
-          isLoading: true,
-          fileName,
-          dsPath: path,
-          percent: isFileAlreadyReady ? 100 : 0,
-          statusText: isFileAlreadyReady
-            ? "Opening table view... 100% completed"
-            : "Processing dataset with columnar engine...",
-        },
-        stateRef
-      );
-    }
-
-    const prevCursor =
-      typeof document !== "undefined" && document.body
-        ? document.body.style.cursor
-        : "";
-    if (ramCache && typeof document !== "undefined" && document.body) {
-      document.body.style.cursor = "wait";
-    }
-
-    try {
-      manager.pause();
-      if (!ramCache) {
-        await startAppLoadingTimer(stateRef);
-      }
-      await replaceCurrentView(path, stateRef, viewParams);
-      const dv = await waitForDataView(stateRef, 8000);
-      if (dv && (!ramCache || ramCache.pageSize !== getDefaultPageSize())) {
-        try {
-          const vs = mutableGet(stateRef).viewState;
-          if (vs && vs.baseSchema && (dv.tableRep || dv.rawData)) {
-            const pSize = getDefaultPageSize();
-            const tableName =
-              (vs.baseQuery as any)?._rep?.tableName || fileName;
-            const cachedTableRep = dv.tableRep
-              ? dv.tableRep.schema === dv.schema
-                ? dv.tableRep
-                : typeof (dv.tableRep as any).withSchema === "function"
-                ? (dv.tableRep as any).withSchema(dv.schema)
-                : dv.tableRep
-              : new reltab.TableRep(dv.schema, dv.rawData);
-            manager.setFirstPageCache(canon, {
-              tableName,
-              schema: dv.schema,
-              fullSchema: vs.baseSchema,
-              tableRep: cachedTableRep,
-              totalRowCount: dv.totalRowCount,
-              pageSize: pSize,
-              bufferPages: 3,
-              cachedAt: Date.now(),
-            });
-          }
-        } catch { }
-      }
-    } catch (err: any) {
-      console.error("[openDataSourcePath] Ingestion failed:", err?.stack || err);
-      const errMsg = err?.message || String(err);
-      try {
-        const mgr = manager as any;
-        if (typeof mgr.markError === "function") {
-          mgr.markError(path, errMsg);
-        } else {
-          const existing = mgr.getItem(key) || mgr.getItemByCanonical(canon);
-          if (existing) {
-            const errorItem = {
-              ...existing,
-              status: "error",
-              error: errMsg,
-              version: (existing.version || 0) + 1,
-            };
-            mgr.files.set(existing.key, errorItem);
-            const siblingKeys = mgr.canonicalMap?.get(existing.canonicalPath);
-            if (siblingKeys) {
-              for (const sKey of siblingKeys) {
-                const sib = mgr.files.get(sKey);
-                if (sib) {
-                  mgr.files.set(sKey, {
-                    ...sib,
-                    status: "error",
-                    error: errMsg,
-                    version: (sib.version || 0) + 1,
-                  });
-                }
-              }
-            }
-          } else {
-            mgr.files.set(key, {
-              key,
-              canonicalPath: canon,
-              dsPath: path,
-              dsc: null,
-              fileName,
-              status: "error",
-              error: errMsg,
-              percent: 0,
-              priority: 0,
-              addedTime: Date.now(),
-              version: 1,
-            });
-          }
-          mgr.activeItems?.delete(key);
-          if (typeof mgr.notify === "function") {
-            mgr.notify();
-          }
-        }
-      } catch (mErr) {
-        console.error("[openDataSourcePath] Error updating MultipleLoadingManager status:", mErr);
-      }
-      setActiveLoadingFile(
-        {
-          isLoading: false,
-          fileName,
-          dsPath: path,
-          percent: 0,
-          error: errMsg,
-        },
-        stateRef
-      );
-    } finally {
-      if (ramCache && typeof document !== "undefined" && document.body) {
-        document.body.style.cursor = prevCursor || "default";
-      }
-      if (!ramCache) {
-        stopAppLoadingTimer(stateRef);
-      }
-      const cur = mutableGet(stateRef).activeLoadingFile;
-      if (!cur?.error) {
-        setActiveLoadingFile(null, stateRef);
-      }
-      manager.resume();
-    }
+  viewParams?: ViewParams,
+  options?: {
+    targetTabId?: string;
+    forceDuplicate?: boolean;
+    forceReopen?: boolean;
   }
+): Promise<void> => {
+  if (options?.targetTabId) {
+    await openDataSourcePathInternal(
+      path,
+      stateRef,
+      viewParams,
+      options.targetTabId,
+      options?.forceReopen,
+      false
+    );
+    return;
+  }
+  await openTabForDataSource(path, stateRef, {
+    viewParams,
+    forceDuplicate: options?.forceDuplicate,
+    forceReopen: options?.forceReopen,
+  });
 };
 
-// helper to hoist a ViewParams => ViewParams fn to an AppState => AppState
-// Always resets the viewport
-const vpUpdate =
-  (f: (vp: ViewParams) => ViewParams) =>
-    (s: AppState): AppState => {
-      let nextState = s.updateIn(["viewState", "viewParams"], (vpu: unknown) =>
-        f(vpu as ViewParams)
-      ) as AppState;
-      if (nextState.viewState) {
-        nextState = nextState.update("viewState", (vs) =>
-          vs!.set("currentPage", 1)
-        ) as AppState;
+export const switchTab = async (
+  tabId: string,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  captureActiveGridState();
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const idx = st.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) {
+      return st;
+    }
+    const targetTab = st.tabs.get(idx)!;
+    const nextTs = nextActivationTimestamp(st.tabs);
+    const updatedTab = targetTab.set("lastActivatedAt", nextTs) as TabEntry;
+    let nextTabs = st.tabs.set(idx, updatedTab);
+    if (st.activeTabId === tabId) {
+      return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+    }
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      tabId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", tabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+};
+
+export const closeTab = async (
+  tabId: string,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  try {
+    MultipleLoadingManager.getInstance().unregisterPendingTabOpen(tabId);
+  } catch {}
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const idx = st.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) {
+      return st;
+    }
+    stopTabLoadingTimer(st.tabs.get(idx));
+    const nextActiveId = computeNextActiveTabAfterClose(
+      st.tabs,
+      tabId,
+      st.activeTabId
+    );
+    let nextTabs = st.tabs.remove(idx);
+
+    if (nextTabs.isEmpty() || nextActiveId === null) {
+      let next = st
+        .set("tabs", Immutable.List<TabEntry>())
+        .set("activeTabId", null)
+        .set("viewState", null)
+        .set("activeLoadingFile", null)
+        .set("regexDialogOpen", false)
+        .set("parseTargetCol", null)
+        .set("windowTitle", "Pulex") as AppState;
+      if (st.activity === "Parse") {
+        next = next.set("activity", "None") as AppState;
       }
-      return nextState;
+      return next;
+    }
+
+    const activeIdx = nextTabs.findIndex((t) => t.tabId === nextActiveId);
+    if (activeIdx >= 0) {
+      const nextActiveTab = nextTabs.get(activeIdx)!;
+      nextTabs = nextTabs.set(
+        activeIdx,
+        nextActiveTab.set(
+          "lastActivatedAt",
+          nextActivationTimestamp(nextTabs)
+        ) as TabEntry
+      );
+    }
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      nextActiveId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", nextActiveId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+};
+
+export const closeOtherTabs = async (
+  keepTabId: string,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const cur = mutableGet(stateRef);
+  const manager = MultipleLoadingManager.getInstance();
+  cur.tabs.forEach((t) => {
+    if (t.tabId !== keepTabId) {
+      try {
+        manager.unregisterPendingTabOpen(t.tabId);
+      } catch {}
+    }
+  });
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const keepTab = st.tabs.find((t) => t.tabId === keepTabId);
+    if (!keepTab) {
+      return st;
+    }
+    st.tabs.forEach((t) => {
+      if (t.tabId !== keepTabId) {
+        stopTabLoadingTimer(t);
+      }
+    });
+    const updatedKeep = keepTab.set(
+      "lastActivatedAt",
+      nextActivationTimestamp(st.tabs)
+    ) as TabEntry;
+    const nextState = st
+      .set("tabs", Immutable.List([updatedKeep]))
+      .set("activeTabId", keepTabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+};
+
+export const closeTabsToRight = async (
+  tabId: string,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const cur = mutableGet(stateRef);
+  const curIdx = cur.tabs.findIndex((t) => t.tabId === tabId);
+  if (curIdx >= 0) {
+    const manager = MultipleLoadingManager.getInstance();
+    cur.tabs.slice(curIdx + 1).forEach((t) => {
+      try {
+        manager.unregisterPendingTabOpen(t.tabId);
+      } catch {}
+    });
+  }
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const idx = st.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0 || idx >= st.tabs.size - 1) {
+      return st;
+    }
+    st.tabs.slice(idx + 1).forEach((t) => {
+      stopTabLoadingTimer(t);
+    });
+    const nextTabs = st.tabs.slice(0, idx + 1) as Immutable.List<TabEntry>;
+    const activeSurvives =
+      st.activeTabId != null &&
+      nextTabs.some((t) => t.tabId === st.activeTabId);
+    const nextActiveId = activeSurvives ? st.activeTabId : tabId;
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", nextActiveId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+};
+
+export const duplicateTab = async (
+  tabId: string,
+  stateRef: StateRef<AppState>
+): Promise<string | null> => {
+  captureActiveGridState();
+  let dupTabId: string | null = null;
+  let pendingSourceDsPath: DataSourcePath | null = null;
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const idx = st.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) {
+      return st;
+    }
+    const sourceTab = st.tabs.get(idx)!;
+    let clonedVs: ViewState | null = null;
+    if (sourceTab.viewState) {
+      const sv = sourceTab.viewState;
+      clonedVs = new ViewState({
+        dbc: sv.dbc,
+        dsPath: sv.dsPath,
+        baseQuery: sv.baseQuery,
+        baseSchema: sv.baseSchema,
+        viewParams: sv.viewParams,
+        initialViewParams: sv.initialViewParams,
+        loadingTimer: new Timer(),
+        viewportTop: sv.viewportTop,
+        viewportBottom: sv.viewportBottom,
+        queryView: sv.queryView,
+        dataView: sv.dataView,
+        delayedCalcMode: sv.delayedCalcMode,
+        currentPage: sv.currentPage,
+        pageSize: sv.pageSize,
+        queryError: sv.queryError,
+      });
+    } else if (sourceTab.dsPath) {
+      pendingSourceDsPath = sourceTab.dsPath;
+    }
+
+    const dupTab = createTabEntry({
+      title: sourceTab.title,
+      dsPath: sourceTab.dsPath,
+      canonicalPath: sourceTab.canonicalPath,
+      viewState: clonedVs,
+      uiState: {
+        filterOpen: sourceTab.uiState.filterOpen,
+        filterDraftSql: sourceTab.uiState.filterDraftSql,
+        expandedEvent: null,
+        regexDialogOpen: false,
+        parseTargetCol: null,
+        scrollTop: sourceTab.uiState.scrollTop,
+        scrollLeft: sourceTab.uiState.scrollLeft,
+        activeRow: sourceTab.uiState.activeRow,
+        activeCol: sourceTab.uiState.activeCol,
+      },
+      lastActivatedAt: nextActivationTimestamp(st.tabs),
+    });
+    dupTabId = dupTab.tabId;
+
+    let nextTabs = st.tabs.insert(idx + 1, dupTab);
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      dupTab.tabId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", dupTab.tabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+
+  if (dupTabId && pendingSourceDsPath) {
+    await openDataSourcePath(pendingSourceDsPath, stateRef, undefined, {
+      targetTabId: dupTabId,
+    });
+  }
+  return dupTabId;
+};
+
+export const reorderTab = (
+  fromIndex: number,
+  toIndex: number,
+  stateRef: StateRef<AppState>
+): void => {
+  update(stateRef, (st: AppState): AppState => {
+    const size = st.tabs.size;
+    if (
+      fromIndex < 0 ||
+      fromIndex >= size ||
+      toIndex < 0 ||
+      toIndex >= size ||
+      fromIndex === toIndex
+    ) {
+      return st;
+    }
+    const movingTab = st.tabs.get(fromIndex);
+    if (!movingTab) {
+      return st;
+    }
+    const without = st.tabs.remove(fromIndex);
+    const nextTabs = without.insert(toIndex, movingTab);
+    return st.set("tabs", nextTabs) as AppState;
+  });
+};
+
+export const closeTabsForCanonicalPaths = async (
+  canonicalPaths: string[],
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const normalizedSet = new Set(
+    (canonicalPaths || [])
+      .filter((p) => typeof p === "string" && p.trim().length > 0)
+      .map((p) => normalizeCanonicalPath(p))
+  );
+  if (normalizedSet.size === 0) {
+    return;
+  }
+
+  const cur = mutableGet(stateRef);
+  const manager = MultipleLoadingManager.getInstance();
+  cur.tabs.forEach((t) => {
+    if (
+      t.canonicalPath &&
+      normalizedSet.has(normalizeCanonicalPath(t.canonicalPath))
+    ) {
+      try {
+        manager.unregisterPendingTabOpen(t.tabId);
+      } catch {}
+    }
+  });
+
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    if (st.tabs.isEmpty()) {
+      if (st.activeTabId === null && st.viewState?.dsPath) {
+        const curCanon = normalizeCanonicalPath(
+          getCanonicalPathFromDSPath(st.viewState.dsPath)
+        );
+        if (normalizedSet.has(curCanon)) {
+          stopViewStateLoadingTimer(st.viewState);
+          return st.set("viewState", null) as AppState;
+        }
+      }
+      return st;
+    }
+
+    const activeIdxBefore = st.activeTabId
+      ? st.tabs.findIndex((t) => t.tabId === st.activeTabId)
+      : -1;
+    const survivingTabs = st.tabs.filter((t) => {
+      const shouldClose =
+        t.canonicalPath != null &&
+        normalizedSet.has(normalizeCanonicalPath(t.canonicalPath));
+      if (shouldClose) {
+        stopTabLoadingTimer(t);
+      }
+      return !shouldClose;
+    }) as Immutable.List<TabEntry>;
+
+    if (survivingTabs.size === st.tabs.size) {
+      return st;
+    }
+
+    if (survivingTabs.isEmpty()) {
+      let next = st
+        .set("tabs", Immutable.List<TabEntry>())
+        .set("activeTabId", null)
+        .set("viewState", null)
+        .set("activeLoadingFile", null)
+        .set("regexDialogOpen", false)
+        .set("parseTargetCol", null)
+        .set("windowTitle", "Pulex") as AppState;
+      if (st.activity === "Parse") {
+        next = next.set("activity", "None") as AppState;
+      }
+      return next;
+    }
+
+    const activeSurvived =
+      st.activeTabId != null &&
+      survivingTabs.some((t) => t.tabId === st.activeTabId);
+
+    let nextActiveId = st.activeTabId;
+    let nextTabs = survivingTabs;
+    if (!activeSurvived) {
+      let chosenTab: TabEntry | undefined;
+      if (activeIdxBefore >= 0) {
+        for (let i = activeIdxBefore + 1; i < st.tabs.size; i++) {
+          const cand = st.tabs.get(i);
+          if (cand && survivingTabs.some((s) => s.tabId === cand.tabId)) {
+            chosenTab = cand;
+            break;
+          }
+        }
+        if (!chosenTab) {
+          for (let i = activeIdxBefore - 1; i >= 0; i--) {
+            const cand = st.tabs.get(i);
+            if (cand && survivingTabs.some((s) => s.tabId === cand.tabId)) {
+              chosenTab = cand;
+              break;
+            }
+          }
+        }
+      }
+      chosenTab = chosenTab || survivingTabs.get(0);
+      nextActiveId = chosenTab ? chosenTab.tabId : null;
+      if (nextActiveId != null) {
+        const cIdx = nextTabs.findIndex((t) => t.tabId === nextActiveId);
+        if (cIdx >= 0) {
+          nextTabs = nextTabs.set(
+            cIdx,
+            nextTabs
+              .get(cIdx)!
+              .set(
+                "lastActivatedAt",
+                nextActivationTimestamp(nextTabs)
+              ) as TabEntry
+          );
+        }
+      }
+    }
+
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      nextActiveId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", nextActiveId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+};
+
+export const updateTabUiState = (
+  tabId: string,
+  patch: Partial<TabUiState>,
+  stateRef: StateRef<AppState>
+): void => {
+  update(stateRef, (st: AppState): AppState => {
+    const idx = st.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) {
+      return st;
+    }
+    const curTab = st.tabs.get(idx)!;
+    const nextUiState: TabUiState = {
+      ...curTab.uiState,
+      ...patch,
     };
+    const nextTabs = st.tabs.set(
+      idx,
+      curTab.set("uiState", nextUiState) as TabEntry
+    );
+    const nextState = st.set("tabs", nextTabs) as AppState;
+    if (tabId === st.activeTabId) {
+      return syncActiveTabToAppState(nextState);
+    }
+    return nextState;
+  });
+};
+
+// Helpers to hoist ViewState / ViewParams updaters to AppState => AppState
+export const vsUpdate =
+  (f: (vs: ViewState) => ViewState | null) =>
+  (s: AppState): AppState =>
+    applyTabViewStateUpdate(s, s.activeTabId, f);
+
+// Always resets the viewport page to 1
+export const vpUpdate =
+  (f: (vp: ViewParams) => ViewParams) =>
+  (s: AppState): AppState =>
+    applyTabViewStateUpdate(s, s.activeTabId, (vs) => {
+      const nextVp = f(vs.viewParams);
+      if (nextVp === vs.viewParams) {
+        return vs;
+      }
+      return vs.set("viewParams", nextVp).set("currentPage", 1) as ViewState;
+    });
 
 export function setDisplayColumns(
   columns: string[],
@@ -909,7 +1787,8 @@ export const toggleShown = (
   stateRef: StateRef<AppState>
 ): void => {
   const curState = mutableGet(stateRef);
-  const currentCols = curState.viewState?.viewParams?.displayColumns || [];
+  const vs = getTabViewState(curState);
+  const currentCols = vs?.viewParams?.displayColumns || [];
   const isCurrentlyShown = currentCols.includes(cid);
   if (!isCurrentlyShown && currentCols.length >= MAX_VISIBLE_DISPLAY_COLS) {
     showMaxDisplayColsToast();
@@ -928,7 +1807,7 @@ export const toggleShown = (
 };
 export const toggleAllShown = (stateRef: StateRef<AppState>): void => {
   const curState = mutableGet(stateRef);
-  const vs = curState.viewState;
+  const vs = getTabViewState(curState);
   if (!vs) return;
   const schema = vs.baseSchema;
   const viewParams = vs.viewParams;
@@ -1107,14 +1986,16 @@ export const setColumnOrder = (
   stateRef: StateRef<AppState>
 ) => {
   const clamped = clampDisplayColumns(displayColumns, true);
-  update(stateRef, (s: AppState): AppState => {
-    if (!s.viewState) return s;
-    const nextVP = s.viewState.viewParams.set(
-      "displayColumns",
-      clamped
-    ) as ViewParams;
-    return s.update("viewState", (vs) => vs!.set("viewParams", nextVP)) as AppState;
-  });
+  update(
+    stateRef,
+    vsUpdate((vs) => {
+      const nextVP = vs.viewParams.set(
+        "displayColumns",
+        clamped
+      ) as ViewParams;
+      return vs.set("viewParams", nextVP) as ViewState;
+    })
+  );
 };
 
 export const openPath = (path: Path, stateRef: StateRef<AppState>) => {
@@ -1150,12 +2031,10 @@ export const updateViewport = (
 ) => {
   update(
     stateRef,
-    (st) =>
-      st.update(
-        "viewState",
-        (vs) =>
-          vs!.set("viewportTop", top).set("viewportBottom", bottom) as ViewState
-      ) as AppState
+    vsUpdate(
+      (vs) =>
+        vs.set("viewportTop", top).set("viewportBottom", bottom) as ViewState
+    )
   );
 };
 
@@ -1165,21 +2044,19 @@ export const setPage = (
 ) => {
   update(
     stateRef,
-    (st) =>
-      st.update("viewState", (vs) => {
-        if (!vs) return vs;
-        const totalRows = vs.queryView?.rowCount ?? 0;
-        const totalPages = Math.max(1, Math.ceil(totalRows / vs.pageSize));
-        const targetPage = Math.min(Math.max(1, page), totalPages);
-        let nextVs = vs.set("currentPage", targetPage) as ViewState;
-        if (nextVs.dataView) {
-          nextVs = nextVs.set(
-            "dataView",
-            nextVs.dataView.withPage(targetPage)
-          ) as ViewState;
-        }
-        return nextVs;
-      }) as AppState
+    vsUpdate((vs) => {
+      const totalRows = vs.queryView?.rowCount ?? 0;
+      const totalPages = Math.max(1, Math.ceil(totalRows / vs.pageSize));
+      const targetPage = Math.min(Math.max(1, page), totalPages);
+      let nextVs = vs.set("currentPage", targetPage) as ViewState;
+      if (nextVs.dataView) {
+        nextVs = nextVs.set(
+          "dataView",
+          nextVs.dataView.withPage(targetPage)
+        ) as ViewState;
+      }
+      return nextVs;
+    })
   );
 };
 
@@ -1191,12 +2068,9 @@ export const setPageSize = (
   setDefaultPageSize(validSize);
   update(
     stateRef,
-    (st) =>
-      st.update("viewState", (vs) => {
-        if (!vs) return vs;
-        let nextVs = vs.set("pageSize", validSize).set("currentPage", 1) as ViewState;
-        return nextVs;
-      }) as AppState
+    vsUpdate(
+      (vs) => vs.set("pageSize", validSize).set("currentPage", 1) as ViewState
+    )
   );
   try {
     MultipleLoadingManager.getInstance().rewarmAllReadyCaches(validSize);
@@ -1214,9 +2088,36 @@ export const setIngestProgress = (
 
 export const setActiveLoadingFile = (
   info: ActiveLoadingFileInfo | null,
-  stateRef: StateRef<AppState>
+  stateRef: StateRef<AppState>,
+  targetTabId?: string | null
 ) => {
-  update(stateRef, (st) => st.set("activeLoadingFile", info) as AppState);
+  update(stateRef, (st): AppState => {
+    if (targetTabId !== undefined && targetTabId !== null) {
+      const idx = st.tabs.findIndex((t) => t.tabId === targetTabId);
+      if (idx < 0) {
+        return st;
+      }
+      const curTab = st.tabs.get(idx)!;
+      const nextTabs = st.tabs.set(
+        idx,
+        curTab.set("loadingState", info) as TabEntry
+      );
+      return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+    }
+    if (st.activeTabId != null && !st.tabs.isEmpty()) {
+      const idx = st.tabs.findIndex((t) => t.tabId === st.activeTabId);
+      if (idx < 0) {
+        return st;
+      }
+      const curTab = st.tabs.get(idx)!;
+      const nextTabs = st.tabs.set(
+        idx,
+        curTab.set("loadingState", info) as TabEntry
+      );
+      return syncActiveTabToAppState(st.set("tabs", nextTabs) as AppState);
+    }
+    return st.set("activeLoadingFile", info) as AppState;
+  });
 };
 
 export const setDefaultFormatOptions = (
@@ -1289,20 +2190,6 @@ export const setExportPath = (
   stateRef: StateRef<AppState>
 ) => {
   update(stateRef, (s) => s.set("exportPath", exportPath));
-};
-
-export const setViewConfirmDialogOpen = (
-  openState: boolean,
-  path: DataSourcePath | null,
-  stateRef: StateRef<AppState>
-) => {
-  update(
-    stateRef,
-    (s) =>
-      s
-        .set("viewConfirmDialogOpen", openState)
-        .set("viewConfirmSourcePath", path) as AppState
-  );
 };
 
 export const setExportProgress = (
@@ -1396,7 +2283,7 @@ export const addFilterRuleWithOp = (
   stateRef: StateRef<AppState>
 ): reltab.FilterExp => {
   const appState = mutableGet(stateRef);
-  const prevFE = appState.viewState?.viewParams?.filterExp;
+  const prevFE = getTabViewState(appState)?.viewParams?.filterExp;
   const nextFE = appendFilterRuleWithOpToExp(prevFE, colId, op, val);
   if (nextFE !== prevFE) {
     setFilter(nextFE, stateRef);
@@ -1438,7 +2325,7 @@ export const addTimeBracketFilter = (
   stateRef: StateRef<AppState>
 ): reltab.FilterExp => {
   const appState = mutableGet(stateRef);
-  const prevFE = appState.viewState?.viewParams?.filterExp;
+  const prevFE = getTabViewState(appState)?.viewParams?.filterExp;
   const nextFE = appendTimeBracketToExp(prevFE, colId, startStr, endStr);
   if (nextFE !== prevFE) {
     setFilter(nextFE, stateRef);
@@ -1467,7 +2354,7 @@ export const setHistogramBrushFilter = (
   let baseFE: FilterExp;
   if (range !== null) {
     const appState = mutableGet(stateRef);
-    const prevFE = appState.viewState.viewParams.filterExp;
+    const prevFE = getTabViewState(appState)?.viewParams?.filterExp;
     // ensure that prevFE is either null or a top-level "AND" operator:
     if (prevFE != null) {
       if (prevFE.op !== "AND") {
@@ -1510,28 +2397,27 @@ export const setHistogramBrushRange = (
   if (range !== null) {
     update(
       stateRef,
-      (st: AppState): AppState =>
-        st.updateIn(["viewState", "queryView"], (qvu: unknown) => {
-          const oldQueryView = qvu as QueryView;
-          if (!oldQueryView || !oldQueryView.histoMap) {
-            return qvu;
-          }
-          const oldHistData = oldQueryView.histoMap[colId];
-          if (!oldHistData) {
-            return qvu;
-          }
-          const newHistData: NumericColumnHistogramData = {
-            ...oldHistData,
-            brushMinVal: range[0],
-            brushMaxVal: range[1],
-          };
-          const newHistoMap = {
-            ...oldQueryView.histoMap,
-            [colId]: newHistData,
-          };
-          const newQueryView = oldQueryView.set("histoMap", newHistoMap);
-          return newQueryView;
-        }) as AppState
+      vsUpdate((vs) => {
+        const oldQueryView = vs.queryView;
+        if (!oldQueryView || !oldQueryView.histoMap) {
+          return vs;
+        }
+        const oldHistData = oldQueryView.histoMap[colId];
+        if (!oldHistData) {
+          return vs;
+        }
+        const newHistData: NumericColumnHistogramData = {
+          ...oldHistData,
+          brushMinVal: range[0],
+          brushMaxVal: range[1],
+        };
+        const newHistoMap = {
+          ...oldQueryView.histoMap,
+          [colId]: newHistData,
+        };
+        const newQueryView = oldQueryView.set("histoMap", newHistoMap);
+        return vs.set("queryView", newQueryView) as ViewState;
+      })
     );
   }
 };
@@ -1544,6 +2430,31 @@ export const setRegexDialogOpen = (
   update(
     stateRef,
     (st: AppState): AppState => {
+      if (st.activeTabId != null && !st.tabs.isEmpty()) {
+        const idx = st.tabs.findIndex((t) => t.tabId === st.activeTabId);
+        if (idx >= 0) {
+          const curTab = st.tabs.get(idx)!;
+          const nextUi: TabUiState = {
+            ...curTab.uiState,
+            regexDialogOpen: open,
+            parseTargetCol: open
+              ? targetCol !== undefined
+                ? targetCol
+                : curTab.uiState.parseTargetCol
+              : null,
+          };
+          let next = st.set(
+            "tabs",
+            st.tabs.set(idx, curTab.set("uiState", nextUi) as TabEntry)
+          ) as AppState;
+          if (open) {
+            next = next.set("activity", "Parse") as AppState;
+          } else if (st.activity === "Parse") {
+            next = next.set("activity", "None") as AppState;
+          }
+          return syncActiveTabToAppState(next);
+        }
+      }
       let next = st.set("regexDialogOpen", open) as AppState;
       if (open) {
         next = next.set("activity", "Parse") as AppState;
@@ -1619,7 +2530,8 @@ export const applyColumnExtraction = async (
   stateRef: StateRef<AppState>
 ): Promise<void> => {
   const appState = mutableGet(stateRef);
-  const viewState = appState.viewState;
+  const targetTabId = appState.activeTabId;
+  const viewState = getTabViewState(appState, targetTabId);
   if (!viewState || !viewState.dbc) {
     return;
   }
@@ -1774,11 +2686,40 @@ export const applyColumnExtraction = async (
     .set("baseSchema", newBaseSchema)
     .set("viewParams", nextViewParams)
     .set("initialViewParams", nextViewParams)
+    .set("queryView", null)
     .set("dataView", null);
 
   await awaitableUpdate_(
     stateRef,
     (st: AppState): AppState => {
+      if (targetTabId != null) {
+        const idx = st.tabs.findIndex((t) => t.tabId === targetTabId);
+        if (idx < 0) {
+          return st;
+        }
+        let next = applyTabViewStateUpdate(
+          st,
+          targetTabId,
+          () => nextViewState
+        );
+        if (st.activity !== "Parse") {
+          const curTab = next.tabs.get(idx);
+          if (curTab && curTab.uiState.regexDialogOpen) {
+            const nextUi: TabUiState = {
+              ...curTab.uiState,
+              regexDialogOpen: false,
+            };
+            next = next.set(
+              "tabs",
+              next.tabs.set(idx, curTab.set("uiState", nextUi) as TabEntry)
+            ) as AppState;
+            if (next.activeTabId === targetTabId) {
+              next = syncActiveTabToAppState(next);
+            }
+          }
+        }
+        return next;
+      }
       let next = st.set("viewState", nextViewState) as AppState;
       if (st.activity !== "Parse") {
         next = next.set("regexDialogOpen", false) as AppState;
@@ -1859,7 +2800,7 @@ export const applyRegexExtraction = async (
   customNames?: string[]
 ): Promise<void> => {
   const appState = mutableGet(stateRef);
-  const viewState = appState.viewState;
+  const viewState = getTabViewState(appState);
   const baseSchema = viewState?.baseSchema;
 
   let maxStrIdx = 0;
@@ -1919,21 +2860,26 @@ export const setColumnDisplayName = (
   const trimmed = newDisplayName.trim();
   if (!trimmed) return;
 
-  update(stateRef, (appState: AppState): AppState => {
-    const vs = appState.viewState;
-    if (!vs || !vs.baseSchema) return appState;
+  update(
+    stateRef,
+    vsUpdate((vs) => {
+      if (!vs.baseSchema) return vs;
 
-    const nextBaseSchema = vs.baseSchema.withDisplayName(colId, trimmed);
-    let nextVs = vs.set("baseSchema", nextBaseSchema) as ViewState;
+      const nextBaseSchema = vs.baseSchema.withDisplayName(colId, trimmed);
+      let nextVs = vs.set("baseSchema", nextBaseSchema) as ViewState;
 
-    if (vs.dataView && vs.dataView.schema) {
-      const nextDataSchema = vs.dataView.schema.withDisplayName(colId, trimmed);
-      const nextDataView = vs.dataView.withSchema(nextDataSchema);
-      nextVs = nextVs.set("dataView", nextDataView) as ViewState;
-    }
+      if (vs.dataView && vs.dataView.schema) {
+        const nextDataSchema = vs.dataView.schema.withDisplayName(
+          colId,
+          trimmed
+        );
+        const nextDataView = vs.dataView.withSchema(nextDataSchema);
+        nextVs = nextVs.set("dataView", nextDataView) as ViewState;
+      }
 
-    return appState.set("viewState", nextVs) as AppState;
-  });
+      return nextVs;
+    })
+  );
 };
 
 export { setDefaultPageSize, getDefaultPageSize };

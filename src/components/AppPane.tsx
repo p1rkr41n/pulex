@@ -1,9 +1,11 @@
 import * as React from "react";
 import { default as ReactDefault, useEffect, useRef, useCallback } from "react";
+import * as Immutable from "immutable";
 import _ from "lodash";
 import { ActivityBar } from "./ActivityBar";
 import { PivotSidebar } from "./PivotSidebar";
 import { SettingsMenu } from "./SettingsMenu";
+import { TabBar } from "./TabBar";
 import { getHostBridge } from "host-bridge";
 import { DataSourceSidebar } from "./DataSourceSidebar";
 import { DndProvider } from "react-dnd";
@@ -33,6 +35,7 @@ import {
   subscribeAboutDialog,
 } from "../appCommands";
 import { GridPane, OpenURLFn } from "./GridPane";
+import { DataGridScrollController } from "./DataGrid";
 import { EventDetailSidebar } from "./EventDetailSidebar";
 import { DataRow } from "../PagedDataView";
 import { Footer, FooterControl } from "./Footer";
@@ -55,11 +58,26 @@ import {
   ParquetExportOptions,
   defaultParquetExportOptions,
 } from "../AppState";
+import {
+  AppStateWithTabs,
+  ExpandedEventState,
+  TabEntry,
+  TabUiState,
+  registerActiveGridCapturer,
+} from "../tabManager";
+import { getCanonicalPathFromDSPath } from "../MultipleLoadingManager";
+import { ViewState } from "../ViewState";
 import * as oneref from "oneref";
 import { useState } from "react";
 import { Activity } from "./defs";
 import { mutableGet, StateRef } from "oneref";
-import { DataSourcePath, FilterExp, ReltabConnection, resolvePath } from "reltab";
+import {
+  DataSourcePath,
+  FilterExp,
+  ReltabConnection,
+  resolvePath,
+  safeJsonReplacer,
+} from "reltab";
 import { useDeepCompareEffect } from "use-deep-compare";
 import { Timer } from "../Timer";
 import { SimpleClipboard } from "./SimpleClipboard";
@@ -70,13 +88,7 @@ import { SelectionChangeData } from "./SelectionChangeData";
  * top level application pane
  */
 
-export type NewWindowFn = (
-  path: DataSourcePath,
-  stateRef: StateRef<AppState>
-) => void;
-
 export interface AppPaneBaseProps {
-  newWindow: NewWindowFn;
   openURL: OpenURLFn;
   showDataSources?: boolean;
   clipboard: SimpleClipboard;
@@ -95,31 +107,87 @@ export interface AppPaneBaseProps {
 
 export type AppPaneProps = AppPaneBaseProps & oneref.StateRefProps<AppState>;
 
+interface AppPaneTabActionsApi {
+  updateTabUiState?: (
+    tabId: string,
+    patch: Partial<TabUiState>,
+    stateRef: StateRef<AppState>
+  ) => void;
+  reopenCurrentView?: (
+    stateRef: StateRef<AppState>,
+    targetTabId?: string | null
+  ) => Promise<void>;
+}
+
+const tabActions = actions as unknown as AppPaneTabActionsApi;
+
+function getTabsFromAppState(st: AppState): Immutable.List<TabEntry> {
+  const typed = st as unknown as AppStateWithTabs;
+  if (Immutable.List.isList(typed.tabs)) {
+    return typed.tabs as Immutable.List<TabEntry>;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.("tabs");
+  return Immutable.List.isList(raw)
+    ? (raw as Immutable.List<TabEntry>)
+    : Immutable.List<TabEntry>();
+}
+
+function getActiveTabIdFromAppState(st: AppState): string | null {
+  const typed = st as unknown as AppStateWithTabs;
+  if (typed.activeTabId !== undefined) {
+    return typed.activeTabId;
+  }
+  const raw = (st as unknown as { get?: (k: string) => unknown }).get?.(
+    "activeTabId"
+  );
+  return typeof raw === "string" ? raw : null;
+}
+
+function getActiveViewStateFromState(st: AppState): ViewState | null {
+  const activeTabId = getActiveTabIdFromAppState(st);
+  if (activeTabId) {
+    const activeTab = getTabsFromAppState(st).find(
+      (t) => t.tabId === activeTabId
+    );
+    if (activeTab) {
+      return activeTab.viewState;
+    }
+  }
+  return st.viewState;
+}
+
+function getCanonicalPathForView(
+  dsPathVal: DataSourcePath | null | undefined
+): string {
+  if (!dsPathVal) return "__unknown__";
+  return getCanonicalPathFromDSPath(dsPathVal) || JSON.stringify(dsPathVal);
+}
+
+function computeQuerySignature(vs: ViewState | null | undefined): string {
+  if (!vs) return "";
+  try {
+    const baseQ = vs.baseQuery
+      ? JSON.stringify(vs.baseQuery, safeJsonReplacer)
+      : "";
+    const fExp = vs.viewParams?.filterExp
+      ? JSON.stringify(vs.viewParams.filterExp, safeJsonReplacer)
+      : "";
+    const omni = vs.viewParams?.omniSearch || "";
+    const sort = vs.viewParams?.sortKey
+      ? JSON.stringify(vs.viewParams.sortKey)
+      : "";
+    return `${baseQ}|${fExp}|${omni}|${sort}`;
+  } catch {
+    return String(vs.baseQuery || "");
+  }
+}
+
 const handleExportBeginDialogClose = (stateRef: StateRef<AppState>) => {
   actions.setExportBeginDialogOpen(false, stateRef);
 };
 
 const handleExportProgressDialogClose = (stateRef: StateRef<AppState>) => {
   actions.setExportProgressDialogOpen(false, "", stateRef);
-};
-
-const handleViewConfirmDialogReplace = async (stateRef: StateRef<AppState>) => {
-  const appState = mutableGet(stateRef);
-  actions.setViewConfirmDialogOpen(false, null, stateRef);
-  actions.replaceCurrentView(appState.viewConfirmSourcePath!, stateRef);
-};
-
-const handleViewConfirmDialogNewWindow = (
-  newWindow: NewWindowFn,
-  stateRef: StateRef<AppState>
-) => {
-  const appState = mutableGet(stateRef);
-  actions.setViewConfirmDialogOpen(false, null, stateRef);
-  newWindow(appState.viewConfirmSourcePath!, stateRef);
-};
-
-const handleViewConfirmDialogClose = (stateRef: StateRef<AppState>) => {
-  actions.setViewConfirmDialogOpen(false, null, stateRef);
 };
 
 type ExportDialogProps = oneref.StateRefProps<AppState>;
@@ -367,53 +435,18 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
   );
 };
 
-interface ViewConfirmDialogBaseProps {
-  newWindow: NewWindowFn;
+function applyWindowTitle(title: string): void {
+  if (typeof document !== "undefined") {
+    document.title = title;
+  }
+  if (typeof window !== "undefined" && (window as any).__TAURI__) {
+    import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) =>
+        getCurrentWebviewWindow().setTitle(title)
+      )
+      .catch(() => {});
+  }
 }
-
-type ViewConfirmDialogProps = ViewConfirmDialogBaseProps &
-  oneref.StateRefProps<AppState>;
-
-const ViewConfirmDialog: React.FunctionComponent<ViewConfirmDialogProps> = ({
-  newWindow,
-  appState,
-  stateRef,
-}: ViewConfirmDialogProps) => {
-  return (
-    <Dialog
-      title="Open Table"
-      onClose={() => handleViewConfirmDialogClose(stateRef)}
-      isOpen={appState.viewConfirmDialogOpen}
-    >
-      <div className={Classes.DIALOG_BODY}>
-        <p className="bp4-text-large">
-          You have unsaved changes to the current view. <br />
-          Do you want to:
-        </p>
-      </div>
-      <div className={Classes.DIALOG_FOOTER}>
-        <div className={Classes.DIALOG_FOOTER_ACTIONS}>
-          <Button onClick={() => handleViewConfirmDialogReplace(stateRef)}>
-            Replace Current View
-          </Button>
-          <Button
-            onClick={() =>
-              handleViewConfirmDialogNewWindow(newWindow, stateRef)
-            }
-          >
-            Open in New Window
-          </Button>
-          <Button
-            intent="primary"
-            onClick={() => handleViewConfirmDialogClose(stateRef)}
-          >
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </Dialog>
-  );
-};
 
 async function setTitleFromDSPath(
   rtc: ReltabConnection,
@@ -421,12 +454,7 @@ async function setTitleFromDSPath(
 ) {
   const node = await resolvePath(rtc, dsPath);
   const title = `${node.displayName} - Pulex`;
-  document.title = title;
-  if (typeof window !== "undefined" && (window as any).__TAURI__) {
-    import("@tauri-apps/api/webviewWindow")
-      .then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().setTitle(title))
-      .catch(() => {});
-  }
+  applyWindowTitle(title);
 }
 
 function timerShowModal(timer: Timer): boolean {
@@ -436,7 +464,6 @@ function timerShowModal(timer: Timer): boolean {
 const dndManager = createDragDropManager(HTML5Backend);
 
 export const AppPane: React.FunctionComponent<AppPaneProps> = ({
-  newWindow,
   appState,
   stateRef,
   clipboard,
@@ -453,34 +480,176 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const { activity, exportBeginDialogOpen } = appState;
   const dataSourceExpanded = activity === "DataSource";
   const pivotPropsExpanded = activity === "Pivot";
-  const parseExpanded = activity === "Parse" || appState.regexDialogOpen;
   const settingsExpanded = activity === "Settings";
   let mainContents: JSX.Element | null = null;
   const showDataSources =
     rawShowDataSources === undefined ? true : rawShowDataSources;
 
-  const { rtc, viewState } = appState;
+  const tabs = getTabsFromAppState(appState);
+  const activeTabId = getActiveTabIdFromAppState(appState);
+  const activeTab = activeTabId
+    ? tabs.find((t) => t.tabId === activeTabId) ?? null
+    : null;
+  const parseExpanded =
+    activity === "Parse" ||
+    Boolean(
+      activeTab ? activeTab.uiState.regexDialogOpen : appState.regexDialogOpen
+    );
 
-  let dsPath = viewState?.dsPath;
+  const { rtc } = appState;
+  const viewState = activeTab ? activeTab.viewState : appState.viewState;
+  const dsPath = viewState?.dsPath;
 
-  const [expandedEvent, setExpandedEvent] = useState<{
-    rowData: DataRow;
-    rowIndex: number;
-    isLoadingFullRow?: boolean;
-    fullRowError?: string | null;
-  } | null>(null);
-  const expandRequestIdRef = useRef(0);
+  const gridScrollCtrlRef = useRef<DataGridScrollController | null>(null);
+  const handleRegisterGridScrollController = useCallback(
+    (ctrl: DataGridScrollController | null) => {
+      gridScrollCtrlRef.current = ctrl;
+    },
+    []
+  );
+
+  const captureActiveTabGridState = useCallback(() => {
+    const ctrl = gridScrollCtrlRef.current;
+    if (!ctrl) return;
+    const curState = mutableGet(stateRef);
+    const curTabId = getActiveTabIdFromAppState(curState);
+    if (!curTabId) return;
+    const { scrollTop, scrollLeft } = ctrl.getViewportScroll();
+    const { row, col } = ctrl.getActiveCell();
+    if (typeof tabActions.updateTabUiState === "function") {
+      tabActions.updateTabUiState(
+        curTabId,
+        {
+          scrollTop,
+          scrollLeft,
+          activeRow: row,
+          activeCol: col,
+        },
+        stateRef
+      );
+    }
+  }, [stateRef]);
+
+  useEffect(() => {
+    return registerActiveGridCapturer(captureActiveTabGridState);
+  }, [captureActiveTabGridState]);
+
+  const lastRestoredTabIdRef = useRef<string | null>(null);
+  const prevActiveTabIdRef = useRef<string | null>(activeTabId);
+  if (prevActiveTabIdRef.current !== activeTabId) {
+    prevActiveTabIdRef.current = activeTabId;
+    lastRestoredTabIdRef.current = null;
+  }
+
+  useEffect(() => {
+    if (
+      !activeTab ||
+      !activeTab.viewState?.dataView ||
+      !gridScrollCtrlRef.current
+    ) {
+      return;
+    }
+    if (lastRestoredTabIdRef.current === activeTab.tabId) {
+      return;
+    }
+    lastRestoredTabIdRef.current = activeTab.tabId;
+    gridScrollCtrlRef.current.restoreViewportScroll(
+      activeTab.uiState.scrollTop || 0,
+      activeTab.uiState.scrollLeft || 0
+    );
+    if (
+      activeTab.uiState.activeRow != null &&
+      activeTab.uiState.activeCol != null
+    ) {
+      gridScrollCtrlRef.current.restoreActiveCell(
+        activeTab.uiState.activeRow,
+        activeTab.uiState.activeCol
+      );
+    }
+  }, [
+    activeTabId,
+    activeTab?.viewState?.dataView,
+    activeTab?.uiState?.scrollTop,
+    activeTab?.uiState?.scrollLeft,
+    activeTab?.uiState?.activeRow,
+    activeTab?.uiState?.activeCol,
+  ]);
+
+  const [legacyExpandedEvent, setLegacyExpandedEvent] =
+    useState<ExpandedEventState | null>(null);
+  const expandedEvent: ExpandedEventState | null = activeTab
+    ? activeTab.uiState.expandedEvent
+    : legacyExpandedEvent;
+  const expandRequestIdMapRef = useRef<Map<string, number>>(new Map());
   const fullRowCacheRef = useRef<Map<string, DataRow>>(new Map());
+  const tabQuerySigMapRef = useRef<Map<string, string>>(new Map());
+  const tabLastPathPageRef = useRef<
+    Map<string, { dsKey: string; page: number }>
+  >(new Map());
   const lastQueryErrorToastRef = useRef<{ msg: string; at: number }>({
     msg: "",
     at: 0,
   });
 
+  const bumpExpandRequestId = useCallback((tabId: string | null): number => {
+    const key = tabId ?? "__legacy__";
+    const next = (expandRequestIdMapRef.current.get(key) || 0) + 1;
+    expandRequestIdMapRef.current.set(key, next);
+    return next;
+  }, []);
+
+  const isCurrentExpandRequest = useCallback(
+    (tabId: string | null, reqId: number): boolean => {
+      const key = tabId ?? "__legacy__";
+      return expandRequestIdMapRef.current.get(key) === reqId;
+    },
+    []
+  );
+
+  const updateExpandedEventForTab = useCallback(
+    (
+      targetTabId: string | null,
+      nextOrUpdater:
+        | ExpandedEventState
+        | null
+        | ((prev: ExpandedEventState | null) => ExpandedEventState | null)
+    ) => {
+      if (targetTabId == null) {
+        setLegacyExpandedEvent(nextOrUpdater);
+        return;
+      }
+      const curState = mutableGet(stateRef);
+      const curTabs = getTabsFromAppState(curState);
+      const curTab = curTabs.find((t) => t.tabId === targetTabId);
+      if (!curTab) return;
+      const nextVal =
+        typeof nextOrUpdater === "function"
+          ? nextOrUpdater(curTab.uiState.expandedEvent)
+          : nextOrUpdater;
+      if (typeof tabActions.updateTabUiState === "function") {
+        tabActions.updateTabUiState(
+          targetTabId,
+          { expandedEvent: nextVal },
+          stateRef
+        );
+      }
+    },
+    [stateRef]
+  );
+
   const handleExpandEvent = useCallback(
     (rowData: DataRow, rowIndex: number, _forceOpen?: boolean) => {
       const MAX_FULL_ROW_CACHE_ENTRIES = 20;
-      const reqId = ++expandRequestIdRef.current;
-      const curVs = mutableGet(stateRef).viewState;
+      const curState = mutableGet(stateRef);
+      const requestTabId = getActiveTabIdFromAppState(curState);
+      const requestTab = requestTabId
+        ? getTabsFromAppState(curState).find(
+            (t) => t.tabId === requestTabId
+          ) ?? null
+        : null;
+      const curVs = requestTab ? requestTab.viewState : curState.viewState;
+      const reqId = bumpExpandRequestId(requestTabId);
+
       const hasMissingSchemaCols = curVs?.baseSchema?.columns
         ? curVs.baseSchema.columns.some(
             (c) =>
@@ -522,7 +691,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         (canFetchViaTauriFullRow || canFetchViaEvalQuery);
 
       if (!needsFullRow) {
-        setExpandedEvent({
+        updateExpandedEventForTab(requestTabId, {
           rowData,
           rowIndex,
           isLoadingFullRow: false,
@@ -537,16 +706,20 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         (rowData as any)?.__lp_record_id ??
         (rowData as any)?.record_id ??
         null;
+      const canonPath = getCanonicalPathForView(curVs.dsPath);
+      const querySig = computeQuerySignature(curVs);
+      const tabKey = requestTabId ?? canonPath;
+      const scopeKey = `${tabKey}::${querySig}`;
       const cacheKey =
         rawRecordId != null
-          ? `rec:${String(rawRecordId)}`
-          : `idx:${globalRowIndex0Based}`;
+          ? `${canonPath}::rec:${String(rawRecordId)}`
+          : `${scopeKey}::idx:${globalRowIndex0Based}`;
 
       const cachedRow = fullRowCacheRef.current.get(cacheKey);
       if (cachedRow) {
         fullRowCacheRef.current.delete(cacheKey);
         fullRowCacheRef.current.set(cacheKey, cachedRow);
-        setExpandedEvent({
+        updateExpandedEventForTab(requestTabId, {
           rowData: { ...rowData, ...cachedRow },
           rowIndex,
           isLoadingFullRow: false,
@@ -569,7 +742,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         cache.set(key, fullRow);
       };
 
-      setExpandedEvent({
+      updateExpandedEventForTab(requestTabId, {
         rowData,
         rowIndex,
         isLoadingFullRow: true,
@@ -584,10 +757,10 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             recordId: rawRecordId,
           })
           .then((res) => {
-            if (reqId !== expandRequestIdRef.current) return;
+            if (!isCurrentExpandRequest(requestTabId, reqId)) return;
             if (res && typeof res === "object") {
               cacheFullRow(cacheKey, res);
-              setExpandedEvent((prev) =>
+              updateExpandedEventForTab(requestTabId, (prev) =>
                 prev
                   ? {
                       ...prev,
@@ -598,7 +771,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
                   : null
               );
             } else {
-              setExpandedEvent((prev) =>
+              updateExpandedEventForTab(requestTabId, (prev) =>
                 prev
                   ? {
                       ...prev,
@@ -609,9 +782,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             }
           })
           .catch((err) => {
-            if (reqId !== expandRequestIdRef.current) return;
+            if (!isCurrentExpandRequest(requestTabId, reqId)) return;
             const errMsg = err?.message || String(err);
-            setExpandedEvent((prev) =>
+            updateExpandedEventForTab(requestTabId, (prev) =>
               prev
                 ? {
                     ...prev,
@@ -627,10 +800,10 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       curVs.dbc!
         .evalQuery(curVs.queryView!.fullRowQuery!, globalRowIndex0Based, 1)
         .then((res) => {
-          if (reqId !== expandRequestIdRef.current) return;
+          if (!isCurrentExpandRequest(requestTabId, reqId)) return;
           if (res?.rowData && res.rowData.length > 0) {
             cacheFullRow(cacheKey, res.rowData[0] as DataRow);
-            setExpandedEvent((prev) =>
+            updateExpandedEventForTab(requestTabId, (prev) =>
               prev
                 ? {
                     ...prev,
@@ -641,7 +814,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
                 : null
             );
           } else {
-            setExpandedEvent((prev) =>
+            updateExpandedEventForTab(requestTabId, (prev) =>
               prev
                 ? {
                     ...prev,
@@ -652,9 +825,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           }
         })
         .catch((err) => {
-          if (reqId !== expandRequestIdRef.current) return;
+          if (!isCurrentExpandRequest(requestTabId, reqId)) return;
           const errMsg = err?.message || String(err);
-          setExpandedEvent((prev) =>
+          updateExpandedEventForTab(requestTabId, (prev) =>
             prev
               ? {
                   ...prev,
@@ -665,19 +838,48 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           );
         });
     },
-    [stateRef]
+    [
+      stateRef,
+      bumpExpandRequestId,
+      isCurrentExpandRequest,
+      updateExpandedEventForTab,
+    ]
   );
 
   const handleCloseDetail = useCallback(() => {
-    expandRequestIdRef.current++;
-    setExpandedEvent(null);
+    const curTabId = getActiveTabIdFromAppState(mutableGet(stateRef));
+    bumpExpandRequestId(curTabId);
+    updateExpandedEventForTab(curTabId, null);
     if (getFocusZone() === "detail") {
       setFocusZone("grid");
     }
-  }, []);
+  }, [stateRef, bumpExpandRequestId, updateExpandedEventForTab]);
 
   const footerControlRef = useRef<FooterControl | null>(null);
-  const [filterPanelOpen, setFilterPanelOpen] = useState<boolean>(false);
+  const [legacyFilterPanelOpen, setLegacyFilterPanelOpen] =
+    useState<boolean>(false);
+  const filterPanelOpen = activeTab
+    ? Boolean(activeTab.uiState.filterOpen)
+    : legacyFilterPanelOpen;
+  const handleFooterExpandedChange = useCallback(
+    (expanded: boolean) => {
+      const curState = mutableGet(stateRef);
+      const curTabId = getActiveTabIdFromAppState(curState);
+      const curTabs = getTabsFromAppState(curState);
+      if (curTabId && curTabs.some((t) => t.tabId === curTabId)) {
+        if (typeof tabActions.updateTabUiState === "function") {
+          tabActions.updateTabUiState(
+            curTabId,
+            { filterOpen: expanded },
+            stateRef
+          );
+        }
+      } else {
+        setLegacyFilterPanelOpen(expanded);
+      }
+    },
+    [stateRef]
+  );
   const expandedEventRef = useRef(expandedEvent);
   expandedEventRef.current = expandedEvent;
   const handleExpandEventRef = useRef(handleExpandEvent);
@@ -721,16 +923,43 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     return subscribeAboutDialog(setAboutDialogOpen);
   }, []);
 
-  // Collapse event detail panel if data source path or page changes
+  // Collapse event detail panel only when the same tab's dsPath or currentPage changes
   useEffect(() => {
-    expandRequestIdRef.current++;
-    setExpandedEvent(null);
-  }, [dsPath, viewState?.currentPage]);
-
-  // Clear full-row LRU cache when dataset, query, filter, omni-search, or sort changes
-  useEffect(() => {
-    fullRowCacheRef.current.clear();
+    const tabKey = activeTabId ?? "__legacy__";
+    const curDsKey = dsPath ? JSON.stringify(dsPath) : "";
+    const curPage = viewState?.currentPage || 1;
+    const prev = tabLastPathPageRef.current.get(tabKey);
+    if (prev && (prev.dsKey !== curDsKey || prev.page !== curPage)) {
+      bumpExpandRequestId(activeTabId);
+      updateExpandedEventForTab(activeTabId, null);
+    }
+    tabLastPathPageRef.current.set(tabKey, { dsKey: curDsKey, page: curPage });
   }, [
+    activeTabId,
+    dsPath,
+    viewState?.currentPage,
+    bumpExpandRequestId,
+    updateExpandedEventForTab,
+  ]);
+
+  // Evict full-row LRU entries only for the tab/dataset whose query signature changed
+  useEffect(() => {
+    const canonPath = getCanonicalPathForView(dsPath);
+    const tabKey = activeTabId ?? canonPath;
+    const nextSig = computeQuerySignature(viewState);
+    const prevSig = tabQuerySigMapRef.current.get(tabKey);
+    if (prevSig !== undefined && prevSig !== nextSig) {
+      const prevScopePrefix = `${tabKey}::${prevSig}::idx:`;
+      const recPrefix = `${canonPath}::rec:`;
+      for (const key of Array.from(fullRowCacheRef.current.keys())) {
+        if (key.startsWith(prevScopePrefix) || key.startsWith(recPrefix)) {
+          fullRowCacheRef.current.delete(key);
+        }
+      }
+    }
+    tabQuerySigMapRef.current.set(tabKey, nextSig);
+  }, [
+    activeTabId,
     dsPath,
     viewState?.baseQuery,
     viewState?.viewParams?.filterExp,
@@ -757,7 +986,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           if (nav?.openActiveRowDetail()) {
             return;
           }
-          const curVs = mutableGet(stateRef).viewState;
+          const curVs = getActiveViewStateFromState(mutableGet(stateRef));
           const dv = curVs?.dataView;
           if (dv && typeof dv.getLength === "function" && dv.getLength() > 0) {
             const rawIdx = nav?.getActiveRowIndex?.();
@@ -770,7 +999,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         },
         closeDetailPanel: () => handleCloseDetailRef.current(),
         prevPage: () => {
-          const curVs = mutableGet(stateRef).viewState;
+          const curVs = getActiveViewStateFromState(mutableGet(stateRef));
           if (!curVs?.queryView) return;
           const curPage = curVs.currentPage || 1;
           if (curPage > 1) {
@@ -778,7 +1007,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           }
         },
         nextPage: () => {
-          const curVs = mutableGet(stateRef).viewState;
+          const curVs = getActiveViewStateFromState(mutableGet(stateRef));
           if (!curVs?.queryView) return;
           const curPage = curVs.currentPage || 1;
           const pageSize = curVs.pageSize || 1000;
@@ -791,7 +1020,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           }
         },
         firstPage: () => {
-          const curVs = mutableGet(stateRef).viewState;
+          const curVs = getActiveViewStateFromState(mutableGet(stateRef));
           if (!curVs?.queryView) return;
           const curPage = curVs.currentPage || 1;
           if (curPage > 1) {
@@ -799,7 +1028,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           }
         },
         lastPage: () => {
-          const curVs = mutableGet(stateRef).viewState;
+          const curVs = getActiveViewStateFromState(mutableGet(stateRef));
           if (!curVs?.queryView) return;
           const curPage = curVs.currentPage || 1;
           const pageSize = curVs.pageSize || 1000;
@@ -830,8 +1059,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           return Boolean(
             aboutDialogOpenRef.current ||
               cur.exportBeginDialogOpen ||
-              cur.exportProgressDialogOpen ||
-              cur.viewConfirmDialogOpen
+              cur.exportProgressDialogOpen
           );
         },
       });
@@ -949,31 +1177,52 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   }, [stateRef]);
 
   useDeepCompareEffect(() => {
-    if (rtc && dsPath) {
-      setTitleFromDSPath(rtc, dsPath);
+    if (activeTab) {
+      const title = activeTab.title ? `${activeTab.title} - Pulex` : "Pulex";
+      applyWindowTitle(title);
+      return;
     }
-  }, [dsPath]);
+    if (tabs.size === 0 && activeTabId === null) {
+      if (rtc && dsPath) {
+        void setTitleFromDSPath(rtc, dsPath);
+      } else if (appState.windowTitle === "Pulex") {
+        applyWindowTitle("Pulex");
+      }
+    }
+  }, [
+    activeTab?.tabId,
+    activeTab?.title,
+    tabs.size,
+    activeTabId,
+    rtc,
+    dsPath,
+    appState.windowTitle,
+  ]);
 
-  let centerPane: JSX.Element | null = null;
+  let centerContent: JSX.Element | null = null;
   let pivotSidebar: JSX.Element | null = null;
 
-  const activeLoading = appState.activeLoadingFile;
+  const activeLoading = activeTab
+    ? activeTab.loadingState
+    : appState.activeLoadingFile;
   const isFooterMounted =
     !(activeLoading && (activeLoading.isLoading || activeLoading.error)) &&
     Boolean(appState.initialized && viewState !== null && viewState.dataView !== null);
 
   useEffect(() => {
     if (!isFooterMounted) {
-      setFilterPanelOpen(false);
+      if (!activeTab) {
+        setLegacyFilterPanelOpen(false);
+      }
       footerControlRef.current = null;
     }
-  }, [isFooterMounted]);
+  }, [isFooterMounted, activeTab]);
 
   if (activeLoading && activeLoading.isLoading) {
     pivotSidebar = null;
-    centerPane = (
+    centerContent = (
       <div
-        className={`center-app-pane center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        className={`center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
         data-pulex-zone="grid"
         onMouseDown={() => setFocusZone("grid")}
       >
@@ -1012,9 +1261,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     );
   } else if (activeLoading && activeLoading.error) {
     pivotSidebar = null;
-    centerPane = (
+    centerContent = (
       <div
-        className={`center-app-pane center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        className={`center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
         data-pulex-zone="grid"
         onMouseDown={() => setFocusZone("grid")}
       >
@@ -1042,12 +1291,12 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         stateRef={stateRef}
       />
     );
-    centerPane = (
-      <div className="center-app-pane">
+    centerContent = (
+      <>
         <div className="grid-and-detail-container">
           <GridPane
             appState={appState}
-            viewState={appState.viewState}
+            viewState={viewState}
             stateRef={stateRef}
             clipboard={clipboard}
             openURL={openURL}
@@ -1056,6 +1305,12 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             onSelectionChange={onSelectionChange}
             onExpandEvent={handleExpandEvent}
             expandedRowIndex={expandedEvent ? expandedEvent.rowIndex : null}
+            registerScrollController={handleRegisterGridScrollController}
+            activeTabId={activeTabId}
+            initialScrollTop={activeTab?.uiState.scrollTop}
+            initialScrollLeft={activeTab?.uiState.scrollLeft}
+            initialActiveRow={activeTab?.uiState.activeRow}
+            initialActiveCol={activeTab?.uiState.activeCol}
           />
           {expandedEvent && (
             <EventDetailSidebar
@@ -1077,14 +1332,15 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           )}
         </div>
         <Footer
+          key={activeTabId || "legacy"}
           appState={appState}
           stateRef={stateRef}
           rightFooterSlot={rightFooterSlot}
           onFilter={onFilter}
           registerFooterControl={handleRegisterFooterControl}
-          onExpandedChange={setFilterPanelOpen}
+          onExpandedChange={handleFooterExpandedChange}
         />
-      </div>
+      </>
     );
   } else if (
     appState.initialized &&
@@ -1103,9 +1359,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       }
     }
     if (viewState.queryError) {
-      centerPane = (
+      centerContent = (
         <div
-          className={`center-app-pane center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+          className={`center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
           data-pulex-zone="grid"
           onMouseDown={() => setFocusZone("grid")}
         >
@@ -1117,15 +1373,20 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               intent="primary"
               icon="refresh"
               text="Retry"
-              onClick={() => actions.reopenCurrentView(stateRef)}
+              onClick={() =>
+                (tabActions.reopenCurrentView ?? actions.reopenCurrentView)(
+                  stateRef,
+                  activeTabId
+                )
+              }
             />
           </div>
         </div>
       );
     } else {
-      centerPane = (
+      centerContent = (
         <div
-          className={`center-app-pane center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+          className={`center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
           data-pulex-zone="grid"
           onMouseDown={() => setFocusZone("grid")}
         >
@@ -1143,9 +1404,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     }
   } else {
     pivotSidebar = null;
-    centerPane = (
+    centerContent = (
       <div
-        className={`center-app-pane center-empty-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
+        className={`center-empty-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
         data-pulex-zone="grid"
         onMouseDown={() => setFocusZone("grid")}
       >
@@ -1159,6 +1420,19 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       </div>
     );
   }
+
+  const centerPane = (
+    <div className="center-app-pane">
+      {!embedded && (
+        <TabBar
+          appState={appState}
+          stateRef={stateRef}
+          onBeforeTabSwitch={captureActiveTabGridState}
+        />
+      )}
+      {centerContent}
+    </div>
+  );
   const dataSourceSidebar = showDataSources ? (
     <DataSourceSidebar expanded={dataSourceExpanded} stateRef={stateRef} />
   ) : null;
@@ -1195,11 +1469,6 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         onExportFile={onExportFile}
       />
       <ExportProgressDialog appState={appState} stateRef={stateRef} />
-      <ViewConfirmDialog
-        newWindow={newWindow}
-        appState={appState}
-        stateRef={stateRef}
-      />
       <AboutDialog isOpen={aboutDialogOpen} onClose={closeAboutDialog} />
       <KeyHintOverlay />
       <KeymapOverlay />

@@ -12,7 +12,6 @@ import * as React from "react";
 import { useRef, useState } from "react";
 import {
   DataSourceConnection,
-  DataSourcePath,
   FilterExp,
   LocalReltabConnection,
   QueryExp,
@@ -33,14 +32,6 @@ interface TadViewerPaneInnerProps {
   onCellClick?: (data: CellClickData) => void;
   onSelectionChange?: (data: SelectionChangeData) => void;
 }
-
-const newWindowFromDSPath = (
-  dsPath: DataSourcePath,
-  _stateRef: StateRef<AppState>
-) => {
-  // TODO! Generate a URL based on dsPath and call window.open(url, "_blank")
-  console.log("TODO: newWindowFromDSPath: ", dsPath);
-};
 
 function TadViewerPaneInner({
   stateRef,
@@ -63,7 +54,6 @@ function TadViewerPaneInner({
     >(stateRef, AppPane);
     viewerPane.current = (
       <AppComponent
-        newWindow={newWindowFromDSPath}
         clipboard={navigator.clipboard}
         openURL={openURL}
         showDataSources={false}

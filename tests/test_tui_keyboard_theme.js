@@ -135,12 +135,15 @@ function makeMockStateRef({
   dsPath = null,
   dataView = null,
   queryView = null,
+  baseSchema = null,
   withViewState = false,
   activity = "None",
   regexDialogOpen = false,
   showHiddenCols = false,
   currentPage = 1,
   pageSize = 1000,
+  activeLoadingFile = null,
+  initialized = false,
 } = {}) {
   const vp = new ViewParams({ showHiddenCols });
   const vs = withViewState
@@ -148,6 +151,7 @@ function makeMockStateRef({
         dsPath,
         dataView,
         queryView,
+        baseSchema,
         viewParams: vp,
         initialViewParams: vp,
         currentPage,
@@ -155,8 +159,10 @@ function makeMockStateRef({
       })
     : null;
   const st = new AppState({
+    initialized,
     activity,
     regexDialogOpen,
+    activeLoadingFile,
     viewState: vs,
   });
   return oneref.mkRef(st);
@@ -1103,9 +1109,11 @@ async function runTests() {
 
       assert.ok(dataBtn, "Projects button must have .pulex-activity-data");
       assert.strictEqual(dataBtn.getAttribute("title"), "Projects (1)");
-      assert.strictEqual(transformBtns.length, 2, "Pivot & Parse must have .pulex-activity-transform");
+      assert.strictEqual(transformBtns.length, 3, "Pivot, Parse & Filter must have .pulex-activity-transform");
       assert.strictEqual(transformBtns[0].getAttribute("title"), "Pivot & Columns (2)");
       assert.strictEqual(transformBtns[1].getAttribute("title"), "Parse Columns (3)");
+      assert.strictEqual(transformBtns[2].getAttribute("title"), "Filter (/ or Ctrl+F)");
+      assert.strictEqual(transformBtns[2].classList.contains("filter-activity-btn"), true);
       assert.ok(sysBtn, "Settings button must have .pulex-activity-system");
       assert.strictEqual(sysBtn.getAttribute("title"), "Settings (4)");
 
@@ -3247,7 +3255,7 @@ async function runTests() {
       keyboardNav.setKeyBadgeMode("smart");
       keyboardNav.setFocusZone("grid");
 
-      // Check ActivityBar corner landmark badges 1, 2, 3, 4
+      // Check ActivityBar corner landmark badges 1, 2, 3, /, 4
       const stateRef = makeMockStateRef({
         activity: "None",
         withViewState: true,
@@ -3267,8 +3275,8 @@ async function runTests() {
       const cornerBadges = container.querySelectorAll("kbd.pulex-key-badge--corner.pulex-key-badge--landmark");
       assert.deepStrictEqual(
         cornerBadges.map((b) => b.textContent.trim()),
-        ["1", "2", "3", "4"],
-        "ActivityBar must render corner landmark badges 1, 2, 3, 4"
+        ["1", "2", "3", "/", "4"],
+        "ActivityBar must render corner landmark badges 1, 2, 3, /, 4"
       );
 
       // Render Footer with queryView so pagination buttons & landmark badges render
@@ -3324,6 +3332,544 @@ async function runTests() {
         keyboardNav.setFocusZone("grid");
       });
     });
+  });
+
+  // =========================================================================
+  // SECTION 7: Vertical ActivityBar Filter Quick-Toggle, Footer Sync & LESS
+  // =========================================================================
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 7: Vertical ActivityBar Filter Quick-Toggle, Footer Sync & LESS ---${RESET}`);
+
+  await asyncTest("7.1 <ActivityBar> renders .filter-activity-btn below Parse with icon='filter', KeyBadge '/', .bp4-active sync, and no activity mutation", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
+
+    await withDomShim(async ({ container, render, click, localStorage }) => {
+      localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
+      keyboardNav.setKeyBadgeMode("hidden");
+
+      const mockDataView = { getLength: () => 1, getItem: () => ({ msg: "ok" }) };
+      const stateRef = makeMockStateRef({
+        activity: "Pivot",
+        withViewState: true,
+        dataView: mockDataView,
+      });
+
+      let toggleCalls = 0;
+      const onToggleFilter = () => {
+        toggleCalls++;
+      };
+
+      render(
+        React.createElement(ActivityBar, {
+          activity: "Pivot",
+          showDataSources: true,
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+          filterOpen: false,
+          onToggleFilter,
+        })
+      );
+
+      const bar = container.querySelector(".activityBar");
+      assert.ok(bar, "ActivityBar must render .activityBar");
+
+      // Placement: direct child right below .parse-activity-btn and before bottom Settings wrapper
+      const barChildren = bar.children;
+      assert.strictEqual(barChildren.length, 5, "ActivityBar must have 4 top buttons + bottom Settings wrapper");
+      assert.ok(barChildren[0].classList.contains("pulex-activity-data"));
+      assert.ok(barChildren[1].classList.contains("pulex-activity-transform"));
+      assert.ok(barChildren[2].classList.contains("parse-activity-btn"));
+      assert.ok(barChildren[3].classList.contains("filter-activity-btn"));
+      assert.ok(barChildren[4].querySelector(".settings-activity-btn"));
+
+      const filterBtn = container.querySelector(".filter-activity-btn");
+      assert.ok(filterBtn, "ActivityBar must render .filter-activity-btn");
+      assert.ok(filterBtn.classList.contains("pulex-activity-transform"));
+      assert.ok(filterBtn.classList.contains("bp4-minimal"));
+      assert.strictEqual(filterBtn.getAttribute("aria-label"), "Filter");
+      assert.strictEqual(filterBtn.getAttribute("title"), "Filter (/ or Ctrl+F)");
+      assert.ok(
+        filterBtn.querySelector('.bp4-icon-filter, [data-icon="filter"]'),
+        "Filter button must render Blueprint icon='filter'"
+      );
+      assert.strictEqual(filterBtn.classList.contains("bp4-active"), false);
+
+      // Hidden by default ("hidden" badgeMode)
+      assert.strictEqual(
+        filterBtn.querySelector("kbd.pulex-key-badge"),
+        null,
+        "Filter corner KeyBadge must be hidden when badgeMode === 'hidden'"
+      );
+
+      // Smart mode reveals corner KeyBadge "/" with group="transform", scope="landmark", corner
+      React.act(() => {
+        keyboardNav.setKeyBadgeMode("smart");
+      });
+      const cornerBadge = filterBtn.querySelector("kbd.pulex-key-badge");
+      assert.ok(cornerBadge, "Filter button must render corner KeyBadge when badgeMode === 'smart'");
+      assert.strictEqual(cornerBadge.textContent.trim(), "/");
+      assert.strictEqual(cornerBadge.getAttribute("aria-hidden"), "true");
+      assert.ok(cornerBadge.classList.contains("is-group-transform"));
+      assert.ok(cornerBadge.classList.contains("pulex-key-badge--landmark"));
+      assert.ok(cornerBadge.classList.contains("pulex-key-badge--corner"));
+
+      // filterOpen={true} sets .bp4-active
+      render(
+        React.createElement(ActivityBar, {
+          activity: "Pivot",
+          showDataSources: true,
+          appState: oneref.mutableGet(stateRef),
+          stateRef,
+          filterOpen: true,
+          onToggleFilter,
+        })
+      );
+      assert.strictEqual(
+        container.querySelector(".filter-activity-btn").classList.contains("bp4-active"),
+        true,
+        "filterOpen={true} must set .bp4-active on .filter-activity-btn"
+      );
+
+      // Clicking .filter-activity-btn invokes onToggleFilter without mutating activity across all sidebars
+      for (const act of ["None", "DataSource", "Pivot", "Parse", "Settings"]) {
+        oneref.update(stateRef, (st) => st.set("activity", act));
+        render(
+          React.createElement(ActivityBar, {
+            activity: act,
+            showDataSources: true,
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            filterOpen: false,
+            onToggleFilter,
+          })
+        );
+        const beforeCount = toggleCalls;
+        click(container.querySelector(".filter-activity-btn"));
+        assert.strictEqual(toggleCalls, beforeCount + 1, `Clicking Filter with activity=${act} must invoke onToggleFilter`);
+        assert.strictEqual(
+          oneref.mutableGet(stateRef).activity,
+          act,
+          `Clicking Filter must NOT mutate activity=${act}`
+        );
+      }
+
+      React.act(() => {
+        keyboardNav.setKeyBadgeMode("hidden");
+      });
+    });
+  });
+
+  await asyncTest("7.2 <ActivityBar> .filter-activity-btn disabled/enabled gating across dataView, activeLoadingFile, and omitted appState", async () => {
+    const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
+
+    await withDomShim(async ({ container, render, click }) => {
+      const mockDataView = { getLength: () => 1, getItem: () => ({ msg: "ok" }) };
+      let toggleCalls = 0;
+      const onToggleFilter = () => {
+        toggleCalls++;
+      };
+
+      const assertDisabledState = (label, expectedDisabled) => {
+        const btn = container.querySelector(".filter-activity-btn");
+        assert.ok(btn, `${label}: .filter-activity-btn must exist`);
+        assert.strictEqual(Boolean(btn.disabled), expectedDisabled, `${label}: button.disabled mismatch`);
+        assert.strictEqual(
+          btn.classList.contains("bp4-disabled"),
+          expectedDisabled,
+          `${label}: .bp4-disabled mismatch`
+        );
+        const before = toggleCalls;
+        click(btn);
+        assert.strictEqual(
+          toggleCalls,
+          expectedDisabled ? before : before + 1,
+          `${label}: click invocation mismatch`
+        );
+      };
+
+      // 1. appState with viewState: null -> disabled & click blocked
+      const noVsRef = makeMockStateRef({ activity: "None", withViewState: false });
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(noVsRef),
+          stateRef: noVsRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("appState viewState=null", true);
+
+      // 2. appState with viewState.dataView == null -> disabled & click blocked
+      const nullDvRef = makeMockStateRef({ activity: "None", withViewState: true, dataView: null });
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(nullDvRef),
+          stateRef: nullDvRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("appState dataView=null", true);
+
+      // 3. appState with viewState.dataView truthy + activeLoadingFile.isLoading=true -> disabled & click blocked
+      const loadingRef = makeMockStateRef({
+        activity: "None",
+        withViewState: true,
+        dataView: mockDataView,
+        activeLoadingFile: {
+          isLoading: true,
+          fileName: "events.csv",
+          dsPath: null,
+          percent: 40,
+        },
+      });
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(loadingRef),
+          stateRef: loadingRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("activeLoadingFile.isLoading=true", true);
+
+      // 4. appState with viewState.dataView truthy + activeLoadingFile.error truthy -> disabled & click blocked
+      const errorRef = makeMockStateRef({
+        activity: "None",
+        withViewState: true,
+        dataView: mockDataView,
+        activeLoadingFile: {
+          isLoading: false,
+          fileName: "events.csv",
+          dsPath: null,
+          percent: 0,
+          error: "Corrupt file",
+        },
+      });
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(errorRef),
+          stateRef: errorRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("activeLoadingFile.error truthy", true);
+
+      // 5. appState with viewState.dataView truthy + no active loading/error -> enabled
+      const readyRef = makeMockStateRef({
+        activity: "None",
+        withViewState: true,
+        dataView: mockDataView,
+        activeLoadingFile: {
+          isLoading: false,
+          fileName: "",
+          dsPath: null,
+          percent: 0,
+          error: "",
+        },
+      });
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          appState: oneref.mutableGet(readyRef),
+          stateRef: readyRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("dataView truthy without loading/error", false);
+
+      // 6. appState omitted + onToggleFilter provided -> enabled
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          stateRef: readyRef,
+          onToggleFilter,
+        })
+      );
+      assertDisabledState("appState omitted + onToggleFilter provided", false);
+
+      // 7. appState omitted + onToggleFilter omitted -> disabled
+      render(
+        React.createElement(ActivityBar, {
+          activity: "None",
+          showDataSources: true,
+          stateRef: readyRef,
+        })
+      );
+      assertDisabledState("appState omitted + onToggleFilter omitted", true);
+    });
+  });
+
+  await asyncTest("7.3 <Footer> onExpandedChange(true/false), synchronous FooterControl.isExpanded(), focusZone sync, and <ActivityBar> sync harness", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const { ActivityBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/ActivityBar.tsx"));
+    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+
+    const footerLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/footer.less"), "utf8");
+    assert.ok(
+      /@footer-collapsed-height:\s*32px/.test(footerLess),
+      "less/footer.less must preserve @footer-collapsed-height: 32px"
+    );
+    assert.ok(
+      /\.footer-top-row\s*\{[^}]*height:\s*32px[^}]*min-height:\s*32px/s.test(footerLess),
+      "less/footer.less .footer-top-row must preserve 32px height"
+    );
+
+    const strType = reltab.DuckDBDialect.coreColumnTypes.string.sqlTypeName;
+    const schema = new reltab.Schema(reltab.DuckDBDialect, ["msg", "host"], {
+      msg: { displayName: "msg", columnType: strType },
+      host: { displayName: "host", columnType: strType },
+    });
+
+    await withDomShim(async ({ container, render, click, dispatchWindowKey }) => {
+      keyboardNav.setKeyBadgeMode("hidden");
+      keyboardNav.setFocusZone("grid");
+
+      const mockDataView = { getLength: () => 2, getItem: () => ({ msg: "ok", host: "h1" }), totalRowCount: 2 };
+      const stateRef = makeMockStateRef({
+        initialized: true,
+        activity: "Pivot",
+        withViewState: true,
+        dataView: mockDataView,
+        baseSchema: schema,
+        queryView: { rowCount: 2, baseRowCount: 2, filterRowCount: 2 },
+      });
+
+      const expandedHistory = [];
+      let footerCtrl = null;
+
+      function TestHarness() {
+        const [filterPanelOpen, setFilterPanelOpen] = React.useState(false);
+        const ctrlRef = React.useRef(null);
+        const handleRegister = React.useCallback((ctrl) => {
+          ctrlRef.current = ctrl;
+          footerCtrl = ctrl;
+        }, []);
+        const handleExpandedChange = React.useCallback((next) => {
+          expandedHistory.push(next);
+          setFilterPanelOpen(next);
+        }, []);
+        return React.createElement(
+          "div",
+          null,
+          React.createElement(ActivityBar, {
+            activity: oneref.mutableGet(stateRef).activity,
+            showDataSources: true,
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            filterOpen: filterPanelOpen,
+            onToggleFilter: () => ctrlRef.current?.toggleExpanded?.(),
+          }),
+          React.createElement(Footer, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            registerFooterControl: handleRegister,
+            onExpandedChange: handleExpandedChange,
+          })
+        );
+      }
+
+      render(React.createElement(TestHarness));
+
+      const getActivityFilterBtn = () => container.querySelector(".filter-activity-btn");
+      const getFooterEl = () => container.querySelector(".footer");
+      const getFooterFilterBtn = () => container.querySelector(".footer .filter-toggle-btn");
+
+      // Initial collapsed state
+      assert.deepStrictEqual(expandedHistory, [false]);
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.ok(getFooterEl().classList.contains("footer-collapsed"));
+      assert.strictEqual(getFooterEl().style.height, undefined);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      // 1. Click ActivityBar Filter button -> opens Footer, syncs active & focusZone="filter", preserves activity="Pivot"
+      click(getActivityFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), true, "FooterControl.isExpanded() must return true synchronously");
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], true);
+      assert.ok(getFooterEl().classList.contains("footer-expanded"));
+      assert.ok(container.querySelector(".filter-editor"), "FilterEditor must mount inside Footer");
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
+      assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "Pivot");
+
+      // 2. Click ActivityBar Filter button again -> closes Footer, syncs active=false & focusZone="grid"
+      click(getActivityFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), false, "FooterControl.isExpanded() must return false synchronously");
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], false);
+      assert.ok(getFooterEl().classList.contains("footer-collapsed"));
+      assert.strictEqual(container.querySelector(".filter-editor"), null);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+      assert.strictEqual(oneref.mutableGet(stateRef).activity, "Pivot");
+
+      // 3. Click Footer's own .filter-toggle-btn -> opens & syncs ActivityBar .bp4-active + focusZone="filter"
+      click(getFooterFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], true);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
+      assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+
+      // Click Footer's own .filter-toggle-btn again -> closes & syncs focusZone="grid"
+      click(getFooterFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], false);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      // 4. FooterControl.setExpanded(true) / setExpanded(false)
+      React.act(() => {
+        footerCtrl.setExpanded(true);
+      });
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
+      assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+
+      React.act(() => {
+        footerCtrl.setExpanded(false);
+      });
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      // 5. Open via ActivityBar, close via FilterEditor Done button (.filter-btn-close)
+      click(getActivityFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      const closeBtn = container.querySelector(".filter-editor .filter-btn-close");
+      assert.ok(closeBtn, "FilterEditor must render .filter-btn-close");
+      click(closeBtn);
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], false);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      // 6. Open via ActivityBar, close via FilterEditor onCancel (delete rule so selectedId clears, then Escape)
+      click(getActivityFilterBtn());
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      const delRuleBtn = container.querySelector(".filter-editor .filter-btn-delete");
+      assert.ok(delRuleBtn, "FilterEditorRow must render .filter-btn-delete");
+      click(delRuleBtn);
+      dispatchWindowKey("Escape");
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.strictEqual(expandedHistory[expandedHistory.length - 1], false);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      // 7. focusFilter() and openRawSql() open from collapsed state synchronously & sync focusZone="filter"
+      React.act(() => {
+        footerCtrl.focusFilter();
+      });
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
+      assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+
+      React.act(() => {
+        footerCtrl.setExpanded(false);
+      });
+      assert.strictEqual(footerCtrl.isExpanded(), false);
+      assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+      React.act(() => {
+        footerCtrl.openRawSql();
+      });
+      assert.strictEqual(footerCtrl.isExpanded(), true);
+      assert.strictEqual(getActivityFilterBtn().classList.contains("bp4-active"), true);
+      assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+      assert.ok(container.querySelector(".filter-raw-sql-textarea"));
+
+      React.act(() => {
+        footerCtrl.setExpanded(false);
+        keyboardNav.setFocusZone("grid");
+      });
+    });
+  });
+
+  await asyncTest("7.4 less/activityBar.less disabled hardening (Light & Dark), zero blue focus rings, and AppPane wiring contract", async () => {
+    const activityBarLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/activityBar.less"), "utf8");
+    const compiledCss = (await less.render(activityBarLess)).css;
+    assert.ok(compiledCss.length > 0, "less/activityBar.less must compile standalone cleanly");
+
+    // Disabled guard on hover/active selectors (Light & Dark)
+    assert.ok(
+      compiledCss.includes(".activityBar .bp4-button.pulex-activity-transform:hover:not(.bp4-disabled):not(:disabled)") &&
+        compiledCss.includes(".activityBar .bp4-button.pulex-activity-transform.bp4-active:not(.bp4-disabled):not(:disabled)"),
+      "Light theme .pulex-activity-transform hover/active must be guarded with :not(.bp4-disabled):not(:disabled)"
+    );
+    assert.ok(
+      compiledCss.includes(".bp4-dark .activityBar .bp4-button:hover:not(.bp4-disabled):not(:disabled)") &&
+        compiledCss.includes(".toad-dark .activityBar .bp4-button:hover:not(.bp4-disabled):not(:disabled)"),
+      "Dark theme .activityBar .bp4-button:hover must be guarded with :not(.bp4-disabled):not(:disabled)"
+    );
+    assert.ok(
+      compiledCss.includes(".bp4-dark .activityBar .bp4-button.pulex-activity-transform:hover:not(.bp4-disabled):not(:disabled)") &&
+        compiledCss.includes(".toad-dark .activityBar .bp4-button.pulex-activity-transform:hover:not(.bp4-disabled):not(:disabled)"),
+      "Dark theme .pulex-activity-transform:hover must be guarded with :not(.bp4-disabled):not(:disabled)"
+    );
+
+    // Explicit disabled styling in Light & Dark
+    assert.ok(
+      /\.activityBar \.bp4-button\.bp4-disabled:hover[\s\S]*cursor:\s*not-allowed[\s\S]*background-color:\s*transparent\s*!important/i.test(
+        compiledCss
+      ) ||
+        /\.activityBar \.bp4-button\.bp4-disabled[\s\S]*opacity:\s*0\.42[\s\S]*cursor:\s*not-allowed/i.test(
+          compiledCss
+        ),
+      "Light theme must define explicit disabled rules on .activityBar .bp4-button"
+    );
+    assert.ok(
+      /\.bp4-dark \.activityBar \.bp4-button\.bp4-disabled[\s\S]*opacity:\s*0\.38[\s\S]*cursor:\s*not-allowed[\s\S]*background-color:\s*transparent\s*!important/i.test(
+        compiledCss
+      ),
+      "Dark theme must define explicit disabled rules on .activityBar .bp4-button"
+    );
+
+    // Explicit zero blue focus ring for .filter-activity-btn:focus & :focus-visible
+    assert.ok(
+      compiledCss.includes(".filter-activity-btn:focus") &&
+        compiledCss.includes(".filter-activity-btn:focus-visible"),
+      "activityBar.less must explicitly include .filter-activity-btn:focus and .filter-activity-btn:focus-visible"
+    );
+    const blueFocusPattern =
+      /(#0284c7|#38bdf8|#2b95d6|#8ab4f8|#1a73e8|#137cbd|rgba\(\s*2,\s*132,\s*199|rgba\(\s*56,\s*189,\s*248|rgba\(\s*43,\s*149,\s*214|rgba\(\s*45,\s*114,\s*210|--md-sys-color-primary)/i;
+    for (const blk of extractFocusBlocks(activityBarLess)) {
+      assert.strictEqual(
+        blueFocusPattern.test(blk.body),
+        false,
+        `less/activityBar.less:${blk.line} focus block must not contain blue color`
+      );
+    }
+    assert.ok(
+      /\.filter-activity-btn:focus-visible[\s\S]*?outline:\s*none\s*!important[\s\S]*?box-shadow:\s*none\s*!important/i.test(
+        compiledCss
+      ),
+      ".filter-activity-btn:focus/:focus-visible must set outline: none !important and box-shadow: none !important"
+    );
+
+    // AppPane.tsx & Footer.tsx contract verification
+    const appPaneSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"), "utf8");
+    assert.ok(
+      /const\s*\[\s*filterPanelOpen\s*,\s*setFilterPanelOpen\s*\]\s*=\s*useState<boolean>\(false\)/.test(appPaneSrc),
+      "AppPane.tsx must track filterPanelOpen state"
+    );
+    assert.ok(
+      appPaneSrc.includes("isFooterMounted") &&
+        appPaneSrc.includes("setFilterPanelOpen(false)") &&
+        appPaneSrc.includes("footerControlRef.current = null"),
+      "AppPane.tsx must reset filterPanelOpen and clear footerControlRef.current when !isFooterMounted"
+    );
+    assert.ok(
+      appPaneSrc.includes("onExpandedChange={setFilterPanelOpen}") &&
+        appPaneSrc.includes("filterOpen={filterPanelOpen}") &&
+        /onToggleFilter=\{\(\)\s*=>\s*footerControlRef\.current\?\.toggleExpanded\?\.\(\)\}/.test(appPaneSrc),
+      "AppPane.tsx must wire onExpandedChange, filterOpen, and onToggleFilter cleanly"
+    );
   });
 
   console.log(`\n${BOLD}${CYAN}----------------------------------------------------------------------${RESET}`);

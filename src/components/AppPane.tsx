@@ -677,6 +677,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   }, []);
 
   const footerControlRef = useRef<FooterControl | null>(null);
+  const [filterPanelOpen, setFilterPanelOpen] = useState<boolean>(false);
   const expandedEventRef = useRef(expandedEvent);
   expandedEventRef.current = expandedEvent;
   const handleExpandEventRef = useRef(handleExpandEvent);
@@ -957,6 +958,16 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   let pivotSidebar: JSX.Element | null = null;
 
   const activeLoading = appState.activeLoadingFile;
+  const isFooterMounted =
+    !(activeLoading && (activeLoading.isLoading || activeLoading.error)) &&
+    Boolean(appState.initialized && viewState !== null && viewState.dataView !== null);
+
+  useEffect(() => {
+    if (!isFooterMounted) {
+      setFilterPanelOpen(false);
+      footerControlRef.current = null;
+    }
+  }, [isFooterMounted]);
 
   if (activeLoading && activeLoading.isLoading) {
     pivotSidebar = null;
@@ -1071,6 +1082,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           rightFooterSlot={rightFooterSlot}
           onFilter={onFilter}
           registerFooterControl={handleRegisterFooterControl}
+          onExpandedChange={setFilterPanelOpen}
         />
       </div>
     );
@@ -1158,6 +1170,8 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           showDataSources={showDataSources}
           appState={appState}
           stateRef={stateRef}
+          filterOpen={filterPanelOpen}
+          onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
         />
         {dataSourceSidebar}
         {pivotSidebar}

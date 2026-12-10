@@ -57,26 +57,38 @@
   }
 
   &.pulex-activity-data {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-data, #0284c7) !important;
       background-color: var(--pulex-group-data-soft, rgba(2, 132, 199, 0.12)) !important;
     }
   }
 
   &.pulex-activity-transform {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-transform, #d97706) !important;
       background-color: var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12)) !important;
     }
   }
 
   &.pulex-activity-system {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-system, #475569) !important;
       background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.12)) !important;
+    }
+  }
+
+  &.bp4-disabled,
+  &:disabled {
+    &,
+    &:hover,
+    &.bp4-active {
+      opacity: 0.42;
+      cursor: not-allowed;
+      background-color: transparent !important;
+      color: var(--md-sys-color-outline, #747775) !important;
     }
   }
 }
@@ -85,32 +97,44 @@
 .toad-dark .activityBar .bp4-button {
   color: var(--md-sys-color-on-surface-variant, #9da1b0);
 
-  &:hover {
+  &:hover:not(.bp4-disabled):not(:disabled) {
     color: var(--md-sys-color-on-surface, #e3e3e8);
     background-color: rgba(255, 255, 255, 0.08) !important;
   }
 
   &.pulex-activity-data {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-data, #38bdf8) !important;
       background-color: var(--pulex-group-data-soft, rgba(56, 189, 248, 0.16)) !important;
     }
   }
 
   &.pulex-activity-transform {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-transform, #fbbf24) !important;
       background-color: var(--pulex-group-transform-soft, rgba(251, 191, 36, 0.16)) !important;
     }
   }
 
   &.pulex-activity-system {
-    &:hover,
-    &.bp4-active {
+    &:hover:not(.bp4-disabled):not(:disabled),
+    &.bp4-active:not(.bp4-disabled):not(:disabled) {
       color: var(--pulex-group-system, #94a3b8) !important;
       background-color: var(--pulex-group-system-soft, rgba(148, 163, 184, 0.16)) !important;
+    }
+  }
+
+  &.bp4-disabled,
+  &:disabled {
+    &,
+    &:hover,
+    &.bp4-active {
+      opacity: 0.38;
+      cursor: not-allowed;
+      background-color: transparent !important;
+      color: var(--md-sys-color-on-surface-variant, #9da1b0) !important;
     }
   }
 }
@@ -121,6 +145,8 @@
 
 .activityBar button:focus,
 .activityBar button:focus-visible,
+.filter-activity-btn:focus,
+.filter-activity-btn:focus-visible,
 .settings-activity-btn:focus,
 .settings-activity-btn:focus-visible {
   outline: none !important;

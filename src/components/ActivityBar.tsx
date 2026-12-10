@@ -21,6 +21,8 @@ export interface ActivityBarProps {
   showDataSources: boolean;
   appState?: AppState;
   stateRef: StateRef<AppState>;
+  filterOpen?: boolean;
+  onToggleFilter?: () => void;
 }
 
 const ACTIVITY_TO_ZONE: Partial<Record<Activity, FocusZone>> = {
@@ -35,6 +37,8 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
   showDataSources,
   appState,
   stateRef,
+  filterOpen,
+  onToggleFilter,
 }) => {
   const handleActivityClick =
     (buttonActivity: Activity) =>
@@ -79,6 +83,11 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
     : null;
 
   const isParseOpen = activity === "Parse" || Boolean(appState?.regexDialogOpen);
+  const filterDisabled =
+    appState !== undefined
+      ? !Boolean(appState.viewState?.dataView) ||
+        Boolean(appState.activeLoadingFile?.isLoading || appState.activeLoadingFile?.error)
+      : !onToggleFilter;
 
   return (
     <div className={"activityBar"}>
@@ -106,6 +115,21 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
         }}
       >
         <KeyBadge keys="3" group="transform" scope="landmark" corner />
+      </Button>
+      <Button
+        icon="filter"
+        minimal={true}
+        active={Boolean(filterOpen)}
+        disabled={filterDisabled}
+        className="filter-activity-btn pulex-activity-transform"
+        aria-label="Filter"
+        title="Filter (/ or Ctrl+F)"
+        onClick={() => {
+          if (filterDisabled) return;
+          onToggleFilter?.();
+        }}
+      >
+        <KeyBadge keys="/" group="transform" scope="landmark" corner />
       </Button>
       <div
         style={{

@@ -42,6 +42,7 @@ export interface FooterProps {
   onFilter?: (filterExp: reltab.FilterExp) => void;
   rightFooterSlot?: JSX.Element;
   registerFooterControl?: (ctrl: FooterControl) => void;
+  onExpandedChange?: (expanded: boolean) => void;
 }
 
 export const Footer: React.FunctionComponent<FooterProps> = (
@@ -53,6 +54,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
     rightFooterSlot = undefined,
     onFilter,
     registerFooterControl,
+    onExpandedChange,
   } = props;
   const [expanded, setExpanded] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -103,7 +105,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   expandedRef.current = expanded;
   const currentAppFERef = useRef<reltab.FilterExp>(currentAppFE);
   currentAppFERef.current = currentAppFE;
+  const onExpandedChangeRef = useRef(onExpandedChange);
+  onExpandedChangeRef.current = onExpandedChange;
   const FILTER_DEBOUNCE_MS = 180;
+
+  useEffect(() => {
+    onExpandedChangeRef.current?.(expanded);
+  }, [expanded]);
 
   const clearPendingDebounce = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -120,13 +128,15 @@ export const Footer: React.FunctionComponent<FooterProps> = (
 
   const handleFilterButtonClicked = (event: any) => {
     event.preventDefault();
-    const nextState = !expanded;
+    const nextState = !expandedRef.current;
     if (nextState) {
-      setAppliedFE(currentAppFE);
-      setActiveFE(currentAppFE);
+      setAppliedFE(currentAppFERef.current);
+      setActiveFE(currentAppFERef.current);
       setDirty(false);
     }
+    expandedRef.current = nextState;
     setExpanded(nextState);
+    setFocusZone(nextState ? "filter" : "grid");
   };
 
   const handleFilterCancel = () => {
@@ -137,8 +147,10 @@ export const Footer: React.FunctionComponent<FooterProps> = (
       onFilter?.(fe);
     }
     setActiveFE(fe);
+    expandedRef.current = false;
     setExpanded(false);
     setDirty(false);
+    setFocusZone("grid");
   };
 
   const handleFilterApply = (fe: reltab.FilterExp) => {
@@ -154,8 +166,10 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   handleFilterApplyRef.current = handleFilterApply;
 
   const handleFilterDone = () => {
+    expandedRef.current = false;
     setExpanded(false);
     setDirty(false);
+    setFocusZone("grid");
   };
 
   // Module 1 Query change (from visual tree or actions in FilterEditor)
@@ -204,26 +218,28 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   useEffect(() => {
     if (registerFooterControl) {
       registerFooterControl({
-        isExpanded: () => expanded,
+        isExpanded: () => expandedRef.current,
         addRuleFromDetail: handleAddRuleFromDetail,
         toggleExpanded: () => {
-          setExpanded((prev) => {
-            const nextState = !prev;
-            if (nextState) {
-              setAppliedFE(currentAppFE);
-              setActiveFE(currentAppFE);
-              setDirty(false);
-            }
-            return nextState;
-          });
+          const nextState = !expandedRef.current;
+          if (nextState) {
+            setAppliedFE(currentAppFERef.current);
+            setActiveFE(currentAppFERef.current);
+            setDirty(false);
+          }
+          expandedRef.current = nextState;
+          setExpanded(nextState);
+          setFocusZone(nextState ? "filter" : "grid");
         },
         setExpanded: (val: boolean) => {
           if (val) {
-            setAppliedFE(currentAppFE);
-            setActiveFE(currentAppFE);
+            setAppliedFE(currentAppFERef.current);
+            setActiveFE(currentAppFERef.current);
             setDirty(false);
           }
+          expandedRef.current = val;
           setExpanded(val);
+          setFocusZone(val ? "filter" : "grid");
         },
         applyFilter: () => {
           handleFilterApplyRef.current(activeFERef.current);
@@ -233,6 +249,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
             setDirty(false);
+            expandedRef.current = true;
             setExpanded(true);
           }
           setFocusZone("filter");
@@ -259,6 +276,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
             setAppliedFE(currentAppFERef.current);
             setActiveFE(currentAppFERef.current);
             setDirty(false);
+            expandedRef.current = true;
             setExpanded(true);
           }
           setRawSqlSignal((prev) => prev + 1);
@@ -275,7 +293,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
         },
       });
     }
-  }, [expanded, currentAppFE, handleAddRuleFromDetail, registerFooterControl]);
+  }, [handleAddRuleFromDetail, registerFooterControl]);
 
   // Drag resizer handlers
   const handleResizerMouseDown = (e: React.MouseEvent) => {

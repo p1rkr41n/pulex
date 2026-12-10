@@ -5,11 +5,19 @@
 //! Binary Guard, Streaming Transcoder, Derived View Registry, and Arrow IPC streamer.
 
 use crate::engine::duckdb_pool::{execute_batch_ffi, query_arrow_batches_ffi};
+use crate::engine::forensic_decoder::{
+    decode_by_type, scan_row_capabilities, ForensicDecodeRequest, ForensicScanBatchRequest,
+    ForensicScanBatchResponse,
+};
 use crate::engine::histogram::{
     assemble_histograms, build_histogram_union_sql, plan_histogram_columns, HistogramBinRow,
     NumericColumnHistogramDto,
 };
 use crate::engine::json_scanner::{scan_json_schema_with_state, ScanJsonSchemaRequest};
+use crate::engine::parse_scanner::{
+    scan_sample_with_state, validate_batch_with_state, ParseScanSampleRequest,
+    ParseValidateBatchRequest,
+};
 use crate::engine::query_compiler::{QueryExpCompiler, QueryRep};
 use crate::engine::stats_cache::{
     query_distinct_values_on_conn, ColumnStatsDto, ColumnStatsMap, GetDistinctValuesRequest,
@@ -906,6 +914,42 @@ pub async fn handle_scan_json_schema(state: &AppState, payload: Value) -> Result
         .map_err(|e| format!("Invalid scan_json_schema payload: {}", e))?;
     let resp = scan_json_schema_with_state(state, req).await?;
     serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust parse sample scanner handler (`pulex:parse_scan_sample`)
+pub async fn handle_parse_scan_sample(state: &AppState, payload: Value) -> Result<Value, String> {
+    let req: ParseScanSampleRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid parse_scan_sample payload: {}", e))?;
+    let resp = scan_sample_with_state(state, req).await?;
+    serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust parse batch validation handler (`pulex:parse_validate_batch`)
+pub async fn handle_parse_validate_batch(state: &AppState, payload: Value) -> Result<Value, String> {
+    let req: ParseValidateBatchRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid parse_validate_batch payload: {}", e))?;
+    let resp = validate_batch_with_state(state, req).await?;
+    serde_json::to_value(&resp).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust forensic decode handler (`pulex:forensic_decode`)
+pub async fn handle_forensic_decode(payload: Value) -> Result<Value, String> {
+    let req: ForensicDecodeRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid forensic_decode payload: {}", e))?;
+    let res = decode_by_type(&req.decode_type, &req.text)?;
+    serde_json::to_value(&res).map_err(|e| format!("Response serialization error: {}", e))
+}
+
+/// Native Rust forensic batch capability scanner (`pulex:forensic_scan_batch`)
+pub async fn handle_forensic_scan_batch(payload: Value) -> Result<Value, String> {
+    let req: ForensicScanBatchRequest = serde_json::from_value(payload)
+        .map_err(|e| format!("Invalid forensic_scan_batch payload: {}", e))?;
+    let capabilities = match req.row {
+        Some(ref row_map) => scan_row_capabilities(row_map),
+        None => serde_json::Map::new(),
+    };
+    serde_json::to_value(&ForensicScanBatchResponse { capabilities })
+        .map_err(|e| format!("Response serialization error: {}", e))
 }
 
 /// Native Rust derived view builder handler (`pulex:create_derived_view`)
@@ -3049,5 +3093,39 @@ mod tests {
         assert_eq!(row["txt"], Value::Null);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_handle_forensic_decode_and_scan_batch() {
+        let dec = handle_forensic_decode(json!({
+            "decodeType": "b64_utf8",
+            "text": "SW52b2tlLU1pbWlrYXR6"
+        }))
+        .await
+        .expect("forensic_decode should succeed");
+        assert_eq!(dec["success"], json!(true));
+        assert_eq!(dec["result"], json!("Invoke-Mimikatz"));
+
+        let dec_alias = handle_forensic_decode(json!({
+            "type": "defang",
+            "text": "https://evil.com/p"
+        }))
+        .await
+        .expect("forensic_decode type alias should succeed");
+        assert_eq!(dec_alias["success"], json!(true));
+        assert_eq!(dec_alias["result"], json!("hxxps://evil[.]com/p"));
+
+        let scan = handle_forensic_scan_batch(json!({
+            "row": {
+                "_internal": "https://ignored.com",
+                "cmd": "powershell -enc cABvAHcAZQByAHMAaABlAGwAbAA=",
+                "Details": "{\"url\":\"https://evil.com/a\"}"
+            }
+        }))
+        .await
+        .expect("forensic_scan_batch should succeed");
+        assert!(scan["capabilities"]["_internal"].is_null());
+        assert_eq!(scan["capabilities"]["cmd"]["canDecodeUtf16LE"], json!(true));
+        assert_eq!(scan["capabilities"]["Details.url"]["canDefang"], json!(true));
     }
 }

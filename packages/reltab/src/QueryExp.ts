@@ -1,5 +1,3 @@
-import { colIsString, ColumnType } from "./ColumnType";
-import { registerQueryToSqlAst } from "./BaseSQLDialect";
 import {
   asString,
   BinValExp,
@@ -7,83 +5,24 @@ import {
   col,
   ColumnExtendExp,
   constVal,
-  safeJsonReplacer,
-  sqlEscapeString,
   UnaryValExp,
 } from "./defs";
-import { SQLDialect } from "./dialect";
 import {
   BinRelExp,
   FilterExp,
-  SubExp,
   UnaryRelExp,
   OmniSearchRelExp,
 } from "./FilterExp";
-import { queryGetSchema } from "./getSchema";
-import { ppOut, StringBuffer } from "./defs";
-import { ppSQLQuery } from "./pp";
 import {
   AggColSpec,
   ColumnExtendOptions,
   ColumnMapInfo,
-  ConcatQueryRep,
-  ExtendQueryRep,
-  FilterQueryRep,
-  GroupByQueryRep,
-  JoinQueryRep,
   JoinType,
-  MapColumnsByIndexQueryRep,
-  MapColumnsQueryRep,
-  ProjectQueryRep,
   QueryLeafDep,
   QueryRep,
-  SortQueryRep,
-  SqlQueryRep,
-  TableQueryRep,
 } from "./QueryRep";
 import { Schema } from "./Schema";
-import {
-  mkAggExp,
-  mkColSelItem,
-  SQLFromQuery,
-  SQLQueryAST,
-  SQLSelectAST,
-  SQLSelectListItem,
-} from "./SQLQuery";
-import { Row, LeafSchemaMap, TableRep } from "./TableRep";
-import * as _ from "lodash";
-
-type QueryOp =
-  | "sql"
-  | "table"
-  | "project"
-  | "filter"
-  | "groupBy"
-  | "mapColumns"
-  | "mapColumnsByIndex"
-  | "concat"
-  | "sort"
-  | "extend"
-  | "join";
-
-/*
- * generate a SQL literal for the given value based on its
- * column type.
- *
- * Will need work if we enrich the column type system.
- */
-
-export const sqlLiteralVal = (ct: ColumnType, jsVal: any): string => {
-  let ret;
-
-  if (jsVal == null) {
-    ret = "null";
-  } else {
-    ret = colIsString(ct) ? sqlEscapeString(jsVal) : jsVal.toString();
-  }
-
-  return ret;
-};
+import { Row, TableRep } from "./TableRep";
 
 export type QueryLeafDepsMap = Map<string, QueryLeafDep>;
 
@@ -173,34 +112,8 @@ export class QueryExp {
     return this.groupBy([col], []);
   }
 
-  toSql(
-    dialect: SQLDialect,
-    tableMap: LeafSchemaMap,
-    offset?: number,
-    limit?: number
-  ): string {
-    const sql = dialect.queryToSql(tableMap, this._rep, offset, limit);
-    return ppSQLQuery(dialect, sql);
-  }
-
-  toCountSql(dialect: SQLDialect, tableMap: LeafSchemaMap): string {
-    return ppSQLQuery(dialect, queryToCountSql(dialect, tableMap, this._rep));
-  }
-
-  getSchema(dialect: SQLDialect, tableMap: LeafSchemaMap): Schema {
-    return queryGetSchema(dialect, tableMap, this._rep);
-  }
-
   getLeafDeps(): QueryLeafDepsMap {
     return queryGetLeafDeps(this._rep);
-  }
-
-  // render this query as a JavaScript expression:
-  toJS(): string {
-    let strBuf: StringBuffer = [];
-    queryToJSAux(strBuf, 0, this._rep);
-    const ret = strBuf.join("");
-    return ret;
   }
 }
 
@@ -300,149 +213,6 @@ export const deserializeTableRepJson = (json: any): TableRep => {
   return tableRep;
 };
 
-type GenSQLFunc = (tableMap: LeafSchemaMap, q: QueryExp) => SQLQueryAST;
-type GenSQLMap = {
-  [operator: string]: GenSQLFunc;
-};
-
-const schemaToSelectCols = (
-  dialect: SQLDialect,
-  tableMap: LeafSchemaMap,
-  query: QueryRep
-): SQLSelectListItem[] => {
-  const schema = queryGetSchema(dialect, tableMap, query);
-  return schema.columns.map((cid) =>
-    mkColSelItem(cid, schema.columnType(cid))
-  );
-};
-
-const queryRepToUnpagedSqlAST = (
-  dialect: SQLDialect,
-  tableMap: LeafSchemaMap,
-  query: QueryRep
-): SQLQueryAST => {
-  switch (query.operator) {
-    case "sql": {
-      const key = JSON.stringify(query, safeJsonReplacer);
-      const schema = tableMap[key];
-      if (!schema) {
-        throw new Error(`Could not find schema for base query ( ${query} )`);
-      }
-      const sel: SQLSelectAST = {
-        selectCols: schema.columns.map((cid) =>
-          mkColSelItem(cid, schema.columnType(cid))
-        ),
-        from: `( ${query.sqlQuery} )`,
-        groupBy: [],
-        orderBy: [],
-      };
-      return { selectStmts: [sel] };
-    }
-    case "table": {
-      const key = JSON.stringify(query, safeJsonReplacer);
-      const schema = tableMap[key];
-      const selectCols = schema
-        ? schema.columns.map((cid) =>
-            mkColSelItem(cid, schema.columnType(cid))
-          )
-        : [];
-      const sel: SQLSelectAST = {
-        selectCols,
-        from: query.tableName,
-        groupBy: [],
-        orderBy: [],
-      };
-      return { selectStmts: [sel] };
-    }
-    case "concat":
-      return {
-        selectStmts: [
-          ...queryRepToUnpagedSqlAST(dialect, tableMap, query.from).selectStmts,
-          ...queryRepToUnpagedSqlAST(dialect, tableMap, query.target)
-            .selectStmts,
-        ],
-      };
-    case "join": {
-      const on = typeof query.on === "string" ? [query.on] : query.on;
-      const sel: SQLSelectAST = {
-        selectCols: schemaToSelectCols(dialect, tableMap, query),
-        from: {
-          expType: "join",
-          joinType: query.joinType,
-          lhs: queryRepToUnpagedSqlAST(dialect, tableMap, query.lhs),
-          lhsTblAlias: "tA",
-          rhs: queryRepToUnpagedSqlAST(dialect, tableMap, query.rhs),
-          rhsTblAlias: "tB",
-        },
-        on,
-        groupBy: [],
-        orderBy: [],
-      };
-      return { selectStmts: [sel] };
-    }
-    case "filter":
-    case "sort":
-    case "groupBy":
-    case "project":
-    case "mapColumns":
-    case "mapColumnsByIndex":
-    case "extend": {
-      const subSql = queryRepToUnpagedSqlAST(dialect, tableMap, query.from);
-      const sel: SQLSelectAST = {
-        selectCols: schemaToSelectCols(dialect, tableMap, query),
-        from: { expType: "query", query: subSql },
-        where: query.operator === "filter" ? query.fexp : undefined,
-        groupBy: query.operator === "groupBy" ? query.cols : [],
-        orderBy:
-          query.operator === "sort"
-            ? query.keys.map(([col, asc]) => ({ col, asc }))
-            : [],
-      };
-      return { selectStmts: [sel] };
-    }
-    default: {
-      const invalidQuery: never = query;
-      throw new Error(
-        "queryRepToUnpagedSqlAST: No implementation for operator: " +
-          String(invalidQuery)
-      );
-    }
-  }
-};
-
-registerQueryToSqlAst(queryRepToUnpagedSqlAST);
-
-// Generate a count(*) as rowCount wrapper around a query:
-const queryToCountSql = (
-  dialect: SQLDialect,
-  tableMap: LeafSchemaMap,
-  query: QueryRep
-): SQLQueryAST => {
-  const sqsql = dialect.queryToSql(tableMap, query);
-  const colExp = mkAggExp("count", constVal("*"));
-  const as = "rowCount";
-  const selectCols: SQLSelectListItem[] = [
-    {
-      colExp,
-      colType: dialect.coreColumnTypes.integer,
-      as,
-    },
-  ];
-  const from: SQLFromQuery = {
-    expType: "query",
-    query: sqsql,
-  };
-  const retSel: SQLSelectAST = {
-    selectCols,
-    from,
-    groupBy: [],
-    orderBy: [],
-  };
-  return {
-    selectStmts: [retSel],
-  };
-};
-
 // Create base of a query expression chain by starting with "table":
 export const tableQuery = (tableName: string): QueryExp => {
   return new QueryExp({ operator: "table", tableName });
@@ -451,272 +221,6 @@ export const tableQuery = (tableName: string): QueryExp => {
 // Create base of a query expression chain by starting with a sql query:
 export const sqlQuery = (sqlQuery: string): QueryExp => {
   return new QueryExp({ operator: "sql", sqlQuery });
-};
-
-const sqlQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: SqlQueryRep
-): number => {
-  ppOut(dst, depth, `sqlQuery("${query.sqlQuery}")`);
-  return depth + 1;
-};
-
-const tableQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: TableQueryRep
-): number => {
-  ppOut(dst, depth, `tableQuery("${query.tableName}")`);
-  return depth + 1;
-};
-
-const projectQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: ProjectQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.project(${JSON.stringify(query.cols)})`);
-  return depth;
-};
-
-const aggColSpecToJS = (agg: AggColSpec): string => JSON.stringify(agg);
-
-const groupByQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: GroupByQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  const aggColJSStr = `[ ${query.aggs.map(aggColSpecToJS).join(", ")} ]`;
-  ppOut(dst, depth, `.groupBy(${JSON.stringify(query.cols)}, ${aggColJSStr})`);
-  return depth;
-};
-
-// map to corresponding JS method name:
-const jsOpMap = {
-  EQ: "eq",
-  NEQ: "neq",
-  GT: "gt",
-  GE: "ge",
-  LT: "lt",
-  LE: "le",
-  ISNULL: "isNull",
-  NOTNULL: "isNotNull",
-  BEGINS: "begins",
-  NOTBEGINS: "notBegins",
-  ENDS: "ends",
-  NOTENDS: "notEnds",
-  CONTAINS: "contains",
-  NOTCONTAINS: "notContains",
-  IN: "in",
-  NOTIN: "notIn",
-};
-
-const unaryRelExpToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  exp: UnaryRelExp
-) => {
-  const opName = jsOpMap[exp.op];
-  ppOut(dst, depth, `.${opName}(${colExtendExpToJSStr(exp.arg)})`);
-};
-
-const binRelExpToJSAux = (dst: StringBuffer, depth: number, exp: BinRelExp) => {
-  const opName = jsOpMap[exp.op];
-  ppOut(
-    dst,
-    depth,
-    `.${opName}(${colExtendExpToJSStr(exp.lhs)}, ${colExtendExpToJSStr(
-      exp.rhs
-    )})`
-  );
-};
-
-const subExpToJSAux = (dst: StringBuffer, depth: number, subExp: SubExp) => {
-  switch (subExp.expType) {
-    case "FilterExp":
-      filterExpToJSAux(dst, depth, subExp);
-      break;
-    case "BinRelExp":
-      binRelExpToJSAux(dst, depth, subExp);
-      break;
-    case "UnaryRelExp":
-      unaryRelExpToJSAux(dst, depth, subExp);
-      break;
-    case "OmniSearchRelExp":
-      ppOut(dst, depth, `omniSearch(${JSON.stringify(subExp.searchTerm)})`);
-      break;
-    case "RawSqlRelExp":
-      ppOut(dst, depth, `rawSql(${JSON.stringify(subExp.sqlPredicate)})`);
-      break;
-    default:
-      const foo: never = subExp;
-      throw new Error(
-        "subExpToJSAux: unknown expression type: " + JSON.stringify(subExp)
-      );
-  }
-};
-
-const filterExpToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  fexp: FilterExp
-) => {
-  let opName: string = fexp.op.toLowerCase();
-  ppOut(dst, depth, `${opName}()`);
-  fexp.opArgs.forEach((subExp: SubExp) => {
-    dst.push("\n");
-    subExpToJSAux(dst, depth + 1, subExp);
-  });
-};
-
-const filterQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: FilterQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.filter(\n`);
-  filterExpToJSAux(dst, depth + 1, query.fexp);
-  dst.push(")");
-  return depth;
-};
-
-const mapColumnsQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: MapColumnsQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.mapColumns(${JSON.stringify(query.cmap)})`);
-  return depth;
-};
-
-const mapColumnsByIndexQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: MapColumnsByIndexQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.mapColumnsByIndex(${JSON.stringify(query.cmap)})`);
-  return depth;
-};
-
-const concatQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: ConcatQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.concat(\n`);
-  queryToJSAux(dst, depth + 1, query.target);
-  dst.push(")");
-  return depth;
-};
-
-const sortQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: SortQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  ppOut(dst, depth, `.sort(${JSON.stringify(query.keys)})`);
-  return depth;
-};
-
-const colExtendExpToJSStr = (colExp: ColumnExtendExp): string => {
-  switch (colExp.expType) {
-    case "ColRef":
-      return `col("${colExp.colName}")`;
-    case "ConstVal":
-      return `constVal(${JSON.stringify(colExp.val)})`;
-    case "AsString":
-      return `asString(${JSON.stringify(colExp.valExp)})`;
-    case "CastExp":
-      return `cast('${colExp.asType.sqlTypeName}', ${JSON.stringify(
-        colExp.subExp
-      )})`;
-    default:
-      throw new Error(
-        `colExtendExptoJSStr: unknown expType in column expression ${JSON.stringify(
-          colExp
-        )}`
-      );
-  }
-};
-
-const extendQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: ExtendQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.from);
-  dst.push("\n");
-  const expJSStr = colExtendExpToJSStr(query.colExp);
-  ppOut(
-    dst,
-    depth,
-    `.extend("${query.colId}", ${expJSStr}, ${JSON.stringify(query.opts)} )`
-  );
-  return depth;
-};
-
-const joinQueryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: JoinQueryRep
-): number => {
-  depth = queryToJSAux(dst, depth, query.lhs);
-  dst.push("\n");
-  ppOut(dst, depth, `.join(\n`);
-  queryToJSAux(dst, depth + 1, query.rhs);
-  dst.push(",\n");
-  ppOut(dst, depth + 1, `${JSON.stringify(query.on)},\n`);
-  ppOut(dst, depth + 1, `${JSON.stringify(query.joinType)})`);
-  return depth;
-};
-
-const queryToJSAux = (
-  dst: StringBuffer,
-  depth: number,
-  query: QueryRep
-): number => {
-  switch (query.operator) {
-    case "sql":
-      return sqlQueryToJSAux(dst, depth, query);
-    case "table":
-      return tableQueryToJSAux(dst, depth, query);
-    case "project":
-      return projectQueryToJSAux(dst, depth, query);
-    case "groupBy":
-      return groupByQueryToJSAux(dst, depth, query);
-    case "filter":
-      return filterQueryToJSAux(dst, depth, query);
-    case "mapColumns":
-      return mapColumnsQueryToJSAux(dst, depth, query);
-    case "mapColumnsByIndex":
-      return mapColumnsByIndexQueryToJSAux(dst, depth, query);
-    case "concat":
-      return concatQueryToJSAux(dst, depth, query);
-    case "sort":
-      return sortQueryToJSAux(dst, depth, query);
-    case "extend":
-      return extendQueryToJSAux(dst, depth, query);
-    case "join":
-      return joinQueryToJSAux(dst, depth, query);
-    default:
-      const invalidQuery: never = query;
-      throw new Error("queryToJSAux: No implementation for operator: " + query);
-  }
 };
 
 /*
@@ -763,6 +267,4 @@ const queryGetLeafDeps = (query: QueryRep): QueryLeafDepsMap => {
   const deps: QueryLeafDepsMap = new Map<string, QueryLeafDep>();
   queryGetLeafDepsAux(deps, query);
   return deps;
-  // const ret = new Set(deps.values());
-  // return ret;
 };

@@ -66,7 +66,13 @@ const compileTs = (module, filename) => {
 };
 require.extensions[".ts"] = compileTs;
 require.extensions[".tsx"] = compileTs;
+require.extensions[".css"] = () => {};
+require.extensions[".less"] = () => {};
+require.extensions[".scss"] = () => {};
 
+const React = require("react");
+const ReactDOMClient = require("react-dom/client");
+require("@blueprintjs/core");
 const arrow = require("@apache-arrow/es2015-cjs");
 const reltab = require("reltab");
 const oneref = require("oneref");
@@ -96,6 +102,10 @@ const { TauriHostAdapter } = require(path.resolve(
 const { getHostBridge } = require(path.resolve(
   WORKSPACE_ROOT,
   "packages/host-bridge/src/index.ts"
+));
+const parseTypes = require(path.resolve(
+  WORKSPACE_ROOT,
+  "src/components/parse/types.ts"
 ));
 
 const BOLD = "\x1b[1m";
@@ -157,6 +167,446 @@ function makeTableRep(colNames, rowCount, charsPerCell) {
     rows[i] = r;
   }
   return new reltab.TableRep(schema, rows);
+}
+
+function matchesSimpleSel(el, compound) {
+  let rest = compound;
+  const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length > 0) {
+    if (rest[0] === ".") {
+      const m = rest.slice(1).match(/^[^.\[#:\s]+/);
+      if (!m) return false;
+      if (!(el.className || "").split(/\s+/).includes(m[0])) return false;
+      rest = rest.slice(1 + m[0].length);
+    } else if (rest[0] === "#") {
+      const m = rest.slice(1).match(/^[^.\[#:\s]+/);
+      if (!m) return false;
+      if (el.id !== m[0] && el.getAttribute("id") !== m[0]) return false;
+      rest = rest.slice(1 + m[0].length);
+    } else if (rest[0] === "[") {
+      const closeIdx = rest.indexOf("]");
+      if (closeIdx === -1) return false;
+      const inner = rest.slice(1, closeIdx);
+      const eq = inner.indexOf("=");
+      if (eq === -1) {
+        if (el.getAttribute(inner) === null) return false;
+      } else {
+        const k = inner.slice(0, eq);
+        const v = inner.slice(eq + 1).replace(/^['"]|['"]$/g, "");
+        if (el.getAttribute(k) !== v) return false;
+      }
+      rest = rest.slice(closeIdx + 1);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function withParseDomShim(fn) {
+  const keys = [
+    "document",
+    "window",
+    "innerWidth",
+    "innerHeight",
+    "getComputedStyle",
+    "navigator",
+    "localStorage",
+    "HTMLElement",
+    "HTMLInputElement",
+    "HTMLTextAreaElement",
+    "HTMLSelectElement",
+    "HTMLButtonElement",
+    "HTMLIFrameElement",
+    "SVGElement",
+    "Element",
+    "Node",
+    "CustomEvent",
+    "Event",
+    "MouseEvent",
+    "addEventListener",
+    "removeEventListener",
+    "dispatchEvent",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    "IS_REACT_ACT_ENVIRONMENT",
+  ];
+  const prev = {};
+  for (const k of keys) {
+    prev[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+  }
+
+  let docRef = null;
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag ? tag.toUpperCase() : "";
+      this.nodeName = this.tagName;
+      this.nodeType = 1;
+      this.children = [];
+      this.childNodes = this.children;
+      this.attributes = {};
+      this.style = {};
+      this.listeners = {};
+      this.className = "";
+      this.disabled = false;
+      this.parentNode = null;
+      this.ownerDocument = docRef;
+      this.dataset = {};
+      this.classList = {
+        add: (...cls) => {
+          const s = new Set((this.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) s.add(c);
+          this.className = Array.from(s).join(" ");
+        },
+        remove: (...cls) => {
+          const s = new Set((this.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) s.delete(c);
+          this.className = Array.from(s).join(" ");
+        },
+        contains: (c) => (this.className || "").split(/\s+/).includes(c),
+      };
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get type() {
+      if (this.attributes.type) return this.attributes.type;
+      if (this.tagName === "TEXTAREA") return "textarea";
+      if (this.tagName === "SELECT") return this.multiple ? "select-multiple" : "select-one";
+      return "text";
+    }
+    getBoundingClientRect() {
+      return { top: 24, left: 24, width: 120, height: 24, right: 144, bottom: 48 };
+    }
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+      if (k === "class") this.className = String(v);
+      if (k === "id") this.id = String(v);
+      if (k === "disabled") this.disabled = v !== "false";
+      if (k === "value") this._value = String(v);
+      if (k === "checked") this.checked = v !== "false";
+    }
+    getAttribute(k) {
+      if (k === "class") return this.className || null;
+      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+    }
+    hasAttribute(k) {
+      if (k === "class") return Boolean(this.className);
+      return Object.prototype.hasOwnProperty.call(this.attributes, k);
+    }
+    removeAttribute(k) {
+      delete this.attributes[k];
+      if (k === "disabled") this.disabled = false;
+      if (k === "class") this.className = "";
+    }
+    get options() {
+      return this.querySelectorAll("option");
+    }
+    get selectedOptions() {
+      return this.options.filter((o) => o.selected);
+    }
+    get selected() {
+      return Boolean(this._selected);
+    }
+    set selected(v) {
+      this._selected = Boolean(v);
+      if (
+        this._selected &&
+        this.tagName === "OPTION" &&
+        this.parentNode &&
+        this.parentNode.tagName === "SELECT" &&
+        !this.parentNode.multiple
+      ) {
+        for (const sib of this.parentNode.options) {
+          if (sib !== this) sib._selected = false;
+        }
+      }
+    }
+    get value() {
+      if (this.tagName === "SELECT") {
+        const selOpt = this.options.find((o) => o.selected);
+        return selOpt ? selOpt.value : this._value ?? this.options[0]?.value ?? "";
+      }
+      return this._value !== undefined ? this._value : this.attributes.value ?? "";
+    }
+    set value(v) {
+      this._assignedValues = this._assignedValues || [];
+      this._assignedValues.push(v);
+      this._value = v === undefined || v === null ? "" : String(v);
+      if (this.tagName === "SELECT") {
+        for (const opt of this.options) {
+          opt._selected = opt.value === this._value;
+        }
+      }
+    }
+    appendChild(c) {
+      c.parentNode = this;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      c.parentNode = this;
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i >= 0) this.children.splice(i, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    removeChild(c) {
+      const i = this.children.indexOf(c);
+      if (i >= 0) this.children.splice(i, 1);
+      c.parentNode = null;
+      return c;
+    }
+    addEventListener(t, fn) {
+      if (!this.listeners[t]) this.listeners[t] = [];
+      this.listeners[t].push(fn);
+    }
+    removeEventListener(t, fn) {
+      if (this.listeners[t]) {
+        this.listeners[t] = this.listeners[t].filter((f) => f !== fn);
+      }
+    }
+    dispatchEvent(ev) {
+      if (!ev.target) ev.target = this;
+      ev.currentTarget = this;
+      if (!ev.preventDefault) ev.preventDefault = () => { ev.defaultPrevented = true; };
+      if (!ev.stopPropagation) ev.stopPropagation = () => { ev._stopped = true; };
+      if (!ev.stopImmediatePropagation) {
+        ev.stopImmediatePropagation = () => {
+          ev._immediateStopped = true;
+          ev._stopped = true;
+        };
+      }
+      for (const fn of [...(this.listeners[ev.type] || [])]) {
+        fn(ev);
+        if (ev._immediateStopped) break;
+      }
+      if (this.parentNode && ev.bubbles !== false && !ev._stopped) {
+        this.parentNode.dispatchEvent(ev);
+      }
+      return !ev.defaultPrevented;
+    }
+    focus() {
+      if (docRef) docRef.activeElement = this;
+    }
+    blur() {
+      if (docRef && docRef.activeElement === this) docRef.activeElement = docRef.body;
+    }
+    select() {}
+    contains(n) {
+      if (n === this) return true;
+      return this.children.some((c) => c.contains && c.contains(n));
+    }
+    querySelectorAll(sel) {
+      const selectors = sel.split(",").map((s) => s.trim()).filter(Boolean);
+      const out = [];
+      const seen = new Set();
+      const matchesChain = (el, parts) => {
+        if (parts.length === 1) return matchesSimpleSel(el, parts[0]);
+        if (!matchesSimpleSel(el, parts[parts.length - 1])) return false;
+        let idx = parts.length - 2;
+        let cur = el.parentNode;
+        while (cur && idx >= 0) {
+          if (cur.nodeType === 1 && matchesSimpleSel(cur, parts[idx])) idx--;
+          cur = cur.parentNode;
+        }
+        return idx < 0;
+      };
+      const parsedChains = selectors.map((s) => s.split(/\s+/));
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (c.nodeType === 1) {
+            if (parsedChains.some((parts) => matchesChain(c, parts)) && !seen.has(c)) {
+              seen.add(c);
+              out.push(c);
+            }
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    set textContent(v) {
+      this._text = String(v);
+      this.children = [];
+    }
+    get textContent() {
+      return this.children.length
+        ? this.children.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent) ?? "").join("")
+        : this._text || "";
+    }
+  }
+
+  const doc = new FakeNode("#document");
+  docRef = doc;
+  doc.nodeType = 9;
+  doc.documentElement = new FakeNode("html");
+  doc.body = new FakeNode("body");
+  doc.head = new FakeNode("head");
+  doc.appendChild(doc.documentElement);
+  doc.documentElement.appendChild(doc.head);
+  doc.documentElement.appendChild(doc.body);
+  doc.activeElement = doc.body;
+  doc.createElement = (tag) => {
+    const n = new FakeNode(tag);
+    n.ownerDocument = doc;
+    return n;
+  };
+  doc.createElementNS = (_ns, tag) => {
+    const n = new FakeNode(tag);
+    n.ownerDocument = doc;
+    return n;
+  };
+  doc.createTextNode = (txt) => ({
+    nodeType: 3,
+    nodeValue: String(txt),
+    get textContent() { return this.nodeValue; },
+    set textContent(v) { this.nodeValue = String(v); },
+    ownerDocument: doc,
+    parentNode: null,
+  });
+  doc.createComment = (txt) => ({
+    nodeType: 8,
+    nodeValue: String(txt),
+    ownerDocument: doc,
+    parentNode: null,
+  });
+  doc.getElementById = (id) => doc.body.querySelector(`[id="${id}"]`);
+
+  const storageMap = new Map();
+  const localStorageShim = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); },
+    removeItem: (k) => { storageMap.delete(k); },
+    clear: () => { storageMap.clear(); },
+  };
+  const winListeners = {};
+  const activeTimers = new Set();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+
+  doc.defaultView = globalThis;
+  globalThis.document = doc;
+  globalThis.window = globalThis;
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.getComputedStyle = (el) => ({
+    display: el?.style?.display || "block",
+    visibility: el?.style?.visibility || "visible",
+    opacity: el?.style?.opacity || "1",
+  });
+  globalThis.navigator = { userAgent: "node" };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    writable: true,
+    value: localStorageShim,
+  });
+  globalThis.HTMLElement = FakeNode;
+  globalThis.HTMLInputElement = FakeNode;
+  globalThis.HTMLTextAreaElement = FakeNode;
+  globalThis.HTMLSelectElement = FakeNode;
+  globalThis.HTMLButtonElement = FakeNode;
+  globalThis.HTMLIFrameElement = FakeNode;
+  globalThis.SVGElement = FakeNode;
+  globalThis.Element = FakeNode;
+  globalThis.Node = FakeNode;
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, opts) {
+      this.type = type;
+      this.detail = opts?.detail;
+    }
+  };
+  globalThis.Event = class Event {
+    constructor(type, opts = {}) {
+      this.type = type;
+      Object.assign(this, opts);
+    }
+  };
+  globalThis.MouseEvent = class MouseEvent extends globalThis.Event {};
+  globalThis.addEventListener = (t, fn) => {
+    if (!winListeners[t]) winListeners[t] = [];
+    winListeners[t].push(fn);
+  };
+  globalThis.removeEventListener = (t, fn) => {
+    if (winListeners[t]) winListeners[t] = winListeners[t].filter((f) => f !== fn);
+  };
+  globalThis.dispatchEvent = (ev) => {
+    for (const fn of [...(winListeners[ev.type] || [])]) fn(ev);
+    return true;
+  };
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    const id = origSetTimeout(() => {
+      activeTimers.delete(id);
+      cb(...args);
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return origClearTimeout(id);
+  };
+  globalThis.requestAnimationFrame = (cb) => globalThis.setTimeout(cb, 0);
+  globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const container = doc.createElement("div");
+  doc.body.appendChild(container);
+  const root = ReactDOMClient.createRoot(container);
+
+  const helpers = {
+    doc,
+    container,
+    render(el) {
+      React.act(() => {
+        root.render(el);
+      });
+    },
+    async flush(ms = 15) {
+      await React.act(async () => {
+        await new Promise((r) => origSetTimeout(r, ms));
+      });
+    },
+    changeSelect(selectEl, nextVal) {
+      assert.ok(selectEl, "Expected <select> element");
+      React.act(() => {
+        selectEl.value = nextVal;
+        selectEl.dispatchEvent({ type: "change", bubbles: true, cancelable: true });
+      });
+    },
+    click(el) {
+      assert.ok(el, "Expected clickable DOM element");
+      React.act(() => {
+        el.dispatchEvent({ type: "click", bubbles: true, cancelable: true });
+      });
+    },
+  };
+
+  try {
+    return await fn(helpers);
+  } finally {
+    for (const id of activeTimers) origClearTimeout(id);
+    activeTimers.clear();
+    try {
+      React.act(() => {
+        root.unmount();
+      });
+    } catch {}
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    for (const k of keys) {
+      if (prev[k]) Object.defineProperty(globalThis, k, prev[k]);
+      else delete globalThis[k];
+    }
+  }
 }
 
 async function runOptimizationGateTests() {
@@ -705,6 +1155,7 @@ async function runOptimizationGateTests() {
       "src-tauri/src/engine/view_planner.rs",
       "src-tauri/src/engine/stats_cache.rs",
       "src-tauri/src/engine/arrow_encoder.rs",
+      "src-tauri/src/engine/parse_scanner.rs",
       "src-tauri/src/ingest/evtx_parser.rs",
       "src-tauri/src/commands/mod.rs",
       "src-tauri/src/commands/query.rs",
@@ -738,6 +1189,402 @@ async function runOptimizationGateTests() {
       assert.strictEqual(vnRegex.test(content), false, `Found Vietnamese diacritics in ${rel}`);
     }
   });
+
+  // -------------------------------------------------------------------------
+  // SECTION 6: Wave 1 Parse Deep-Scan & Batch Validation Rust-Offload Gates
+  // -------------------------------------------------------------------------
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 6: Wave 1 Parse Deep-Scan & Batch Validation Gates ---${RESET}`);
+
+  test("6.1 src/components/parse/types.ts removes heavy JS engines and exposes thin IPC wrappers", () => {
+    const typesPath = path.resolve(WORKSPACE_ROOT, "src/components/parse/types.ts");
+    assert.ok(fs.existsSync(typesPath), "src/components/parse/types.ts must exist");
+    const typesSrc = fs.readFileSync(typesPath, "utf8");
+
+    const forbiddenSymbols = [
+      "traverseJsonLeaves",
+      "detectFormatFromText",
+      "evaluateLineMatch",
+      "runBatchValidation",
+      "collectSampleEvents",
+      "discoverSimpleCandidates",
+    ];
+    for (const sym of forbiddenSymbols) {
+      assert.strictEqual(
+        typesSrc.includes(sym),
+        false,
+        `types.ts must not contain heavy JS symbol '${sym}'`
+      );
+    }
+    assert.strictEqual(
+      /export\s+function\s+inferType\b/.test(typesSrc),
+      false,
+      "types.ts must not define heavy JS inferType()"
+    );
+
+    assert.strictEqual(typeof parseTypes.scanParseSampleViaIpc, "function");
+    assert.strictEqual(typeof parseTypes.validateParseBatchViaIpc, "function");
+    assert.strictEqual(typeof parseTypes.hasTauriIpc, "function");
+    assert.strictEqual(typeof parseTypes.buildDuckDbJsonPath, "function");
+  });
+
+  test("6.2 RegexDialog.tsx & SimpleParsePanel.tsx remove 1,000-row JS sample pulls and setTimeout(..., 50)", () => {
+    const regexDialogPath = path.resolve(WORKSPACE_ROOT, "src/components/RegexDialog.tsx");
+    assert.ok(fs.existsSync(regexDialogPath), "src/components/RegexDialog.tsx must exist");
+    const regexSrc = fs.readFileSync(regexDialogPath, "utf8");
+
+    assert.ok(
+      regexSrc.includes("export const RegexDialog") &&
+        regexSrc.includes("export const ParseDialog") &&
+        regexSrc.includes("export const ParseSidebar"),
+      "RegexDialog.tsx must preserve ParseSidebar, RegexDialog, and ParseDialog exports"
+    );
+    assert.strictEqual(
+      regexSrc.includes("collectSampleEvents"),
+      false,
+      "RegexDialog.tsx must not use collectSampleEvents(..., 1000) JS sample pulls"
+    );
+    assert.strictEqual(
+      regexSrc.includes("runBatchValidation"),
+      false,
+      "RegexDialog.tsx must not use JS runBatchValidation"
+    );
+    assert.strictEqual(
+      /setTimeout\s*\([^,]+,\s*50\s*\)/.test(regexSrc),
+      false,
+      "RegexDialog.tsx must not wrap batch validation in setTimeout(..., 50)"
+    );
+    assert.ok(
+      regexSrc.includes("scanParseSampleViaIpc") && regexSrc.includes("validateParseBatchViaIpc"),
+      "RegexDialog.tsx must route deep scan and batch validation via Rust IPC wrappers"
+    );
+    assert.ok(
+      regexSrc.includes("Math.min(50,"),
+      "RegexDialog.tsx preview fallback must stay bounded to <= 50 rows"
+    );
+
+    const simplePanelPath = path.resolve(
+      WORKSPACE_ROOT,
+      "src/components/parse/SimpleParsePanel.tsx"
+    );
+    const simpleSrc = fs.readFileSync(simplePanelPath, "utf8");
+    assert.strictEqual(
+      simpleSrc.includes("traverseJsonLeaves"),
+      false,
+      "SimpleParsePanel.tsx must not call JS traverseJsonLeaves"
+    );
+    assert.strictEqual(
+      simpleSrc.includes("discoverSimpleCandidates"),
+      false,
+      "SimpleParsePanel.tsx must not embed heavy discoverSimpleCandidates loops"
+    );
+    assert.ok(
+      simpleSrc.includes("discoveredCandidates"),
+      "SimpleParsePanel.tsx must consume Rust-discovered candidates"
+    );
+  });
+
+  await asyncTest(
+    "6.3 scanParseSampleViaIpc & validateParseBatchViaIpc route pulex:parse_scan_sample & pulex:parse_validate_batch via __tauriMockInvoke",
+    async () => {
+      const prevMock = globalThis.__tauriMockInvoke;
+      const calls = [];
+      try {
+        delete globalThis.__tauriMockInvoke;
+        if (typeof window === "undefined") {
+          assert.strictEqual(parseTypes.hasTauriIpc(), false);
+        }
+
+        globalThis.__tauriMockInvoke = async (cmd, args) => {
+          calls.push({ cmd, args });
+          if (cmd === "pulex:parse_scan_sample") {
+            return {
+              samples: ['src=10.0.0.5 dst=8.8.8.8 proto=TCP bytes=1420'],
+              scannedCount: 1000,
+              detectedFormat: { formatType: "kv", delimiter: " ", kvAssign: "=" },
+              candidates: [
+                {
+                  id: "kv_src",
+                  sourceKeyOrIdx: "src",
+                  outputColName: "src",
+                  sampleVal: "10.0.0.5",
+                  colType: "VARCHAR",
+                  fillRate: 100,
+                  enabled: true,
+                },
+                {
+                  id: "kv_bytes",
+                  sourceKeyOrIdx: "bytes",
+                  outputColName: "bytes",
+                  sampleVal: "1420",
+                  colType: "BIGINT",
+                  fillRate: 100,
+                  enabled: true,
+                },
+              ],
+            };
+          }
+          if (cmd === "pulex:parse_validate_batch") {
+            return {
+              totalEvaluated: 1000,
+              unmatchedCount: 2,
+              matchPct: 99.8,
+              unmatchedLines: [
+                { rowIdx: 41, line: "malformed_line_a" },
+                { rowIdx: 88, line: "(empty / null)" },
+              ],
+            };
+          }
+          throw new Error(`Unexpected IPC command: ${cmd}`);
+        };
+
+        assert.strictEqual(parseTypes.hasTauriIpc(), true);
+
+        const scanRes = await parseTypes.scanParseSampleViaIpc({
+          tableName: "qa_logs",
+          columnName: "raw_msg",
+          sampleLimit: 1000,
+          previewLimit: 50,
+          autoDetectFormat: true,
+          formatType: "kv",
+          delimiter: " ",
+          kvAssign: "=",
+          schemaCols: ["raw_msg"],
+        });
+
+        assert.strictEqual(calls[0].cmd, "pulex:parse_scan_sample");
+        assert.strictEqual(calls[0].args.tableName, "qa_logs");
+        assert.strictEqual(calls[0].args.columnName, "raw_msg");
+        assert.strictEqual(calls[0].args.sampleLimit, 1000);
+        assert.strictEqual(calls[0].args.previewLimit, 50);
+        assert.strictEqual(calls[0].args.autoDetectFormat, true);
+        assert.strictEqual(scanRes.scannedCount, 1000);
+        assert.strictEqual(scanRes.samples.length, 1);
+        assert.strictEqual(scanRes.detectedFormat.formatType, "kv");
+        assert.strictEqual(scanRes.candidates.length, 2);
+        assert.strictEqual(scanRes.candidates[1].colType, "BIGINT");
+
+        const batchRes = await parseTypes.validateParseBatchViaIpc({
+          tableName: "qa_logs",
+          columnName: "raw_msg",
+          limit: 1000,
+          mode: "simple",
+          formatType: "kv",
+          delimiter: " ",
+          kvAssign: "=",
+          hasHeader: false,
+          headerSep: ": ",
+          regexPattern: "",
+        });
+
+        assert.strictEqual(calls[1].cmd, "pulex:parse_validate_batch");
+        assert.strictEqual(calls[1].args.tableName, "qa_logs");
+        assert.strictEqual(calls[1].args.columnName, "raw_msg");
+        assert.strictEqual(calls[1].args.limit, 1000);
+        assert.strictEqual(calls[1].args.mode, "simple");
+        assert.strictEqual(calls[1].args.formatType, "kv");
+        assert.strictEqual(batchRes.totalEvaluated, 1000);
+        assert.strictEqual(batchRes.unmatchedCount, 2);
+        assert.strictEqual(batchRes.matchPct, 99.8);
+        assert.strictEqual(batchRes.unmatchedLines.length, 2);
+        assert.strictEqual(batchRes.unmatchedLines[1].line, "(empty / null)");
+      } finally {
+        if (prevMock === undefined) {
+          delete globalThis.__tauriMockInvoke;
+        } else {
+          globalThis.__tauriMockInvoke = prevMock;
+        }
+      }
+    }
+  );
+
+  await asyncTest(
+    "6.4 ParseSidebar format change after same-rule auto-detect and after Reset triggers pulex:parse_scan_sample (no stale rule suppression)",
+    async () => {
+      const { ParseSidebar } = require(path.resolve(
+        WORKSPACE_ROOT,
+        "src/components/RegexDialog.tsx"
+      ));
+      const prevMock = globalThis.__tauriMockInvoke;
+      const scanCalls = [];
+
+      try {
+        await withParseDomShim(async ({ container, render, flush, changeSelect, click }) => {
+          globalThis.__tauriMockInvoke = async (cmd, args) => {
+            if (cmd === "pulex:parse_scan_sample") {
+              scanCalls.push(args);
+              return {
+                samples: ["src=10.0.0.1 dst=8.8.8.8"],
+                scannedCount: 1,
+                detectedFormat: { formatType: "kv", delimiter: " ", kvAssign: "=" },
+                candidates: [],
+              };
+            }
+            return {};
+          };
+
+          const baseSchema = makeSchema(["msg", "host"]);
+          const vp = new ViewParams({ displayColumns: ["msg", "host"] });
+          const mockDataView = {
+            schema: baseSchema,
+            rawData: [{ msg: "src=10.0.0.1 dst=8.8.8.8", host: "srv1" }],
+            getLength: () => 1,
+            getItemCount: () => 1,
+            getItem: () => ({ msg: "src=10.0.0.1 dst=8.8.8.8", host: "srv1" }),
+          };
+          const vs = new ViewState({
+            baseSchema,
+            baseQuery: reltab.tableQuery("tbl_parse_gate_64"),
+            dataView: mockDataView,
+            viewParams: vp,
+            initialViewParams: vp,
+          });
+          const stateRef = oneref.mkRef(
+            new AppState({
+              activity: "Parse",
+              regexDialogOpen: true,
+              parseTargetCol: "msg",
+              viewState: vs,
+            })
+          );
+
+          render(
+            React.createElement(ParseSidebar, {
+              appState: oneref.mutableGet(stateRef),
+              stateRef,
+            })
+          );
+          await flush();
+
+          assert.strictEqual(scanCalls.length, 1, "Initial mount must fire 1 auto-detect scan");
+          assert.strictEqual(scanCalls[0].autoDetectFormat, true);
+
+          const formatSelect = container.querySelector("#minFormatSelect");
+          assert.ok(formatSelect, "#minFormatSelect must render");
+          assert.strictEqual(formatSelect.value, "kv");
+
+          // Immediately change #minFormatSelect to "csv" -> must NOT be swallowed by stale suppression
+          changeSelect(formatSelect, "csv");
+          await flush();
+
+          assert.strictEqual(
+            scanCalls.length,
+            2,
+            "Changing #minFormatSelect from kv->csv after matching auto-detect must invoke pulex:parse_scan_sample"
+          );
+          assert.strictEqual(scanCalls[1].formatType, "csv");
+          assert.strictEqual(scanCalls[1].autoDetectFormat, false);
+
+          // Click Reset -> returns to kv and runs auto-detect scan
+          const resetBtn = container.querySelector(".pulex-parse-reset-btn");
+          assert.ok(resetBtn, "Reset button (.pulex-parse-reset-btn) must render");
+          click(resetBtn);
+          await flush();
+
+          assert.strictEqual(scanCalls.length, 3, "Reset must trigger auto-detect scan");
+          assert.strictEqual(scanCalls[2].autoDetectFormat, true);
+          assert.strictEqual(scanCalls[2].formatType, "kv");
+          assert.strictEqual(container.querySelector("#minFormatSelect").value, "kv");
+
+          // Immediately change #minFormatSelect to "csv" again after Reset -> must invoke pulex:parse_scan_sample
+          changeSelect(container.querySelector("#minFormatSelect"), "csv");
+          await flush();
+
+          assert.strictEqual(
+            scanCalls.length,
+            4,
+            "Changing #minFormatSelect after Reset must invoke pulex:parse_scan_sample"
+          );
+          assert.strictEqual(scanCalls[3].formatType, "csv");
+          assert.strictEqual(scanCalls[3].autoDetectFormat, false);
+        });
+      } finally {
+        if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
+        else globalThis.__tauriMockInvoke = prevMock;
+      }
+    }
+  );
+
+  await asyncTest(
+    "6.5 ParseSidebar guards malformed { samples: [null], detectedFormat: {} } without setting undefined format or null textarea value",
+    async () => {
+      const { ParseSidebar } = require(path.resolve(
+        WORKSPACE_ROOT,
+        "src/components/RegexDialog.tsx"
+      ));
+      const prevMock = globalThis.__tauriMockInvoke;
+
+      try {
+        await withParseDomShim(async ({ container, render, flush }) => {
+          globalThis.__tauriMockInvoke = async (cmd) => {
+            if (cmd === "pulex:parse_scan_sample") {
+              return {
+                samples: [null],
+                scannedCount: 1,
+                detectedFormat: {},
+                candidates: [],
+              };
+            }
+            return {};
+          };
+
+          const baseSchema = makeSchema(["msg", "host"]);
+          const vp = new ViewParams({ displayColumns: ["msg", "host"] });
+          const mockDataView = {
+            schema: baseSchema,
+            rawData: [{ msg: "src=10.0.0.1", host: "srv1" }],
+            getLength: () => 1,
+            getItemCount: () => 1,
+            getItem: () => ({ msg: "src=10.0.0.1", host: "srv1" }),
+          };
+          const vs = new ViewState({
+            baseSchema,
+            baseQuery: reltab.tableQuery("tbl_parse_gate_65"),
+            dataView: mockDataView,
+            viewParams: vp,
+            initialViewParams: vp,
+          });
+          const stateRef = oneref.mkRef(
+            new AppState({
+              activity: "Parse",
+              regexDialogOpen: true,
+              parseTargetCol: "msg",
+              viewState: vs,
+            })
+          );
+
+          render(
+            React.createElement(ParseSidebar, {
+              appState: oneref.mutableGet(stateRef),
+              stateRef,
+            })
+          );
+          await flush();
+
+          const formatSelect = container.querySelector("#minFormatSelect");
+          assert.ok(formatSelect, "#minFormatSelect must render");
+          assert.strictEqual(formatSelect.value, "kv", "#minFormatSelect must remain valid default 'kv'");
+          assert.notStrictEqual(formatSelect.value, "undefined");
+          assert.ok(
+            !(formatSelect._assignedValues || []).some((v) => v === undefined || v === "undefined"),
+            "#minFormatSelect must never be assigned undefined"
+          );
+
+          const textarea = container.querySelector("textarea");
+          assert.ok(textarea, "SampleEventBox <textarea> must render");
+          assert.strictEqual(typeof textarea.value, "string");
+          assert.ok(textarea.value.length > 0, "<textarea> must fall back to non-empty sample string");
+          assert.notStrictEqual(textarea.value, "null");
+          assert.ok(
+            !(textarea._assignedValues || []).some((v) => v === null || v === undefined),
+            "<textarea> must never receive null or undefined"
+          );
+        });
+      } finally {
+        if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
+        else globalThis.__tauriMockInvoke = prevMock;
+      }
+    }
+  );
 
   console.log(`\n${BOLD}${CYAN}----------------------------------------------------------------------${RESET}`);
   console.log(

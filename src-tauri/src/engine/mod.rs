@@ -13,8 +13,10 @@
 pub mod arrow_encoder;
 pub mod duckdb_pool;
 pub mod fast_count;
+pub mod forensic_decoder;
 pub mod histogram;
 pub mod json_scanner;
+pub mod parse_scanner;
 pub mod query_compiler;
 pub mod schema_mapper;
 pub mod stats_cache;

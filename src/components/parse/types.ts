@@ -1,4 +1,5 @@
-import { ExtractionFormatType } from "../../actions";
+import type { ExtractionFormatType } from "../../actions";
+import { getHostBridge } from "host-bridge";
 
 export type DialogMode = "simple" | "nested_json" | "advanced";
 export type DialogFormatType = ExtractionFormatType | "nested_json";
@@ -36,6 +37,60 @@ export interface DetectedFormatConfig {
   kvAssign?: string;
 }
 
+export interface SampleDataViewLike {
+  getLength?: () => number;
+  getItem?: (idx: number) => Record<string, any> | null | undefined;
+  rawData?: Array<Record<string, any>>;
+}
+
+export interface BatchValidationSummary {
+  totalEvaluated?: number;
+  unmatchedCount: number;
+  matchPct: number;
+  unmatchedLines: UnmatchedSampleLine[];
+}
+
+export interface ParseScanSampleRequest {
+  tableName?: string;
+  columnName: string;
+  sampleLimit?: number;
+  previewLimit?: number;
+  inlineSamples?: string[];
+  inferValues?: string[];
+  autoDetectFormat?: boolean;
+  formatType?: DialogFormatType;
+  hasHeader?: boolean;
+  headerSep?: string;
+  delimiter?: string;
+  kvAssign?: string;
+  quoteOpen?: string;
+  quoteClose?: string;
+  firstRowIsHeader?: boolean;
+  schemaCols?: string[];
+}
+
+export interface ParseScanSampleResponse {
+  samples: string[];
+  scannedCount: number;
+  detectedFormat: DetectedFormatConfig | null;
+  candidates: ExtractionRow[];
+  inferredTypes?: DuckDbColType[];
+}
+
+export interface ParseValidateBatchRequest {
+  tableName?: string;
+  columnName: string;
+  limit?: number;
+  inlineSamples?: string[];
+  mode: DialogMode;
+  formatType: DialogFormatType;
+  delimiter: string;
+  kvAssign: string;
+  hasHeader: boolean;
+  headerSep: string;
+  regexPattern: string;
+}
+
 export function buildDuckDbJsonPath(segments: (string | number)[]): string {
   let path = "$";
   for (const seg of segments) {
@@ -50,87 +105,6 @@ export function buildDuckDbJsonPath(segments: (string | number)[]): string {
     }
   }
   return path;
-}
-
-export function traverseJsonLeaves(
-  obj: any,
-  segments: (string | number)[] = [],
-  results: Map<string, DiscoveredJsonLeaf> = new Map()
-): Map<string, DiscoveredJsonLeaf> {
-  if (obj === null || obj === undefined) return results;
-
-  if (typeof obj === "object" && !Array.isArray(obj)) {
-    const keys = Object.keys(obj);
-    if (keys.length === 0) {
-      const dotPath = segments.join(".");
-      if (dotPath && !results.has(dotPath)) {
-        results.set(dotPath, {
-          segments,
-          dotPath,
-          jsonPath: buildDuckDbJsonPath(segments),
-          sampleVal: "{}",
-          inferredType: "VARCHAR",
-        });
-      }
-      return results;
-    }
-    for (const k of keys) {
-      traverseJsonLeaves(obj[k], [...segments, k], results);
-    }
-  } else if (Array.isArray(obj)) {
-    const dotPath = segments.join(".");
-    if (dotPath && !results.has(dotPath)) {
-      results.set(dotPath, {
-        segments,
-        dotPath,
-        jsonPath: buildDuckDbJsonPath(segments),
-        sampleVal: JSON.stringify(obj),
-        inferredType: "VARCHAR",
-      });
-    }
-  } else {
-    const dotPath = segments.join(".");
-    if (!results.has(dotPath)) {
-      let inferredType: DuckDbColType = "VARCHAR";
-      if (typeof obj === "boolean") {
-        inferredType = "BOOLEAN";
-      } else if (typeof obj === "number") {
-        inferredType = Number.isInteger(obj) ? "BIGINT" : "DOUBLE";
-      } else if (typeof obj === "string") {
-        const strTrim = obj.trim();
-        if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(strTrim)) {
-          inferredType = "TIMESTAMP";
-        } else if (/^-?\d+$/.test(strTrim)) {
-          inferredType = "BIGINT";
-        } else if (/^-?\d+\.\d+$/.test(strTrim)) {
-          inferredType = "DOUBLE";
-        } else if (/^(true|false)$/i.test(strTrim)) {
-          inferredType = "BOOLEAN";
-        }
-      }
-      results.set(dotPath, {
-        segments,
-        dotPath,
-        jsonPath: buildDuckDbJsonPath(segments),
-        sampleVal: String(obj),
-        inferredType,
-      });
-    }
-  }
-  return results;
-}
-
-/**
- * Infer default DuckDB type from sample value.
- */
-export function inferType(val: string): DuckDbColType {
-  if (!val) return "VARCHAR";
-  const trimmed = val.trim();
-  if (/^-?\d+$/.test(trimmed)) return "BIGINT";
-  if (/^-?\d+\.\d+$/.test(trimmed)) return "DOUBLE";
-  if (/^(true|false)$/i.test(trimmed)) return "BOOLEAN";
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return "TIMESTAMP";
-  return "VARCHAR";
 }
 
 /**
@@ -197,320 +171,23 @@ export function getMaxStrIndex(
   return maxIdx;
 }
 
-/**
- * Format auto-detection engine for sample log/event lines.
- */
-export function detectFormatFromText(
-  text: string,
-  hasHeader: boolean,
-  headerSep: string
-): DetectedFormatConfig | null {
-  if (!text) return null;
-  let body = text.trim();
-  const firstBrace = body.indexOf("{");
-  const firstBracket = body.indexOf("[");
-  const sepIdx = headerSep ? body.indexOf(headerSep) : -1;
-  if (
-    hasHeader &&
-    sepIdx >= 0 &&
-    (firstBrace === -1 || sepIdx < firstBrace) &&
-    (firstBracket === -1 || sepIdx < firstBracket)
-  ) {
-    const parts = body.split(headerSep);
-    body = parts.slice(1).join(headerSep).trim();
-  }
-
-  // 1. JSON Object
-  if (body.startsWith("{") && body.endsWith("}")) {
-    try {
-      JSON.parse(body);
-      return { formatType: "json" };
-    } catch {}
-  }
-  // 2. JSON Array
-  if (body.startsWith("[") && body.endsWith("]")) {
-    try {
-      JSON.parse(body);
-      return { formatType: "arr" };
-    } catch {}
-  }
-
-  // Detect delimiter character
-  let detectedDelim = " ";
-  if (body.includes("¦")) detectedDelim = "¦";
-  else if (body.includes("|")) detectedDelim = "|";
-  else if (body.includes(";")) detectedDelim = ";";
-  else if (body.includes("\t")) detectedDelim = "\t";
-
-  // Analyze tokens under detected delimiter
-  const tokens =
-    detectedDelim === " "
-      ? body.split(/\s+/).map((t) => t.trim()).filter(Boolean)
-      : body.split(detectedDelim).map((t) => t.trim()).filter(Boolean);
-
-  // 3. Key=Value check (must represent a significant portion of top-level tokens)
-  const kvTokensEqual = tokens.filter((t) => /^[a-zA-Z0-9_\-\.]+=\S*/.test(t));
-  const kvTokensColon = tokens.filter((t) => /^[a-zA-Z0-9_\-\.]+:\S*/.test(t));
-
-  if (
-    kvTokensEqual.length >= 2 &&
-    (kvTokensEqual.length >= Math.ceil(tokens.length / 3) || tokens.length <= 4)
-  ) {
-    return { formatType: "kv", kvAssign: "=", delimiter: detectedDelim };
-  }
-  if (
-    kvTokensColon.length >= 2 &&
-    (kvTokensColon.length >= Math.ceil(tokens.length / 3) || tokens.length <= 4)
-  ) {
-    return { formatType: "kv", kvAssign: ":", delimiter: detectedDelim };
-  }
-
-  // 4. CSV (quoted commas or multiple commas)
-  if (body.includes('","') || (body.includes(",") && (body.match(/,/g) || []).length >= 2)) {
-    return { formatType: "csv", delimiter: ",", kvAssign: "" };
-  }
-
-  // 5. Delimited Space
-  if (detectedDelim === " " && tokens.length >= 2) {
-    return { formatType: "space", delimiter: " ", kvAssign: "" };
-  }
-
-  // 6. Custom Delimited (e.g. ¦ or | or ; without KV)
-  if (detectedDelim !== " " && tokens.length >= 2) {
-    return { formatType: "raw", delimiter: detectedDelim, kvAssign: "" };
-  }
-
-  // 7. Fallback: Raw (Custom Delimiter)
-  return { formatType: "raw", delimiter: detectedDelim, kvAssign: "" };
+export function hasTauriIpc(): boolean {
+  const hasWindowInvoke =
+    typeof window !== "undefined" && Boolean((window as any).__TAURI__?.core?.invoke);
+  const hasMockInvoke = typeof (globalThis as any).__tauriMockInvoke === "function";
+  return hasWindowInvoke || hasMockInvoke;
 }
 
-/**
- * Evaluate whether a single event line matches the configured parsing rule.
- */
-export function evaluateLineMatch(
-  text: string,
-  targetMode: DialogMode,
-  fmt: DialogFormatType,
-  delim: string,
-  assign: string,
-  withHeader: boolean,
-  sep: string,
-  rxPattern: string
-): boolean {
-  if (!text || text.trim() === "") return false;
-  let body = text.trim();
-
-  // 1. Header prefix evaluation
-  if (withHeader && sep) {
-    if (!body.includes(sep)) return false;
-    const parts = body.split(sep);
-    body = parts.slice(1).join(sep).trim();
-    if (!body) return false;
-  }
-
-  // 2. Mode Evaluation
-  if (targetMode === "advanced") {
-    try {
-      return new RegExp(rxPattern).test(body);
-    } catch {
-      return false;
-    }
-  }
-
-  // Simple Mode Evaluation
-  switch (fmt) {
-    case "nested_json":
-      if (
-        (!body.startsWith("{") || !body.endsWith("}")) &&
-        (!body.startsWith("[") || !body.endsWith("]"))
-      ) {
-        return false;
-      }
-      try {
-        JSON.parse(body);
-        return true;
-      } catch {
-        return false;
-      }
-    case "json":
-      if (!body.startsWith("{") || !body.endsWith("}")) return false;
-      try {
-        JSON.parse(body);
-        return true;
-      } catch {
-        return false;
-      }
-    case "arr":
-      if (!body.startsWith("[") || !body.endsWith("]")) return false;
-      try {
-        JSON.parse(body);
-        return true;
-      } catch {
-        return false;
-      }
-    case "csv":
-      return body.includes(",") || body.includes('","');
-    case "space":
-      return body.split(/\s+/).length >= 2;
-    case "kv":
-      if (!body.includes(assign)) return false;
-      if (delim && delim !== " ") {
-        return body.includes(delim);
-      }
-      return true;
-    case "raw":
-    default:
-      return delim ? body.includes(delim) : true;
-  }
+export async function scanParseSampleViaIpc(
+  req: ParseScanSampleRequest
+): Promise<ParseScanSampleResponse> {
+  return getHostBridge().invoke<ParseScanSampleResponse>("pulex:parse_scan_sample", req);
 }
 
-export interface SampleDataViewLike {
-  getLength?: () => number;
-  getItem?: (idx: number) => Record<string, any> | null | undefined;
-  rawData?: Array<Record<string, any>>;
-}
-
-/**
- * Bounded sample extraction using getLength()/getItem(i) so lazy Arrow pages
- * do not eagerly materialize all sliding-buffer rows.
- */
-export function collectSampleEvents(
-  dataView: SampleDataViewLike | null | undefined,
-  colName: string,
-  limit: number = 50
-): string[] {
-  if (!colName || !dataView) return [];
-  const res: string[] = [];
-  const seen = new Set<string>();
-  if (typeof dataView.getLength === "function" && typeof dataView.getItem === "function") {
-    const pageLen = Math.min(1000, dataView.getLength());
-    for (let i = 0; i < pageLen; i++) {
-      const row = dataView.getItem(i);
-      const val = row?.[colName];
-      if (val !== null && val !== undefined && String(val).trim() !== "") {
-        const strVal = String(val).trim();
-        if (!seen.has(strVal)) {
-          seen.add(strVal);
-          res.push(strVal);
-          if (res.length >= limit) break;
-        }
-      }
-    }
-  } else if (dataView.rawData && dataView.rawData.length > 0) {
-    const maxScan = Math.min(1000, dataView.rawData.length);
-    for (let i = 0; i < maxScan; i++) {
-      const val = dataView.rawData[i]?.[colName];
-      if (val !== null && val !== undefined && String(val).trim() !== "") {
-        const strVal = String(val).trim();
-        if (!seen.has(strVal)) {
-          seen.add(strVal);
-          res.push(strVal);
-          if (res.length >= limit) break;
-        }
-      }
-    }
-  }
-  return res;
-}
-
-export interface BatchValidationSummary {
-  unmatchedCount: number;
-  matchPct: number;
-  unmatchedLines: UnmatchedSampleLine[];
-}
-
-/**
- * Evaluate parser configuration against up to 1,000 rows from the active page.
- */
-export function runBatchValidation(params: {
-  dataView: SampleDataViewLike | null | undefined;
-  selectedCol: string;
-  sampleList: string[];
-  sampleText: string;
-  mode: DialogMode;
-  formatType: DialogFormatType;
-  delimiter: string;
-  kvAssign: string;
-  hasHeader: boolean;
-  headerSep: string;
-  regexPattern: string;
-}): BatchValidationSummary {
-  const {
-    dataView,
-    selectedCol,
-    sampleList,
-    sampleText,
-    mode,
-    formatType,
-    delimiter,
-    kvAssign,
-    hasHeader,
-    headerSep,
-    regexPattern,
-  } = params;
-
-  const linesToTest: { rowIdx: number; val: string }[] = [];
-
-  if (
-    dataView &&
-    typeof dataView.getLength === "function" &&
-    typeof dataView.getItem === "function" &&
-    dataView.getLength() > 0
-  ) {
-    const limit = Math.min(1000, dataView.getLength());
-    for (let i = 0; i < limit; i++) {
-      const row = dataView.getItem(i);
-      const v = row?.[selectedCol];
-      linesToTest.push({
-        rowIdx: i + 1,
-        val: v !== null && v !== undefined ? String(v) : "",
-      });
-    }
-  } else if (dataView && dataView.rawData && dataView.rawData.length > 0) {
-    const limit = Math.min(1000, dataView.rawData.length);
-    for (let i = 0; i < limit; i++) {
-      const v = dataView.rawData[i]?.[selectedCol];
-      linesToTest.push({
-        rowIdx: i + 1,
-        val: v !== null && v !== undefined ? String(v) : "",
-      });
-    }
-  } else if (sampleList && sampleList.length > 0) {
-    sampleList.forEach((s, idx) => {
-      linesToTest.push({ rowIdx: idx + 1, val: s });
-    });
-  } else if (sampleText) {
-    linesToTest.push({ rowIdx: 1, val: sampleText });
-  }
-
-  const total = linesToTest.length;
-  let matched = 0;
-  const unmatchedLines: UnmatchedSampleLine[] = [];
-
-  linesToTest.forEach((item) => {
-    const isMatch = evaluateLineMatch(
-      item.val,
-      mode,
-      formatType,
-      delimiter,
-      kvAssign,
-      hasHeader,
-      headerSep,
-      regexPattern
-    );
-    if (isMatch) {
-      matched++;
-    } else if (unmatchedLines.length < 20) {
-      unmatchedLines.push({
-        rowIdx: item.rowIdx,
-        line: item.val ? item.val.slice(0, 200) : "(empty / null)",
-      });
-    }
-  });
-
-  const unmatchedCount = total - matched;
-  const matchPct = total > 0 ? (matched / total) * 100 : 100;
-  return { unmatchedCount, matchPct, unmatchedLines };
+export async function validateParseBatchViaIpc(
+  req: ParseValidateBatchRequest
+): Promise<BatchValidationSummary> {
+  return getHostBridge().invoke<BatchValidationSummary>("pulex:parse_validate_batch", req);
 }
 
 /**

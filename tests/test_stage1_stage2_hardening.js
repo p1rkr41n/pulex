@@ -3,7 +3,7 @@
  *
  * Black-Box & Regression Gate Suite for Pulex v3.0.4 Stage 1 & Stage 2 Hardening:
  * - CellLineCalculator: MAX_MEASURE_CHARS=4000, MAX_MEASURE_LINES=22, <10ms on 100KB single-line token
- * - ForensicDecoder: MAX_DECODE_INPUT_CHARS=4096, MAX_DECODE_TOKENS=20, module-cached TextDecoders
+ * - ForensicDecoder: thin IPC wrapper (MAX_DECODE_INPUT_CHARS=4096, MAX_DECODE_TOKENS=20) & Rust forensic_decoder.rs
  * - 200-Column Hard Cap (actions.ts, ColumnSelector.tsx, view_planner.rs) & >120-row virtualization
  * - FilterEditorRow.tsx memoization, lazy distinct loading, >80-option virtualization & neutral styles
  * - PivotSidebar.tsx collapsed short-circuit & Footer.tsx 180ms filter debounce + flush + unmount cleanup
@@ -65,8 +65,13 @@ const {
 const {
   MAX_DECODE_INPUT_CHARS,
   MAX_DECODE_TOKENS,
+  hasTauriIpc,
+  decodeForensicValue,
   decodeBase64Utf16LE,
   decodeBase64Utf8,
+  decodeUrl,
+  defangIoC,
+  scanForensicCapabilitiesBatch,
   detectForensicCapabilities,
 } = require(path.resolve(WORKSPACE_ROOT, "src/utils/ForensicDecoder.ts"));
 const actions = require(path.resolve(WORKSPACE_ROOT, "src/actions.ts"));
@@ -180,54 +185,195 @@ async function runStage1Stage2HardeningTests() {
     );
   });
 
-  console.log(`\n${BOLD}${YELLOW}--- SECTION 2: ForensicDecoder Caching & Input/Token Caps ---${RESET}`);
+  console.log(`\n${BOLD}${YELLOW}--- SECTION 2: ForensicDecoder Thin IPC Wrapper & Rust Offload ---${RESET}`);
 
-  test("2.1 ForensicDecoder exports MAX_DECODE_INPUT_CHARS=4096 and MAX_DECODE_TOKENS=20 with cached TextDecoders", () => {
+  test("2.1 ForensicDecoder.ts retains thin TS contracts/IPC wrappers and removes heavy JS decoder logic", () => {
     assert.strictEqual(MAX_DECODE_INPUT_CHARS, 4096);
     assert.strictEqual(MAX_DECODE_TOKENS, 20);
+    assert.strictEqual(detectForensicCapabilities, undefined, "detectForensicCapabilities must be removed from ForensicDecoder.ts");
+    assert.strictEqual(typeof hasTauriIpc, "function");
+    assert.strictEqual(typeof decodeForensicValue, "function");
+    assert.strictEqual(typeof decodeBase64Utf16LE, "function");
+    assert.strictEqual(typeof decodeBase64Utf8, "function");
+    assert.strictEqual(typeof decodeUrl, "function");
+    assert.strictEqual(typeof defangIoC, "function");
+    assert.strictEqual(typeof scanForensicCapabilitiesBatch, "function");
 
     const decoderSrc = fs.readFileSync(
       path.resolve(WORKSPACE_ROOT, "src/utils/ForensicDecoder.ts"),
       "utf8"
     );
-    assert.ok(decoderSrc.includes('const UTF16LE_DECODER'), "Must cache UTF16LE_DECODER at module scope");
-    assert.ok(decoderSrc.includes('const UTF8_DECODER'), "Must cache UTF8_DECODER at module scope");
-    const newDecoderMatches = decoderSrc.match(/new TextDecoder\(/g) || [];
-    assert.strictEqual(
-      newDecoderMatches.length,
-      2,
-      "TextDecoder must only be instantiated twice at module scope"
-    );
+    const forbiddenPatterns = [
+      "new TextDecoder(",
+      "UTF16LE_DECODER",
+      "UTF8_DECODER",
+      "Buffer.from(",
+      "atob(",
+      "decodeURIComponent(",
+      "detectForensicCapabilities",
+    ];
+    for (const pat of forbiddenPatterns) {
+      assert.strictEqual(
+        decoderSrc.includes(pat),
+        false,
+        `ForensicDecoder.ts must not contain heavy JS logic '${pat}'`
+      );
+    }
+    assert.ok(decoderSrc.includes('"pulex:forensic_decode"'), "Must invoke pulex:forensic_decode");
+    assert.ok(decoderSrc.includes('"pulex:forensic_scan_batch"'), "Must invoke pulex:forensic_scan_batch");
   });
 
-  test("2.2 ForensicDecoder bounds oversized (>4096 char) inputs and many tokens safely", () => {
-    const validUtf8B64 = Buffer.from("Invoke-Mimikatz -DumpCreds", "utf8").toString("base64");
-    const validUtf16B64 = Buffer.from("powershell -NoP -NonI", "utf16le").toString("base64");
+  await asyncTest("2.2 ForensicDecoder thin IPC wrappers route decode & batch capability scan via __tauriMockInvoke", async () => {
+    const prevMock = globalThis.__tauriMockInvoke;
+    const calls = [];
+    try {
+      delete globalThis.__tauriMockInvoke;
+      if (typeof window === "undefined") {
+        assert.strictEqual(hasTauriIpc(), false);
+      }
 
-    // Token inside first 4096 chars is detected
-    const capsInBounds = detectForensicCapabilities(`cmd: ${validUtf16B64}`);
-    assert.strictEqual(capsInBounds.canDecodeUtf16LE, true);
-    assert.strictEqual(capsInBounds.detectedBase64Token, validUtf16B64);
+      globalThis.__tauriMockInvoke = async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === "pulex:forensic_decode") {
+          const map = {
+            b64_utf16le: {
+              success: true,
+              type: "b64_utf16le",
+              original: args.text,
+              result: "powershell -NoP -NonI",
+              label: "PowerShell UTF-16LE",
+            },
+            b64_utf8: {
+              success: true,
+              type: "b64_utf8",
+              original: args.text,
+              result: "Invoke-Mimikatz -DumpCreds",
+              label: "Base64 (UTF-8)",
+            },
+            url: {
+              success: true,
+              type: "url",
+              original: args.text,
+              result: "https://evil.com/test",
+              label: "URL Decoded",
+            },
+            defang: {
+              success: true,
+              type: "defang",
+              original: args.text,
+              result: "hxxps://evil[.]com/test",
+              label: "Defanged IoC",
+            },
+          };
+          return map[args.decodeType];
+        }
+        if (cmd === "pulex:forensic_scan_batch") {
+          if (args.row && args.row.emptyFallback) {
+            return {};
+          }
+          return {
+            capabilities: {
+              cmd: {
+                canDecodeUtf16LE: true,
+                canDecodeUtf8: false,
+                canDecodeUrl: false,
+                canDefang: false,
+                detectedBase64Token: "cABvAHcAZQByAHMAaABlAGwAbAA=",
+              },
+              url: {
+                canDecodeUtf16LE: false,
+                canDecodeUtf8: false,
+                canDecodeUrl: false,
+                canDefang: true,
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected IPC command: ${cmd}`);
+      };
 
-    // Token placed strictly after MAX_DECODE_INPUT_CHARS is ignored (input bounded)
-    const outOfBounds = ".".repeat(MAX_DECODE_INPUT_CHARS + 64) + validUtf8B64;
-    const capsOutOfBounds = detectForensicCapabilities(outOfBounds);
-    assert.strictEqual(capsOutOfBounds.canDecodeUtf8, false);
-    assert.strictEqual(capsOutOfBounds.canDecodeUtf16LE, false);
+      assert.strictEqual(hasTauriIpc(), true);
 
-    // Many tokens (>50) complete fast under MAX_DECODE_TOKENS bound
-    const manyTokens = Array(60).fill("AAAAAAAA").join(" ");
-    const t0 = performance.now();
-    detectForensicCapabilities(manyTokens);
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 25, `detectForensicCapabilities on 60 tokens took ${elapsedMs.toFixed(2)}ms`);
+      const r16 = await decodeBase64Utf16LE("cABvAHcAZQByAHMAaABlAGwAbAAgAC0ATgBvAFAAIAAtAE4AbwBuAEkA");
+      assert.strictEqual(calls[0].cmd, "pulex:forensic_decode");
+      assert.strictEqual(calls[0].args.decodeType, "b64_utf16le");
+      assert.strictEqual(r16.success, true);
+      assert.strictEqual(r16.result, "powershell -NoP -NonI");
 
-    // Direct decode helpers tolerate oversized buffers without throwing
-    const hugeB64 = "A".repeat(10000);
-    const res16 = decodeBase64Utf16LE(hugeB64);
-    const res8 = decodeBase64Utf8(hugeB64);
-    assert.strictEqual(typeof res16.success, "boolean");
-    assert.strictEqual(typeof res8.success, "boolean");
+      const r8 = await decodeBase64Utf8("SW52b2tlLU1pbWlrYXR6IC1EdW1wQ3JlZHM=");
+      assert.strictEqual(calls[1].cmd, "pulex:forensic_decode");
+      assert.strictEqual(calls[1].args.decodeType, "b64_utf8");
+      assert.strictEqual(r8.success, true);
+      assert.strictEqual(r8.result, "Invoke-Mimikatz -DumpCreds");
+
+      const rUrl = await decodeUrl("https%3A%2F%2Fevil.com%2Ftest");
+      assert.strictEqual(calls[2].cmd, "pulex:forensic_decode");
+      assert.strictEqual(calls[2].args.decodeType, "url");
+      assert.strictEqual(rUrl.result, "https://evil.com/test");
+
+      const rDefang = await defangIoC("https://evil.com/test");
+      assert.strictEqual(calls[3].cmd, "pulex:forensic_decode");
+      assert.strictEqual(calls[3].args.decodeType, "defang");
+      assert.strictEqual(rDefang.result, "hxxps://evil[.]com/test");
+
+      const rowCaps = await scanForensicCapabilitiesBatch({
+        cmd: "powershell -enc cABvAHcAZQByAHMAaABlAGwAbAA=",
+        url: "https://evil.com/test",
+        _internal: "ignored",
+      });
+      assert.strictEqual(calls[4].cmd, "pulex:forensic_scan_batch");
+      assert.strictEqual(calls[4].args.row.url, "https://evil.com/test");
+      assert.strictEqual(rowCaps.cmd.canDecodeUtf16LE, true);
+      assert.strictEqual(rowCaps.url.canDefang, true);
+
+      const emptyCaps = await scanForensicCapabilitiesBatch({ emptyFallback: true });
+      assert.deepStrictEqual(emptyCaps, {});
+    } finally {
+      if (prevMock === undefined) {
+        delete globalThis.__tauriMockInvoke;
+      } else {
+        globalThis.__tauriMockInvoke = prevMock;
+      }
+    }
+  });
+
+  test("2.3 EventDetailSidebar.tsx, forensic_decoder.rs & view_planner.rs enforce 1-batch-per-event IPC and _forensicCaps", () => {
+    const sidebarSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/EventDetailSidebar.tsx"),
+      "utf8"
+    );
+    assert.strictEqual(
+      sidebarSrc.includes("detectForensicCapabilities("),
+      false,
+      "EventDetailSidebar.tsx must not run synchronous per-column detectForensicCapabilities()"
+    );
+    assert.ok(sidebarSrc.includes("_forensicCaps"), "EventDetailSidebar.tsx must consume precomputed _forensicCaps");
+    assert.ok(sidebarSrc.includes("if (isLoadingFullRow)"), "EventDetailSidebar.tsx must guard batch scan on !isLoadingFullRow");
+    assert.ok(sidebarSrc.includes("scanForensicCapabilitiesBatch("), "EventDetailSidebar.tsx must call scanForensicCapabilitiesBatch once per row");
+    assert.ok(sidebarSrc.includes("decodeForensicValue("), "EventDetailSidebar.tsx must call async decodeForensicValue on click");
+    assert.ok(
+      sidebarSrc.includes("setCapsByCid({})") && sidebarSrc.includes("setActiveDecoded({})"),
+      "EventDetailSidebar.tsx must clear capsByCid and activeDecoded on row switch"
+    );
+
+    const rustDecoderPath = path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/forensic_decoder.rs");
+    assert.ok(fs.existsSync(rustDecoderPath), "src-tauri/src/engine/forensic_decoder.rs must exist");
+    const rustDecoderSrc = fs.readFileSync(rustDecoderPath, "utf8");
+    assert.ok(rustDecoderSrc.includes("pub fn scan_row_capabilities("));
+    assert.ok(rustDecoderSrc.includes("pub fn detect_forensic_capabilities("));
+    assert.ok(rustDecoderSrc.includes("pub fn decode_by_type("));
+    assert.ok(rustDecoderSrc.includes("test_forensic_decoder_bounds_and_token_caps_migrated"));
+
+    const viewPlannerSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/view_planner.rs"),
+      "utf8"
+    );
+    assert.ok(
+      viewPlannerSrc.includes("attach_forensic_caps") &&
+        viewPlannerSrc.includes('"_forensicCaps"') &&
+        viewPlannerSrc.includes("forensic_decoder::scan_row_capabilities"),
+      "view_planner.rs must attach _forensicCaps using forensic_decoder::scan_row_capabilities"
+    );
   });
 
   console.log(`\n${BOLD}${YELLOW}--- SECTION 3: 200-Column Hard Cap & Virtualization ---${RESET}`);
@@ -564,6 +710,9 @@ async function runStage1Stage2HardeningTests() {
       "src/components/Footer.tsx",
       "src/utils/CellLineCalculator.ts",
       "src/utils/ForensicDecoder.ts",
+      "src/components/EventDetailSidebar.tsx",
+      "src-tauri/src/engine/forensic_decoder.rs",
+      "src-tauri/src/engine/view_planner.rs",
       "src/toadviewer.ts",
       "packages/host-bridge/src/IHostBridge.ts",
       "packages/host-bridge/src/TauriHostAdapter.ts",

@@ -1,12 +1,12 @@
 import * as React from "react";
-import { useMemo, useEffect } from "react";
+import { useMemo, useEffect, useRef } from "react";
 import {
   FormGroup,
   InputGroup,
   HTMLSelect,
   Intent,
 } from "@blueprintjs/core";
-import { ExtractionRow, inferType } from "./types";
+import { ExtractionRow, hasTauriIpc, scanParseSampleViaIpc } from "./types";
 
 export interface AdvancedRegexPanelProps {
   columns: string[];
@@ -37,6 +37,8 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
     () => columns.map((colName) => ({ label: colName, value: colName })),
     [columns]
   );
+
+  const inferReqIdRef = useRef<number>(0);
 
   // Regex evaluation against active sample line
   const advEval = useMemo(() => {
@@ -95,7 +97,7 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
           sourceKeyOrIdx: i,
           outputColName: `group_${i}`,
           sampleVal: val,
-          colType: inferType(val),
+          colType: "VARCHAR",
           fillRate: 100,
           enabled: true,
         });
@@ -107,7 +109,7 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
         sourceKeyOrIdx: 0,
         outputColName: "full_match",
         sampleVal: val,
-        colType: inferType(val),
+        colType: "VARCHAR",
         fillRate: 100,
         enabled: true,
       });
@@ -128,7 +130,32 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
         return nr;
       });
     });
-  }, [advEval, onAdvRowsChange]);
+
+    const captureValues = newRows.map((r) => (r.sampleVal === "(no match)" ? "" : r.sampleVal));
+    if (hasTauriIpc() && selectedCol && captureValues.some((v) => v.length > 0)) {
+      const reqId = ++inferReqIdRef.current;
+      void scanParseSampleViaIpc({
+        columnName: selectedCol,
+        inlineSamples: [],
+        inferValues: captureValues,
+      })
+        .then((res) => {
+          if (reqId !== inferReqIdRef.current) return;
+          const inferred = res?.inferredTypes;
+          if (!Array.isArray(inferred) || inferred.length === 0) return;
+          onAdvRowsChange((rows) =>
+            rows.map((r, idx) => {
+              const nextType = inferred[idx];
+              if (!nextType || r.sampleVal === "(no match)") return r;
+              return { ...r, colType: nextType };
+            })
+          );
+        })
+        .catch(() => {
+          // keep default VARCHAR on IPC failure
+        });
+    }
+  }, [advEval, onAdvRowsChange, selectedCol]);
 
   return (
     <>

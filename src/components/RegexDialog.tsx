@@ -20,12 +20,12 @@ import {
   ExtractionRow,
   DiscoveredJsonLeaf,
   UnmatchedSampleLine,
+  SampleDataViewLike,
   buildDuckDbJsonPath,
-  traverseJsonLeaves,
-  detectFormatFromText,
-  collectSampleEvents,
-  runBatchValidation,
   dismissGridOverlaysOnOpen,
+  hasTauriIpc,
+  scanParseSampleViaIpc,
+  validateParseBatchViaIpc,
 } from "./parse/types";
 import { useJsonSchemaScan } from "./parse/useJsonSchemaScan";
 import { FormatConfigStrip, SampleEventBox, SimpleParsePanel } from "./parse/SimpleParsePanel";
@@ -33,7 +33,87 @@ import { NestedJsonPanel } from "./parse/NestedJsonPanel";
 import { AdvancedRegexPanel } from "./parse/AdvancedRegexPanel";
 
 export type { DialogMode, DialogFormatType, ExtractionRow, DiscoveredJsonLeaf };
-export { buildDuckDbJsonPath, traverseJsonLeaves };
+export { buildDuckDbJsonPath };
+
+function buildRuleKey(cfg: {
+  formatType: DialogFormatType;
+  delimiter: string;
+  kvAssign: string;
+  hasHeader: boolean;
+  headerSep: string;
+  quoteOpen: string;
+  quoteClose: string;
+  firstRowIsHeader: boolean;
+}): string {
+  return JSON.stringify([
+    cfg.formatType,
+    cfg.delimiter,
+    cfg.kvAssign,
+    cfg.hasHeader,
+    cfg.headerSep,
+    cfg.quoteOpen,
+    cfg.quoteClose,
+    cfg.firstRowIsHeader,
+  ]);
+}
+
+function extractBoundedPreviewSamples(
+  dataView: SampleDataViewLike | null | undefined,
+  colName: string,
+  limit: number = 50
+): string[] {
+  const cap = Math.min(50, Math.max(1, limit));
+  if (!colName || !dataView) return [];
+  const res: string[] = [];
+  const seen = new Set<string>();
+  if (typeof dataView.getLength === "function" && typeof dataView.getItem === "function") {
+    const pageLen = Math.min(50, dataView.getLength());
+    for (let i = 0; i < pageLen; i++) {
+      const row = dataView.getItem(i);
+      const val = row?.[colName];
+      if (val !== null && val !== undefined && String(val).trim() !== "") {
+        const strVal = String(val).trim();
+        if (!seen.has(strVal)) {
+          seen.add(strVal);
+          res.push(strVal);
+          if (res.length >= cap) break;
+        }
+      }
+    }
+  } else if (dataView.rawData && dataView.rawData.length > 0) {
+    const maxScan = Math.min(50, dataView.rawData.length);
+    for (let i = 0; i < maxScan; i++) {
+      const val = dataView.rawData[i]?.[colName];
+      if (val !== null && val !== undefined && String(val).trim() !== "") {
+        const strVal = String(val).trim();
+        if (!seen.has(strVal)) {
+          seen.add(strVal);
+          res.push(strVal);
+          if (res.length >= cap) break;
+        }
+      }
+    }
+  }
+  return res;
+}
+
+async function resolveActiveTableName(viewState: any): Promise<string | undefined> {
+  const rep = viewState?.baseQuery?._rep;
+  if (rep?.operator === "table" && typeof rep.tableName === "string" && rep.tableName.trim()) {
+    return rep.tableName.trim();
+  }
+  if (viewState?.dsPath && viewState?.dbc && typeof viewState.dbc.getTableName === "function") {
+    try {
+      const tbl = await viewState.dbc.getTableName(viewState.dsPath);
+      if (typeof tbl === "string" && tbl.trim()) {
+        return tbl.trim();
+      }
+    } catch {
+      // fall back to inlineSamples
+    }
+  }
+  return undefined;
+}
 
 const DEFAULT_REGEX_PATTERN =
   "(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2}:\\d{2}:\\d{2})\\s+\\[(\\w+)\\]\\s+(.*)";
@@ -83,6 +163,9 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
 
   // Mapping Rows State
   const [simpleRows, setSimpleRows] = useState<ExtractionRow[]>([]);
+  const [discoveredCandidates, setDiscoveredCandidates] = useState<ExtractionRow[]>([]);
+  const [scanLimit, setScanLimit] = useState<number>(50);
+  const [scannedRowCount, setScannedRowCount] = useState<number>(0);
   const [regexPattern, setRegexPattern] = useState<string>(DEFAULT_REGEX_PATTERN);
   const [advRows, setAdvRows] = useState<ExtractionRow[]>([]);
 
@@ -97,6 +180,40 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
   const prevIsOpenRef = useRef<boolean>(false);
   const lastAppliedTargetColRef = useRef<string | null>(null);
   const loadedSampleKeyRef = useRef<string | null>(null);
+  const scanReqIdRef = useRef<number>(0);
+  const suppressedRuleKeyRef = useRef<string | null>(null);
+  const ruleScanDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sampleEditDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRuleConfigRef = useRef<{
+    formatType: DialogFormatType;
+    delimiter: string;
+    kvAssign: string;
+    hasHeader: boolean;
+    headerSep: string;
+    quoteOpen: string;
+    quoteClose: string;
+    firstRowIsHeader: boolean;
+  } | null>(null);
+  const ruleConfigRef = useRef({
+    formatType,
+    delimiter,
+    kvAssign,
+    hasHeader,
+    headerSep,
+    quoteOpen,
+    quoteClose,
+    firstRowIsHeader,
+  });
+  ruleConfigRef.current = {
+    formatType,
+    delimiter,
+    kvAssign,
+    hasHeader,
+    headerSep,
+    quoteOpen,
+    quoteClose,
+    firstRowIsHeader,
+  };
   const hasHeaderRef = useRef<boolean>(hasHeader);
   const headerSepRef = useRef<string>(headerSep);
   const rulesToggleRef = useRef<(() => void) | null>(null);
@@ -143,29 +260,173 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     }
   }, [isOpen]);
 
-  const fetchSampleEvents = useCallback(
-    (colName: string, limit: number = 50): string[] =>
-      collectSampleEvents(viewState?.dataView, colName, limit),
-    [viewState]
+  const runParseScan = useCallback(
+    async (opts: {
+      col: string;
+      limit: number;
+      autoDetectFormat: boolean;
+      refreshPreview: boolean;
+      inlineSamplesOverride?: string[];
+      formatTypeVal?: DialogFormatType;
+      hasHeaderVal?: boolean;
+      headerSepVal?: string;
+      delimiterVal?: string;
+      kvAssignVal?: string;
+      quoteOpenVal?: string;
+      quoteCloseVal?: string;
+      firstRowIsHeaderVal?: boolean;
+    }) => {
+      if (!opts.col) return;
+      const reqId = ++scanReqIdRef.current;
+
+      if (!hasTauriIpc()) {
+        const preview = opts.inlineSamplesOverride
+          ? opts.inlineSamplesOverride.slice(0, 50)
+          : extractBoundedPreviewSamples(viewState?.dataView, opts.col, 50);
+        const listToUse = preview.length > 0 ? preview : [FALLBACK_SAMPLE_LINE];
+        if (opts.refreshPreview) {
+          setSampleList(listToUse);
+          setSampleIdx(0);
+          setSampleText(listToUse[0]);
+        }
+        setScannedRowCount(listToUse.length);
+        setDiscoveredCandidates([
+          {
+            id: "offline_str001",
+            sourceKeyOrIdx: "str001",
+            outputColName: "str001",
+            sampleVal: listToUse[0] || "",
+            colType: "VARCHAR",
+            fillRate: 100,
+            enabled: true,
+            tokenIndex: 1,
+          },
+        ]);
+        return;
+      }
+
+      try {
+        const tableName = opts.inlineSamplesOverride
+          ? undefined
+          : await resolveActiveTableName(viewState);
+        const fallbackPreview = !tableName
+          ? opts.inlineSamplesOverride ||
+            (() => {
+              const dvSamples = extractBoundedPreviewSamples(viewState?.dataView, opts.col, 50);
+              if (dvSamples.length > 0) return dvSamples;
+              return sampleList.length > 0
+                ? sampleList.slice(0, 50)
+                : [sampleText || FALLBACK_SAMPLE_LINE];
+            })()
+          : undefined;
+
+        const res = await scanParseSampleViaIpc({
+          tableName,
+          columnName: opts.col,
+          sampleLimit: opts.limit,
+          previewLimit: 50,
+          inlineSamples: fallbackPreview,
+          autoDetectFormat: opts.autoDetectFormat,
+          formatType: opts.formatTypeVal ?? formatType,
+          hasHeader: opts.hasHeaderVal ?? hasHeaderRef.current,
+          headerSep: opts.headerSepVal ?? headerSepRef.current,
+          delimiter: opts.delimiterVal ?? delimiter,
+          kvAssign: opts.kvAssignVal ?? kvAssign,
+          quoteOpen: opts.quoteOpenVal ?? quoteOpen,
+          quoteClose: opts.quoteCloseVal ?? quoteClose,
+          firstRowIsHeader: opts.firstRowIsHeaderVal ?? firstRowIsHeader,
+          schemaCols: columns,
+        });
+
+        if (reqId !== scanReqIdRef.current) return;
+        if (!res || !Array.isArray(res.samples)) return;
+
+        const validSamples = res.samples
+          .filter((s): s is string => typeof s === "string")
+          .slice(0, 50);
+
+        if (opts.refreshPreview) {
+          const listToUse = validSamples.length > 0 ? validSamples : [FALLBACK_SAMPLE_LINE];
+          setSampleList(listToUse);
+          setSampleIdx(0);
+          setSampleText(listToUse[0]);
+        }
+        setScannedRowCount(
+          typeof res.scannedCount === "number" ? res.scannedCount : validSamples.length
+        );
+
+        if (
+          opts.autoDetectFormat &&
+          res.detectedFormat &&
+          typeof res.detectedFormat.formatType === "string"
+        ) {
+          const curCfg = ruleConfigRef.current;
+          const nextFormatType = res.detectedFormat.formatType as DialogFormatType;
+          const nextDelimiter =
+            typeof res.detectedFormat.delimiter === "string"
+              ? res.detectedFormat.delimiter
+              : curCfg.delimiter;
+          const nextKvAssign =
+            typeof res.detectedFormat.kvAssign === "string"
+              ? res.detectedFormat.kvAssign
+              : curCfg.kvAssign;
+
+          const currentKey = buildRuleKey(curCfg);
+          const nextKey = buildRuleKey({
+            ...curCfg,
+            formatType: nextFormatType,
+            delimiter: nextDelimiter,
+            kvAssign: nextKvAssign,
+          });
+          suppressedRuleKeyRef.current = nextKey !== currentKey ? nextKey : null;
+
+          setFormatType(nextFormatType);
+          if (typeof res.detectedFormat.delimiter === "string") {
+            setDelimiter(nextDelimiter);
+          }
+          if (typeof res.detectedFormat.kvAssign === "string") {
+            setKvAssign(nextKvAssign);
+          }
+        }
+
+        if (Array.isArray(res.candidates)) {
+          setDiscoveredCandidates(res.candidates);
+        }
+      } catch (err) {
+        console.warn("[ParseSidebar] parse_scan_sample failed:", err);
+      }
+    },
+    [
+      viewState,
+      sampleList,
+      sampleText,
+      formatType,
+      delimiter,
+      kvAssign,
+      quoteOpen,
+      quoteClose,
+      firstRowIsHeader,
+      columns,
+    ]
   );
 
-  const detectAndSelectFormat = useCallback(
-    (text: string) => {
-      const detected = detectFormatFromText(text, hasHeader, headerSep);
-      if (!detected) return;
-      setFormatType(detected.formatType);
-      if (detected.delimiter !== undefined) setDelimiter(detected.delimiter);
-      if (detected.kvAssign !== undefined) setKvAssign(detected.kvAssign);
-    },
-    [hasHeader, headerSep]
-  );
+  const runParseScanRef = useRef(runParseScan);
+  runParseScanRef.current = runParseScan;
+
+  useEffect(() => {
+    return () => {
+      if (ruleScanDebounceRef.current) clearTimeout(ruleScanDebounceRef.current);
+      if (sampleEditDebounceRef.current) clearTimeout(sampleEditDebounceRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
       loadedSampleKeyRef.current = null;
+      prevRuleConfigRef.current = null;
       return;
     }
-    if (!selectedCol || !viewState?.dataView) {
+    if (!selectedCol || (!viewState?.dataView && !viewState?.baseQuery)) {
       return;
     }
     const sampleKey = `${dsKey}::${selectedCol}`;
@@ -173,30 +434,127 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
       return;
     }
 
-    const samples = collectSampleEvents(viewState.dataView, selectedCol, 50);
-    const listToUse = samples.length > 0 ? samples : [FALLBACK_SAMPLE_LINE];
     loadedSampleKeyRef.current = sampleKey;
-    setSampleList(listToUse);
-    setSampleIdx(0);
-    setSampleText(listToUse[0]);
+    setScanLimit(50);
     setApplyError(null);
     setHasTested(false);
     setRealUnmatchedCount(0);
     setRealMatchPct(100);
     setRealUnmatchedLines([]);
     setUnmatchedOpen(false);
+    prevRuleConfigRef.current = {
+      formatType,
+      delimiter,
+      kvAssign,
+      hasHeader: hasHeaderRef.current,
+      headerSep: headerSepRef.current,
+      quoteOpen,
+      quoteClose,
+      firstRowIsHeader,
+    };
 
-    const detected = detectFormatFromText(
-      listToUse[0],
-      hasHeaderRef.current,
-      headerSepRef.current
-    );
-    if (detected) {
-      setFormatType(detected.formatType);
-      if (detected.delimiter !== undefined) setDelimiter(detected.delimiter);
-      if (detected.kvAssign !== undefined) setKvAssign(detected.kvAssign);
+    void runParseScanRef.current({
+      col: selectedCol,
+      limit: 50,
+      autoDetectFormat: true,
+      refreshPreview: true,
+    });
+  }, [
+    isOpen,
+    selectedCol,
+    dsKey,
+    viewState?.dataView,
+    viewState?.baseQuery,
+    formatType,
+    delimiter,
+    kvAssign,
+    quoteOpen,
+    quoteClose,
+    firstRowIsHeader,
+  ]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedCol || mode !== "simple" || formatType === "nested_json") {
+      return;
     }
-  }, [isOpen, selectedCol, dsKey, viewState?.dataView]);
+    if (!hasTauriIpc()) {
+      return;
+    }
+    const cur = {
+      formatType,
+      delimiter,
+      kvAssign,
+      hasHeader,
+      headerSep,
+      quoteOpen,
+      quoteClose,
+      firstRowIsHeader,
+    };
+    const prev = prevRuleConfigRef.current;
+    prevRuleConfigRef.current = cur;
+    if (!prev) return;
+
+    const ruleKey = buildRuleKey(cur);
+    if (suppressedRuleKeyRef.current === ruleKey) {
+      suppressedRuleKeyRef.current = null;
+      return;
+    }
+    suppressedRuleKeyRef.current = null;
+
+    const textInputChanged =
+      prev.delimiter !== cur.delimiter ||
+      prev.kvAssign !== cur.kvAssign ||
+      prev.headerSep !== cur.headerSep ||
+      prev.quoteOpen !== cur.quoteOpen ||
+      prev.quoteClose !== cur.quoteClose;
+    const immediateChanged =
+      prev.formatType !== cur.formatType ||
+      prev.hasHeader !== cur.hasHeader ||
+      prev.firstRowIsHeader !== cur.firstRowIsHeader;
+
+    if (!textInputChanged && !immediateChanged) return;
+
+    if (ruleScanDebounceRef.current) {
+      clearTimeout(ruleScanDebounceRef.current);
+      ruleScanDebounceRef.current = null;
+    }
+
+    const trigger = () => {
+      void runParseScanRef.current({
+        col: selectedCol,
+        limit: scanLimit,
+        autoDetectFormat: false,
+        refreshPreview: false,
+        formatTypeVal: cur.formatType,
+        hasHeaderVal: cur.hasHeader,
+        headerSepVal: cur.headerSep,
+        delimiterVal: cur.delimiter,
+        kvAssignVal: cur.kvAssign,
+        quoteOpenVal: cur.quoteOpen,
+        quoteCloseVal: cur.quoteClose,
+        firstRowIsHeaderVal: cur.firstRowIsHeader,
+      });
+    };
+
+    if (textInputChanged && !immediateChanged) {
+      ruleScanDebounceRef.current = setTimeout(trigger, 150);
+    } else {
+      trigger();
+    }
+  }, [
+    isOpen,
+    selectedCol,
+    mode,
+    formatType,
+    delimiter,
+    kvAssign,
+    hasHeader,
+    headerSep,
+    quoteOpen,
+    quoteClose,
+    firstRowIsHeader,
+    scanLimit,
+  ]);
 
   const handlePrevSample = () => {
     if (sampleList.length > 0) {
@@ -216,26 +574,42 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
 
   const handleScanDeepSchema = () => {
     if (!selectedCol) return;
-    const samples = fetchSampleEvents(selectedCol, 1000);
-    if (samples.length > 0) {
-      setSampleList(samples);
-      setSampleIdx(0);
-      setSampleText(samples[0]);
-    }
+    setScanLimit(1000);
+    void runParseScanRef.current({
+      col: selectedCol,
+      limit: 1000,
+      autoDetectFormat: false,
+      refreshPreview: true,
+    });
   };
 
   const handleReloadSample = () => {
-    const samples = fetchSampleEvents(selectedCol, 50);
-    const listToUse = samples.length > 0 ? samples : [sampleText || FALLBACK_SAMPLE_LINE];
-    setSampleList(listToUse);
-    setSampleIdx(0);
-    setSampleText(listToUse[0]);
-    detectAndSelectFormat(listToUse[0]);
+    if (!selectedCol) return;
+    setScanLimit(50);
+    void runParseScanRef.current({
+      col: selectedCol,
+      limit: 50,
+      autoDetectFormat: true,
+      refreshPreview: true,
+    });
   };
 
   const handleReset = () => {
     if (isApplying) return;
+    const currentKey = buildRuleKey(ruleConfigRef.current);
+    const nextKey = buildRuleKey({
+      formatType: "kv",
+      delimiter: " ",
+      kvAssign: "=",
+      hasHeader: false,
+      headerSep: ": ",
+      quoteOpen: '"',
+      quoteClose: '"',
+      firstRowIsHeader: true,
+    });
+    suppressedRuleKeyRef.current = nextKey !== currentKey ? nextKey : null;
     setMode("simple");
+    setFormatType("kv");
     setHasHeader(false);
     setHeaderSep(": ");
     setHeaderColName("log_header");
@@ -246,7 +620,10 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     setKvAssign("=");
     setRegexPattern(DEFAULT_REGEX_PATTERN);
     setSimpleRows([]);
+    setDiscoveredCandidates([]);
     setAdvRows([]);
+    setScanLimit(50);
+    setScannedRowCount(0);
     setApplyError(null);
     setHasTested(false);
     setRealUnmatchedCount(0);
@@ -255,34 +632,59 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     setUnmatchedOpen(false);
     setResetSignal((prev) => prev + 1);
 
-    const samples = selectedCol ? fetchSampleEvents(selectedCol, 50) : [];
-    const listToUse = samples.length > 0 ? samples : [FALLBACK_SAMPLE_LINE];
-    setSampleList(listToUse);
-    setSampleIdx(0);
-    setSampleText(listToUse[0]);
     if (selectedCol && viewState?.dataView) {
       loadedSampleKeyRef.current = `${dsKey}::${selectedCol}`;
     }
 
-    const detected = detectFormatFromText(listToUse[0], false, ": ");
-    if (detected) {
-      setFormatType(detected.formatType);
-      if (detected.delimiter !== undefined) setDelimiter(detected.delimiter);
-      if (detected.kvAssign !== undefined) setKvAssign(detected.kvAssign);
+    if (selectedCol) {
+      void runParseScanRef.current({
+        col: selectedCol,
+        limit: 50,
+        autoDetectFormat: true,
+        refreshPreview: true,
+        formatTypeVal: "kv",
+        hasHeaderVal: false,
+        headerSepVal: ": ",
+        delimiterVal: " ",
+        kvAssignVal: "=",
+        quoteOpenVal: '"',
+        quoteCloseVal: '"',
+        firstRowIsHeaderVal: true,
+      });
     } else {
-      setFormatType("kv");
+      setSampleList([FALLBACK_SAMPLE_LINE]);
+      setSampleIdx(0);
+      setSampleText(FALLBACK_SAMPLE_LINE);
     }
   };
 
-  const handleRunBatchTest = () => {
+  const handleRunBatchTest = async () => {
     if (!selectedCol) return;
+    if (!hasTauriIpc()) {
+      setRealUnmatchedCount(0);
+      setRealMatchPct(100);
+      setRealUnmatchedLines([]);
+      setHasTested(true);
+      setIsValidating(false);
+      return;
+    }
+
     setIsValidating(true);
-    setTimeout(() => {
-      const summary = runBatchValidation({
-        dataView: viewState?.dataView,
-        selectedCol,
-        sampleList,
-        sampleText,
+    try {
+      const tableName = await resolveActiveTableName(viewState);
+      const inlineSamples = tableName
+        ? undefined
+        : sampleList.length > 0
+          ? sampleList
+          : sampleText
+            ? [sampleText]
+            : [];
+
+      const summary = await validateParseBatchViaIpc({
+        tableName,
+        columnName: selectedCol,
+        limit: 1000,
+        inlineSamples,
         mode,
         formatType,
         delimiter,
@@ -291,12 +693,18 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
         headerSep,
         regexPattern,
       });
-      setRealUnmatchedCount(summary.unmatchedCount);
-      setRealMatchPct(summary.matchPct);
-      setRealUnmatchedLines(summary.unmatchedLines);
-      setHasTested(true);
+
+      if (summary && typeof summary.unmatchedCount === "number") {
+        setRealUnmatchedCount(summary.unmatchedCount);
+        setRealMatchPct(typeof summary.matchPct === "number" ? summary.matchPct : 100);
+        setRealUnmatchedLines(Array.isArray(summary.unmatchedLines) ? summary.unmatchedLines : []);
+        setHasTested(true);
+      }
+    } catch (err) {
+      console.warn("[ParseSidebar] parse_validate_batch failed:", err);
+    } finally {
       setIsValidating(false);
-    }, 50);
+    }
   };
 
   const handleClose = () => {
@@ -493,7 +901,9 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     },
     prevSample: handlePrevSample,
     nextSample: handleNextSample,
-    runTest: handleRunBatchTest,
+    runTest: () => {
+      void handleRunBatchTest();
+    },
     reset: handleReset,
     focusSearch: focusDiscoveredSearch,
   };
@@ -561,13 +971,27 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
     <SampleEventBox
       sampleText={sampleText}
       sampleList={sampleList}
+      scannedRowCount={scannedRowCount}
       sampleIdx={sampleIdx}
       onPrevSample={handlePrevSample}
       onNextSample={handleNextSample}
       onScanDeepSchema={handleScanDeepSchema}
       onSampleTextChange={(val) => {
         setSampleText(val);
-        detectAndSelectFormat(val);
+        if (hasTauriIpc() && selectedCol) {
+          if (sampleEditDebounceRef.current) {
+            clearTimeout(sampleEditDebounceRef.current);
+          }
+          sampleEditDebounceRef.current = setTimeout(() => {
+            void runParseScanRef.current({
+              col: selectedCol,
+              limit: 1,
+              autoDetectFormat: true,
+              refreshPreview: false,
+              inlineSamplesOverride: [val],
+            });
+          }, 150);
+        }
       }}
     />
   );
@@ -718,6 +1142,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                     columns={columns}
                     sampleText={sampleText}
                     sampleList={sampleList}
+                    discoveredCandidates={discoveredCandidates}
                     formatType={formatType}
                     hasHeader={hasHeader}
                     headerSep={headerSep}

@@ -2,7 +2,6 @@ import * as React from "react";
 import { useState, useEffect, useMemo, useRef } from "react";
 import {
   DialogFormatType,
-  DiscoveredJsonLeaf,
   DuckDbColType,
   ExtractionRow,
   SortKeyType,
@@ -10,8 +9,6 @@ import {
   buildDuckDbJsonPath,
   formatStrColName,
   getMaxStrIndex,
-  inferType,
-  traverseJsonLeaves,
 } from "./types";
 import { KeyBadge } from "../KeyBadge";
 
@@ -350,6 +347,7 @@ export const FormatConfigStrip: React.FC<FormatConfigStripProps> = ({
 export interface SampleEventBoxProps {
   sampleText: string;
   sampleList: string[];
+  scannedRowCount?: number;
   sampleIdx: number;
   onPrevSample: () => void;
   onNextSample: () => void;
@@ -360,6 +358,7 @@ export interface SampleEventBoxProps {
 export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
   sampleText,
   sampleList,
+  scannedRowCount,
   sampleIdx,
   onPrevSample,
   onNextSample,
@@ -367,6 +366,7 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
   onSampleTextChange,
 }) => {
   const [copiedSample, setCopiedSample] = useState<boolean>(false);
+  const effectiveScannedCount = scannedRowCount ?? sampleList.length;
 
   const handleCopySample = () => {
     if (sampleText) {
@@ -412,14 +412,14 @@ export const SampleEventBox: React.FC<SampleEventBoxProps> = ({
             onClick={onScanDeepSchema}
             style={{
               padding: "1px 6px", height: "20px", fontSize: "10px", fontWeight: 600,
-              color: sampleList.length > 50 ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)",
+              color: effectiveScannedCount > 50 ? "var(--pulex-group-transform, #d97706)" : "var(--md-sys-color-on-surface-variant, #64748b)",
               cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", borderRadius: "4px",
               border: "1px solid var(--md-sys-color-outline-variant, #cbd5e1)",
-              backgroundColor: sampleList.length > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))" : "transparent",
+              backgroundColor: effectiveScannedCount > 50 ? "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.12))" : "transparent",
             }}
             title="Scan up to 1,000 rows to discover complete nested schema and rare fields (s)"
           >
-            <span>{sampleList.length > 50 ? `Scanned ${sampleList.length} rows` : "Deep Scan (1,000 rows)"}</span>
+            <span>{effectiveScannedCount > 50 ? `Scanned ${effectiveScannedCount} rows` : "Deep Scan (1,000 rows)"}</span>
             <KeyBadge keys="s" group="transform" scope="local" zone="parse" />
           </button>
         </div>
@@ -453,6 +453,7 @@ export interface SimpleParsePanelProps {
   columns: string[];
   sampleText: string;
   sampleList: string[];
+  discoveredCandidates?: ExtractionRow[];
   formatType: DialogFormatType;
   hasHeader: boolean;
   headerSep: string;
@@ -476,8 +477,9 @@ export interface SimpleParsePanelProps {
 export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
   selectedCol,
   columns,
-  sampleText,
+  sampleText: _sampleText,
   sampleList,
+  discoveredCandidates = [],
   formatType,
   hasHeader,
   headerSep,
@@ -524,7 +526,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
     };
   }, [searchFocusRef]);
 
-  // Universal Multi-Row Candidate Discovery Engine with strX Fallback
+  // Merge Rust-discovered field candidates while preserving user customizations
   useEffect(() => {
     const isResetTriggered = resetSignal !== lastResetSignalRef.current;
     if (isResetTriggered) {
@@ -534,261 +536,9 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
       setSortKey("fill");
       setSortAsc(false);
     }
-    const samplesToScan = sampleList.length > 0 ? sampleList : [sampleText];
-    const candidates: ExtractionRow[] = [];
-    const baseStrOffset = getMaxStrIndex(columns);
 
-    if (formatType === "json") {
-      const leafCount = new Map<string, number>();
-      const leafDetails = new Map<string, DiscoveredJsonLeaf>();
+    const candidates = Array.isArray(discoveredCandidates) ? discoveredCandidates : [];
 
-      samplesToScan.forEach((line) => {
-        let b = line.trim();
-        const firstBrace = b.indexOf("{");
-        const sepIdx = headerSep ? b.indexOf(headerSep) : -1;
-        if (hasHeader && sepIdx >= 0 && (firstBrace === -1 || sepIdx < firstBrace)) {
-          b = b.split(headerSep).slice(1).join(headerSep).trim();
-        }
-        try {
-          const parsed = JSON.parse(b);
-          const rowLeaves = traverseJsonLeaves(parsed);
-          for (const [dotPath, leaf] of rowLeaves.entries()) {
-            leafCount.set(dotPath, (leafCount.get(dotPath) || 0) + 1);
-            if (!leafDetails.has(dotPath)) {
-              leafDetails.set(dotPath, leaf);
-            }
-          }
-        } catch {}
-      });
-
-      for (const [dotPath, leaf] of leafDetails.entries()) {
-        const count = leafCount.get(dotPath) || 1;
-        candidates.push({
-          id: `json_${dotPath}`,
-          sourceKeyOrIdx: dotPath,
-          outputColName: dotPath,
-          sampleVal: leaf.sampleVal,
-          colType: leaf.inferredType,
-          fillRate: Math.round((count / samplesToScan.length) * 100),
-          enabled: true,
-          jsonPath: leaf.jsonPath,
-        });
-      }
-    } else if (formatType === "arr" || formatType === "json_array") {
-      let maxLen = 0;
-      const idxSample = new Map<number, string>();
-      samplesToScan.forEach((line) => {
-        let b = line.trim();
-        const firstBracket = b.indexOf("[");
-        const sepIdx = headerSep ? b.indexOf(headerSep) : -1;
-        if (hasHeader && sepIdx >= 0 && (firstBracket === -1 || sepIdx < firstBracket)) {
-          b = b.split(headerSep).slice(1).join(headerSep).trim();
-        }
-        try {
-          const parsed = JSON.parse(b);
-          if (Array.isArray(parsed)) {
-            if (parsed.length > maxLen) maxLen = parsed.length;
-            parsed.forEach((item, idx) => {
-              if (!idxSample.has(idx)) {
-                idxSample.set(idx, typeof item === "object" ? JSON.stringify(item) : String(item));
-              }
-            });
-          }
-        } catch {}
-      });
-
-      for (let idx = 0; idx < Math.max(1, maxLen); idx++) {
-        const val = idxSample.get(idx) || "";
-        candidates.push({
-          id: `arr_${idx}`,
-          sourceKeyOrIdx: idx,
-          outputColName: `item_${idx}`,
-          sampleVal: val,
-          colType: inferType(val),
-          fillRate: 100,
-          enabled: true,
-        });
-      }
-    } else if (formatType === "kv" || (formatType === "raw" && kvAssign && kvAssign.trim().length > 0)) {
-      const assignChar = kvAssign ? kvAssign.trim() : (formatType === "kv" ? "=" : "");
-      const delimChar = delimiter !== undefined ? delimiter : " ";
-      const escapedAssign = assignChar ? assignChar.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&") : "";
-      const escapedDelim = delimChar === " " || !delimChar ? "\\s" : delimChar.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-      const qO = (quoteOpen || '"').replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-      const qC = (quoteClose || '"').replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-
-      const keyCount = new Map<string, number>();
-      const keySampleVal = new Map<string, string>();
-      const unkeyedCount = new Map<number, number>();
-      const unkeyedSampleVal = new Map<number, string>();
-      let maxUnkeyed = 0;
-
-      samplesToScan.forEach((line) => {
-        let b = line.trim();
-        if (hasHeader && headerSep && b.includes(headerSep)) {
-          b = b.split(headerSep).slice(1).join(headerSep).trim();
-        }
-
-        // 1. Key-Value Extraction across row
-        if (escapedAssign) {
-          const kvRegex = new RegExp(
-            `(?:^|[\\s${escapedDelim},;|])([a-zA-Z0-9_\\-\\.]+)\\s*${escapedAssign}\\s*(?:${qO}([^${qC}]*)${qC}|([^\\s${escapedDelim},;\\r\\n|&]+))`,
-            "g"
-          );
-          let match: RegExpExecArray | null;
-          const seenInRow = new Set<string>();
-          while ((match = kvRegex.exec(b)) !== null) {
-            const k = match[1];
-            if (!seenInRow.has(k)) {
-              seenInRow.add(k);
-              keyCount.set(k, (keyCount.get(k) || 0) + 1);
-              if (!keySampleVal.has(k)) {
-                const val = (match[2] !== undefined ? match[2] : match[3] || "").trim();
-                keySampleVal.set(k, val);
-              }
-            }
-          }
-        }
-
-        // 2. Unkeyed / Unrecognized Token Extraction across row (strX fallback)
-        const splitTokens = delimChar && delimChar.trim()
-          ? b.split(delimChar).map((t) => t.trim()).filter(Boolean)
-          : b.split(/\s+/).map((t) => t.trim()).filter(Boolean);
-
-        let rowUnkeyedIdx = 0;
-        splitTokens.forEach((tok) => {
-          if (!assignChar || !tok.includes(assignChar)) {
-            rowUnkeyedIdx++;
-            unkeyedCount.set(rowUnkeyedIdx, (unkeyedCount.get(rowUnkeyedIdx) || 0) + 1);
-            if (!unkeyedSampleVal.has(rowUnkeyedIdx)) {
-              unkeyedSampleVal.set(rowUnkeyedIdx, tok);
-            }
-          }
-        });
-        if (rowUnkeyedIdx > maxUnkeyed) maxUnkeyed = rowUnkeyedIdx;
-      });
-
-      const discoveredKeysList: ExtractionRow[] = [];
-      for (const [k, count] of keyCount.entries()) {
-        const val = keySampleVal.get(k) || "";
-        discoveredKeysList.push({
-          id: `kv_${k}`,
-          sourceKeyOrIdx: k,
-          outputColName: k,
-          sampleVal: val,
-          colType: inferType(val),
-          fillRate: Math.round((count / samplesToScan.length) * 100),
-          enabled: true,
-        });
-      }
-      discoveredKeysList.sort((a, b) => b.fillRate - a.fillRate);
-      candidates.push(...discoveredKeysList);
-
-      for (let i = 1; i <= maxUnkeyed; i++) {
-        const val = unkeyedSampleVal.get(i) || "";
-        const count = unkeyedCount.get(i) || 0;
-        const colIdx = baseStrOffset + i;
-        const colName = formatStrColName(colIdx);
-        candidates.push({
-          id: `unkeyed_${colName}`,
-          sourceKeyOrIdx: colName,
-          outputColName: colName,
-          sampleVal: val,
-          colType: inferType(val),
-          fillRate: Math.round((count / samplesToScan.length) * 100),
-          enabled: true,
-          tokenIndex: i,
-        });
-      }
-
-      if (candidates.length === 0) {
-        const colIdx = baseStrOffset + 1;
-        const colName = formatStrColName(colIdx);
-        candidates.push({
-          id: `str_${colName}`,
-          sourceKeyOrIdx: colName,
-          outputColName: colName,
-          sampleVal: "sample_val",
-          colType: "VARCHAR",
-          fillRate: 100,
-          enabled: true,
-          tokenIndex: 1,
-        });
-      }
-    } else {
-      // Delimited (CSV, Space, or Raw Delimited)
-      let maxParts = 0;
-      const partSample = new Map<number, string>();
-      const partCount = new Map<number, number>();
-      const delimChar = delimiter !== undefined ? delimiter : " ";
-      const isCustomDelim = delimChar && delimChar !== " " && delimChar !== "\t";
-
-      let headerColNames: string[] = [];
-      const useFirstRowHeader = formatType === "csv" && firstRowIsHeader && samplesToScan.length > 0;
-      if (useFirstRowHeader) {
-        let firstLine = samplesToScan[0].trim();
-        if (hasHeader && headerSep && firstLine.includes(headerSep)) {
-          firstLine = firstLine.split(headerSep).slice(1).join(headerSep).trim();
-        }
-        headerColNames = firstLine.split(",").map((p) => p.trim().replace(/^["']|["']$/g, ""));
-      }
-
-      const rowsToScanForData =
-        useFirstRowHeader && samplesToScan.length > 1
-          ? samplesToScan.slice(1)
-          : samplesToScan;
-
-      rowsToScanForData.forEach((line) => {
-        let b = line.trim();
-        if (hasHeader && headerSep && b.includes(headerSep)) {
-          b = b.split(headerSep).slice(1).join(headerSep).trim();
-        }
-
-        const lineMatches = isCustomDelim ? b.includes(delimChar) : true;
-        if (lineMatches) {
-          let parts: string[];
-          if (formatType === "csv") {
-            parts = b.split(",").map((p) => p.trim());
-          } else if (delimChar === " " || !delimChar) {
-            parts = b.split(/\s+/).map((p) => p.trim()).filter(Boolean);
-          } else {
-            parts = b.split(delimChar).map((p) => p.trim());
-          }
-          if (parts.length > maxParts) maxParts = parts.length;
-          parts.forEach((p, idx) => {
-            const partIdx = idx + 1;
-            partCount.set(partIdx, (partCount.get(partIdx) || 0) + 1);
-            if (!partSample.has(partIdx) && p.length > 0) {
-              partSample.set(partIdx, p);
-            }
-          });
-        }
-      });
-
-      const totalCols = useFirstRowHeader
-        ? Math.max(headerColNames.length, maxParts)
-        : Math.max(1, maxParts);
-      for (let i = 1; i <= Math.max(1, totalCols); i++) {
-        const val = partSample.get(i) || "";
-        const count = partCount.get(i) || 0;
-        const colIdx = baseStrOffset + i;
-        const fallbackColName = formatStrColName(colIdx);
-        const finalColName =
-          useFirstRowHeader && headerColNames[i - 1] ? headerColNames[i - 1] : fallbackColName;
-        candidates.push({
-          id: `delim_${finalColName}`,
-          sourceKeyOrIdx: finalColName,
-          outputColName: finalColName,
-          sampleVal: val,
-          colType: inferType(val),
-          fillRate: samplesToScan.length > 0 ? Math.round((count / samplesToScan.length) * 100) : 0,
-          enabled: true,
-          tokenIndex: i,
-        });
-      }
-    }
-
-    // Preserve edited custom names & types, and user-added custom rows
     onSimpleRowsChange((prevRows) => {
       if (isResetTriggered) {
         return candidates;
@@ -817,21 +567,7 @@ export const SimpleParsePanel: React.FC<SimpleParsePanelProps> = ({
 
       return [...updatedCandidates, ...customRows];
     });
-  }, [
-    sampleText,
-    sampleList,
-    formatType,
-    hasHeader,
-    headerSep,
-    delimiter,
-    kvAssign,
-    quoteOpen,
-    quoteClose,
-    columns,
-    firstRowIsHeader,
-    onSimpleRowsChange,
-    resetSignal,
-  ]);
+  }, [discoveredCandidates, onSimpleRowsChange, resetSignal]);
 
   // Live DuckDB SQL Preview Statement Generation
   const liveSqlPreview = useMemo(() => {

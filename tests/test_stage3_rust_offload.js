@@ -2,7 +2,7 @@
  * test_stage3_rust_offload.js
  *
  * Black-Box Acceptance & Regression Suite for Pulex v3.0.4 Stage 3 Rust-Offload (R1-R5):
- * 1. R1: pulex:get_column_histograms 1-IPC path, d3utils/histogram math & exports, zero temp rust/ or .node artifacts.
+ * 1. R1: pulex:get_column_histograms 1-IPC path, packages/reltab dead-code cleanup & FilterExp preservation, zero temp rust/ or .node artifacts.
  * 2. R2: VPivotTree/vpivot & requestQueryView/requestDataView retirement, preserved helpers,
  *        QueryView.viewRequest + main.tsx export payload, AppPane handleExpandEvent + !isPivoted + 20-entry LRU.
  * 3. R3: pulex:open_table_view 1-IPC cold open, isContainer guard, PivotRequester zero-refetch adoption
@@ -60,8 +60,6 @@ const arrow = require("@apache-arrow/es2015-cjs");
 const oneref = require("oneref");
 const reltab = require("reltab");
 const aggtree = require("aggtree");
-const d3utils = require(path.resolve(WORKSPACE_ROOT, "packages/reltab/dist/d3utils.js"));
-const histogramMod = require(path.resolve(WORKSPACE_ROOT, "packages/reltab/dist/histogram.js"));
 const {
   PivotRequester,
   computeProjectedColumns,
@@ -412,9 +410,9 @@ async function runStage3Tests() {
   console.log(`${BOLD}${CYAN}======================================================================${RESET}\n`);
 
   // =========================================================================
-  // SECTION 1: R1 — pulex:get_column_histograms & d3utils Math Preservation
+  // SECTION 1: R1 — pulex:get_column_histograms & packages/reltab Cleanup
   // =========================================================================
-  console.log(`${BOLD}${YELLOW}--- SECTION 1: R1 (pulex:get_column_histograms & d3utils Math) ---${RESET}`);
+  console.log(`${BOLD}${YELLOW}--- SECTION 1: R1 (pulex:get_column_histograms & reltab Cleanup) ---${RESET}`);
 
   await asyncTest("1.1 PivotRequester invokes pulex:get_column_histograms in 1 IPC when showColumnHistograms=true", async () => {
     const baseSchema = makeSchema(["id", "msg"]);
@@ -523,27 +521,91 @@ async function runStage3Tests() {
     );
   });
 
-  test("1.2 packages/reltab exports d3utils (nice, thresholdSturges) & histogram APIs intact", () => {
-    assert.strictEqual(typeof d3utils.nice, "function");
-    assert.strictEqual(typeof d3utils.thresholdSturges, "function");
-    assert.deepStrictEqual(d3utils.nice(1.1, 9.9, 10), [1, 10]);
-    assert.deepStrictEqual(d3utils.nice(-2.5, 2.5, 5), [-3, 3]);
-    assert.strictEqual(d3utils.thresholdSturges(1), 1);
-    assert.strictEqual(d3utils.thresholdSturges(1000), 11);
+  test("1.2 packages/reltab deletes dead JS SQL/histogram modules, preserves FilterExp/ColumnStats, and PivotRequester removes fallback", () => {
+    const mustBeAbsent = [
+      "packages/reltab/src/histogram.ts",
+      "packages/reltab/src/d3utils.ts",
+      "packages/reltab/src/pp.ts",
+      "packages/reltab/src/SQLQuery.ts",
+      "packages/reltab/src/getSchema.ts",
+      "packages/reltab/dist/histogram.js",
+      "packages/reltab/dist/d3utils.js",
+      "packages/reltab/dist/pp.js",
+      "packages/reltab/dist/SQLQuery.js",
+      "packages/reltab/dist/getSchema.js",
+    ];
+    for (const rel of mustBeAbsent) {
+      assert.strictEqual(
+        fs.existsSync(path.resolve(WORKSPACE_ROOT, rel)),
+        false,
+        `Deleted Wave 3 reltab module must be absent: ${rel}`
+      );
+    }
 
-    assert.strictEqual(typeof histogramMod.binsForColumn, "function");
-    assert.strictEqual(typeof histogramMod.columnHistogramQuery, "function");
-    assert.strictEqual(typeof histogramMod.getNumericColumnHistogramData, "function");
-    assert.strictEqual(typeof histogramMod.getColumnHistogramMapQuery, "function");
-    assert.strictEqual(typeof histogramMod.getColumnHistogramMap, "function");
-    assert.strictEqual(typeof reltab.getColumnHistogramMap, "function");
+    assert.strictEqual(reltab.getColumnHistogramMap, undefined, "reltab.getColumnHistogramMap must be removed");
+    assert.strictEqual(reltab.DbDataSource, undefined, "reltab.DbDataSource must be removed");
+    assert.strictEqual(reltab.ppSQLQuery, undefined, "reltab.ppSQLQuery must be removed");
+    assert.strictEqual(reltab.queryGetSchema, undefined, "reltab.queryGetSchema must be removed");
+    assert.strictEqual(reltab.queryToSql, undefined, "reltab.queryToSql must be removed");
 
-    const histTs = fs.readFileSync(
-      path.resolve(WORKSPACE_ROOT, "packages/reltab/src/histogram.ts"),
+    assert.strictEqual(typeof reltab.FilterExp, "function");
+    assert.strictEqual(typeof reltab.and, "function");
+    assert.strictEqual(typeof reltab.or, "function");
+    assert.strictEqual(typeof reltab.col, "function");
+    assert.strictEqual(typeof reltab.constVal, "function");
+    assert.ok(reltab.DuckDBDialect, "reltab.DuckDBDialect must remain exported");
+
+    const filterSql = reltab
+      .and()
+      .gt(reltab.col("id"), reltab.constVal(10))
+      .eq(reltab.col("msg"), reltab.constVal("ok"))
+      .toSqlWhere(reltab.DuckDBDialect);
+    assert.strictEqual(
+      filterSql,
+      '"id">10 AND "msg"=\'ok\'',
+      `Unexpected synchronous FilterExp.toSqlWhere output: ${filterSql}`
+    );
+    const orSql = reltab
+      .or()
+      .eq(reltab.col("id"), reltab.constVal(1))
+      .eq(reltab.col("id"), reltab.constVal(2))
+      .toSqlWhere(reltab.DuckDBDialect);
+    assert.strictEqual(orSql, '"id"=1 OR "id"=2', `Unexpected OR FilterExp.toSqlWhere: ${orSql}`);
+
+    const colStatsSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "packages/reltab/src/ColumnStats.ts"),
       "utf8"
     );
-    assert.ok(histTs.includes("export interface NumericColumnHistogramData"));
-    assert.ok(histTs.includes("export type ColumnHistogramMap"));
+    assert.ok(colStatsSrc.includes("export interface NumericColumnHistogramData"));
+    assert.ok(colStatsSrc.includes("export type ColumnHistogramMap"));
+    const reltabDts = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "packages/reltab/dist/reltab.d.ts"),
+      "utf8"
+    );
+    assert.ok(reltabDts.includes("./ColumnStats"));
+    assert.strictEqual(reltabDts.includes("./histogram"), false);
+
+    const pivotRequesterSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/PivotRequester.ts"),
+      "utf8"
+    );
+    assert.strictEqual(
+      pivotRequesterSrc.includes("getColumnHistogramMap"),
+      false,
+      "src/PivotRequester.ts must contain zero getColumnHistogramMap JS fallback references"
+    );
+
+    const histogramRsPath = path.resolve(WORKSPACE_ROOT, "src-tauri/src/engine/histogram.rs");
+    const queryCompilerRsPath = path.resolve(
+      WORKSPACE_ROOT,
+      "src-tauri/src/engine/query_compiler.rs"
+    );
+    assert.ok(fs.existsSync(histogramRsPath), "src-tauri/src/engine/histogram.rs must exist");
+    assert.ok(fs.existsSync(queryCompilerRsPath), "src-tauri/src/engine/query_compiler.rs must exist");
+    const histogramRs = fs.readFileSync(histogramRsPath, "utf8");
+    const queryCompilerRs = fs.readFileSync(queryCompilerRsPath, "utf8");
+    assert.ok(histogramRs.includes("NumericColumnHistogramDto"));
+    assert.ok(queryCompilerRs.includes("pub struct QueryExp") || queryCompilerRs.includes("QueryExp"));
   });
 
   test("1.3 Zero temporary rust/ scaffold crate or stray .node addons outside node_modules/", () => {
@@ -1581,6 +1643,14 @@ async function runStage3Tests() {
     );
     const stage3Files = [
       "packages/aggtree/src/aggtree.ts",
+      "packages/reltab/src/BaseSQLDialect.ts",
+      "packages/reltab/src/ColumnStats.ts",
+      "packages/reltab/src/DataSource.ts",
+      "packages/reltab/src/FilterExp.ts",
+      "packages/reltab/src/QueryExp.ts",
+      "packages/reltab/src/defs.ts",
+      "packages/reltab/src/dialect.ts",
+      "packages/reltab/src/reltab.ts",
       "src/MultipleLoadingManager.ts",
       "src/PivotRequester.ts",
       "src/QueryView.ts",
@@ -1592,6 +1662,7 @@ async function runStage3Tests() {
       "src-tauri/src/commands/system.rs",
       "src-tauri/src/engine/histogram.rs",
       "src-tauri/src/engine/mod.rs",
+      "src-tauri/src/engine/query_compiler.rs",
       "src-tauri/src/engine/stats_cache.rs",
       "src-tauri/src/engine/view_planner.rs",
       "src-tauri/src/ingest/jsonl_streamer.rs",

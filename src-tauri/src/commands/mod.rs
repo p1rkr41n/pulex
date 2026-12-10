@@ -53,11 +53,15 @@ pub enum CommandAction {
     RegisterDerivedView,
     GetDerivedView,
     ScanJsonSchema,
+    ParseScanSample,
+    ParseValidateBatch,
     CreateDerivedView,
     GetDistinctValues,
     FetchViewPage,
     FetchFullRow,
     OpenTableView,
+    ForensicDecode,
+    ForensicScanBatch,
 
     // Project Workspace CRUD Stubs (Milestone M4)
     ProjectGetWorkspace,
@@ -192,6 +196,14 @@ pub fn route_command(cmd: &str) -> CommandAction {
         | "scan_json_schema"
         | "scanJsonSchema" => CommandAction::ScanJsonSchema,
 
+        "pulex:parse_scan_sample"
+        | "parse_scan_sample"
+        | "parseScanSample" => CommandAction::ParseScanSample,
+
+        "pulex:parse_validate_batch"
+        | "parse_validate_batch"
+        | "parseValidateBatch" => CommandAction::ParseValidateBatch,
+
         "pulex:create_derived_view"
         | "create_derived_view"
         | "createDerivedView" => CommandAction::CreateDerivedView,
@@ -211,6 +223,14 @@ pub fn route_command(cmd: &str) -> CommandAction {
         "pulex:open_table_view"
         | "open_table_view"
         | "openTableView" => CommandAction::OpenTableView,
+
+        "pulex:forensic_decode"
+        | "forensic_decode"
+        | "forensicDecode" => CommandAction::ForensicDecode,
+
+        "pulex:forensic_scan_batch"
+        | "forensic_scan_batch"
+        | "forensicScanBatch" => CommandAction::ForensicScanBatch,
 
         // ================================================================
         // Project Workspace CRUD Stubs (Milestone M4)
@@ -730,6 +750,30 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 true
             }
 
+            CommandAction::ParseScanSample => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_parse_scan_sample(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::ParseValidateBatch => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    match query::handle_parse_validate_batch(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
             CommandAction::CreateDerivedView => {
                 let resolver = invoke.resolver;
                 tauri::async_runtime::spawn(async move {
@@ -783,6 +827,28 @@ pub fn dispatch_invoke() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync + 
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
                     match query::handle_open_table_view(&state, payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::ForensicDecode => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    match query::handle_forensic_decode(payload).await {
+                        Ok(res) => resolver.resolve(res),
+                        Err(e) => resolver.reject(e),
+                    }
+                });
+                true
+            }
+
+            CommandAction::ForensicScanBatch => {
+                let resolver = invoke.resolver;
+                tauri::async_runtime::spawn(async move {
+                    match query::handle_forensic_scan_batch(payload).await {
                         Ok(res) => resolver.resolve(res),
                         Err(e) => resolver.reject(e),
                     }
@@ -1046,6 +1112,14 @@ mod tests {
         assert_eq!(route_command("scan_json_schema"), CommandAction::ScanJsonSchema);
         assert_eq!(route_command("scanJsonSchema"), CommandAction::ScanJsonSchema);
 
+        assert_eq!(route_command("pulex:parse_scan_sample"), CommandAction::ParseScanSample);
+        assert_eq!(route_command("parse_scan_sample"), CommandAction::ParseScanSample);
+        assert_eq!(route_command("parseScanSample"), CommandAction::ParseScanSample);
+
+        assert_eq!(route_command("pulex:parse_validate_batch"), CommandAction::ParseValidateBatch);
+        assert_eq!(route_command("parse_validate_batch"), CommandAction::ParseValidateBatch);
+        assert_eq!(route_command("parseValidateBatch"), CommandAction::ParseValidateBatch);
+
         assert_eq!(route_command("pulex:create_derived_view"), CommandAction::CreateDerivedView);
         assert_eq!(route_command("create_derived_view"), CommandAction::CreateDerivedView);
         assert_eq!(route_command("createDerivedView"), CommandAction::CreateDerivedView);
@@ -1078,6 +1152,17 @@ mod tests {
         assert_eq!(route_command("pulex:open_table_view"), CommandAction::OpenTableView);
         assert_eq!(route_command("open_table_view"), CommandAction::OpenTableView);
         assert_eq!(route_command("openTableView"), CommandAction::OpenTableView);
+
+        assert_eq!(route_command("pulex:forensic_decode"), CommandAction::ForensicDecode);
+        assert_eq!(route_command("forensic_decode"), CommandAction::ForensicDecode);
+        assert_eq!(route_command("forensicDecode"), CommandAction::ForensicDecode);
+
+        assert_eq!(
+            route_command("pulex:forensic_scan_batch"),
+            CommandAction::ForensicScanBatch
+        );
+        assert_eq!(route_command("forensic_scan_batch"), CommandAction::ForensicScanBatch);
+        assert_eq!(route_command("forensicScanBatch"), CommandAction::ForensicScanBatch);
 
         // Preserve existing aliases
         assert_eq!(route_command("toad:eval_query"), CommandAction::EvalQuery);

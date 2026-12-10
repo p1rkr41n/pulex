@@ -230,23 +230,6 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
   return ret;
 };
 
-export const colExtendExpToSqlStr = (
-  dialect: SQLDialect,
-  cexp: ColumnExtendExp
-): string => {
-  let ret: string;
-  switch (cexp.expType) {
-    case "AsString":
-      ret = `CAST(${valExpToSqlStr(dialect, cexp.valExp)} AS ${
-        dialect.coreColumnTypes.string.sqlTypeName
-      })`;
-      break;
-    default:
-      ret = valExpToSqlStr(dialect, cexp);
-  }
-  return ret;
-};
-
 export const deserializeValExp = (js: any): ValExp => {
   // attempt to deal with migration from v0.9 format,
   // where the discriminator was called "expType" instead of "expType"
@@ -261,15 +244,4 @@ export const deserializeValExp = (js: any): ValExp => {
     // tagged union format should just serialize as itself
     return js as ValExp;
   }
-};
-
-/* An array of strings that will be joined with Array.join('') to
- * form a final result string
- */
-
-export type StringBuffer = string[];
-export const ppOut = (dst: StringBuffer, depth: number, str: string): void => {
-  const indentStr = "  ".repeat(depth);
-  dst.push(indentStr);
-  dst.push(str);
 };

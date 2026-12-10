@@ -5,7 +5,6 @@ import { AppState } from "./AppState";
 import { QueryView } from "./QueryView";
 import {
   DataSourceConnection,
-  getColumnHistogramMap,
   ColumnHistogramMap,
 } from "reltab"; // eslint-disable-line
 
@@ -513,9 +512,6 @@ async function fetchViewPageViaTauri(
     }
     if (loadedFromTauri !== null) {
       histoMap = loadedFromTauri;
-    } else {
-      const statsMap = await rt.getColumnStatsMap(baseQuery);
-      histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
     }
   } else if (prevQueryView != null) {
     histoMap = prevQueryView.histoMap;
@@ -606,18 +602,10 @@ async function buildFallbackQueryView(
     onViewRowCountResolved?.(filterQuery, filterRowCount, "filtered");
   }
 
-  let histoMap: ColumnHistogramMap | null = null;
-  if (
-    viewParams.showColumnHistograms &&
-    (prevQueryView == null ||
-      prevQueryView.baseQuery !== baseQuery ||
-      prevQueryView.histoMap == null)
-  ) {
-    const statsMap = await rt.getColumnStatsMap(baseQuery);
-    histoMap = await getColumnHistogramMap(rt, baseQuery, baseSchema, statsMap);
-  } else if (prevQueryView != null) {
-    histoMap = prevQueryView.histoMap;
-  }
+  const histoMap: ColumnHistogramMap | null =
+    prevQueryView != null && prevQueryView.baseQuery === baseQuery
+      ? prevQueryView.histoMap
+      : null;
 
   return buildReconstructedQueryView(
     baseQuery,

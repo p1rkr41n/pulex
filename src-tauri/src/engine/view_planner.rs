@@ -1551,6 +1551,17 @@ fn format_record_id_sql_literal(val: &Value) -> Option<String> {
     }
 }
 
+fn attach_forensic_caps(val: Value) -> Value {
+    match val {
+        Value::Object(mut map) => {
+            let caps = crate::engine::forensic_decoder::scan_row_capabilities(&map);
+            map.insert("_forensicCaps".to_string(), Value::Object(caps));
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
 /// Fetch a single unprojected row for `EventDetailSidebar` (`pulex:fetch_full_row`).
 /// Uses indexed/direct `WHERE "__lp_record_id" = ?` or `"record_id" = ?` fast-path
 /// when non-pivoted and `record_id` is provided, transparently falling back to
@@ -1616,7 +1627,7 @@ pub async fn fetch_full_row_with_state(
                         execute_single_row_json_isolated(state, worker_sources.clone(), fast_sql)
                             .await
                     {
-                        return Ok(Value::Object(map));
+                        return Ok(attach_forensic_caps(Value::Object(map)));
                     }
                 }
             }
@@ -1650,7 +1661,8 @@ pub async fn fetch_full_row_with_state(
         )
     };
 
-    execute_single_row_json_isolated(state, worker_sources, fallback_sql).await
+    let row_val = execute_single_row_json_isolated(state, worker_sources, fallback_sql).await?;
+    Ok(attach_forensic_caps(row_val))
 }
 
 fn extract_open_ds_path_parts(ds_path: &Value) -> (String, bool) {
@@ -2532,6 +2544,87 @@ mod tests {
         .await
         .expect("out-of-bounds fetch_full_row should return Null");
         assert_eq!(r_empty, Value::Null);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_full_row_attaches_forensic_caps_on_both_paths() {
+        let (dir, state) = make_temp_state("full_row_caps");
+        let pq_path = dir.join("full_row_caps.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn({
+            let pq = pq_str.clone();
+            move |conn| {
+                conn.execute_batch(&format!(
+                    "COPY (
+                        SELECT
+                            1::BIGINT AS record_id,
+                            'https://evil.com/a'::VARCHAR AS url_col
+                        UNION ALL
+                        SELECT
+                            2::BIGINT AS record_id,
+                            'cABvAHcAZQByAHMAaABlAGwAbAA='::VARCHAR AS url_col
+                    ) TO '{}' (FORMAT PARQUET);
+                    CREATE OR REPLACE VIEW \"tbl_caps\" AS SELECT * FROM read_parquet('{}');",
+                    pq, pq
+                ))
+                .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        .expect("seed full_row_caps parquet");
+        state
+            .register_view_parquet_path("tbl_caps".to_string(), pq_path)
+            .await;
+
+        let base_view_req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "tbl_caps" }),
+            display_columns: vec!["record_id".into()],
+            filter_exp: None,
+            omni_search: None,
+            sort_key: vec![SortKey::Tuple("record_id".into(), true)],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 100,
+            auto_sort_max_rows: None,
+            known_filter_row_count: None,
+        };
+
+        // Fast-path
+        let r1 = fetch_full_row_with_state(
+            &state,
+            FetchFullRowRequest {
+                view_request: base_view_req.clone(),
+                row_index: 99,
+                record_id: Some(json!(1)),
+            },
+        )
+        .await
+        .expect("fast-path caps");
+        assert_eq!(r1["_forensicCaps"]["url_col"]["canDefang"], json!(true));
+
+        // Positional OFFSET fallback
+        let r2 = fetch_full_row_with_state(
+            &state,
+            FetchFullRowRequest {
+                view_request: base_view_req,
+                row_index: 1,
+                record_id: None,
+            },
+        )
+        .await
+        .expect("fallback caps");
+        assert_eq!(
+            r2["_forensicCaps"]["url_col"]["canDecodeUtf16LE"],
+            json!(true)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

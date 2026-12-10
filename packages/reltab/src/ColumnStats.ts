@@ -20,3 +20,23 @@ export type ColumnStatsMap = Record<
   string,
   NumericSummaryStats | TextSummaryStats | null
 >;
+
+export interface Bin {
+  lower: number;
+  upper: number;
+}
+
+export interface NumericColumnHistogramData {
+  colId: string;
+  niceMinVal: number;
+  niceMaxVal: number;
+  binCount: number;
+  binWidth: number;
+  binData: number[];
+  brushMinVal: number;
+  brushMaxVal: number;
+}
+
+export type ColumnHistogramMap = {
+  [colId: string]: NumericColumnHistogramData;
+};

@@ -5,12 +5,12 @@ import * as reltab from "reltab";
 import { DataRow } from "../PagedDataView";
 import { SimpleClipboard } from "./SimpleClipboard";
 import {
-  decodeBase64Utf16LE,
-  decodeBase64Utf8,
-  decodeUrl,
-  defangIoC,
-  detectForensicCapabilities,
+  decodeForensicValue,
+  scanForensicCapabilitiesBatch,
+  hasTauriIpc,
   DecodeResult,
+  DecodeType,
+  ForensicCapabilities,
 } from "../utils/ForensicDecoder";
 import {
   FocusZone,
@@ -71,6 +71,13 @@ const shortenType = (type: string | undefined): string => {
 
 const MAX_JSON_UNPACK_CHARS = 262_144;
 
+const EMPTY_FORENSIC_CAPS: ForensicCapabilities = {
+  canDecodeUtf16LE: false,
+  canDecodeUtf8: false,
+  canDecodeUrl: false,
+  canDefang: false,
+};
+
 const isEmptyFieldValue = (val: any): boolean =>
   val === null || val === undefined || val === "";
 
@@ -94,8 +101,11 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   const [copiedCid, setCopiedCid] = useState<string | null>(null);
   const [addedFilterCid, setAddedFilterCid] = useState<string | null>(null);
   const [activeDecoded, setActiveDecoded] = useState<{ [cid: string]: DecodeResult }>({});
+  const [capsByCid, setCapsByCid] = useState<Record<string, ForensicCapabilities>>({});
   const [copiedDecodedCid, setCopiedDecodedCid] = useState<string | null>(null);
   const [activeZone, setActiveZone] = useState<FocusZone>(() => getFocusZone());
+  const scanReqIdRef = useRef<number>(0);
+  const decodeReqIdRef = useRef<number>(0);
 
   useEffect(() => subscribeFocusZone(setActiveZone), []);
 
@@ -109,31 +119,55 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
     setHideEmptyFields(isWideSchema);
   }, [isWideSchema]);
 
+  useEffect(() => {
+    scanReqIdRef.current++;
+    decodeReqIdRef.current++;
+    setCapsByCid({});
+    setActiveDecoded({});
+  }, [rowData, rowIndex]);
+
+  useEffect(() => {
+    const reqId = ++scanReqIdRef.current;
+    if (!rowData) {
+      setCapsByCid({});
+      return;
+    }
+    const precomputed = (rowData as any)?._forensicCaps;
+    if (precomputed && typeof precomputed === "object" && !Array.isArray(precomputed)) {
+      setCapsByCid(precomputed as Record<string, ForensicCapabilities>);
+      return;
+    }
+    if (isLoadingFullRow) {
+      return;
+    }
+    if (!hasTauriIpc()) {
+      return;
+    }
+    scanForensicCapabilitiesBatch(rowData as Record<string, unknown>)
+      .then((caps) => {
+        if (scanReqIdRef.current !== reqId) return;
+        setCapsByCid(caps || {});
+      })
+      .catch(() => {
+        if (scanReqIdRef.current !== reqId) return;
+        setCapsByCid({});
+      });
+  }, [rowData, rowIndex, isLoadingFullRow]);
+
   const handleDecode = useCallback(
-    (
-      cid: string,
-      type: "b64_utf16le" | "b64_utf8" | "url" | "defang",
-      rawText: string
-    ) => {
-      let res: DecodeResult;
-      switch (type) {
-        case "b64_utf16le":
-          res = decodeBase64Utf16LE(rawText);
-          break;
-        case "b64_utf8":
-          res = decodeBase64Utf8(rawText);
-          break;
-        case "url":
-          res = decodeUrl(rawText);
-          break;
-        case "defang":
-          res = defangIoC(rawText);
-          break;
+    async (cid: string, type: DecodeType, rawText: string) => {
+      if (!hasTauriIpc()) return;
+      const reqId = decodeReqIdRef.current;
+      try {
+        const res = await decodeForensicValue(type, rawText);
+        if (decodeReqIdRef.current !== reqId || !res) return;
+        setActiveDecoded((prev) => ({
+          ...prev,
+          [cid]: res,
+        }));
+      } catch {
+        // Ignore cancelled or failed forensic decode IPC calls
       }
-      setActiveDecoded((prev) => ({
-        ...prev,
-        [cid]: res,
-      }));
     },
     []
   );
@@ -650,7 +684,14 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                   entry.value !== null && entry.value !== undefined
                     ? String(entry.value)
                     : "";
-                const caps = detectForensicCapabilities(entry.value);
+                const precomputedCaps = (rowData as any)?._forensicCaps;
+                const effectiveCapsMap =
+                  precomputedCaps &&
+                  typeof precomputedCaps === "object" &&
+                  !Array.isArray(precomputedCaps)
+                    ? (precomputedCaps as Record<string, ForensicCapabilities>)
+                    : capsByCid;
+                const caps = effectiveCapsMap[entry.cid] || EMPTY_FORENSIC_CAPS;
                 return (
                   <tr key={entry.cid} className="event-detail-row">
                     <td className="event-col-name">

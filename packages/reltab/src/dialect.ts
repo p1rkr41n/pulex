@@ -4,9 +4,6 @@
 
 import { ColumnType, CoreColumnTypes, ColumnTypeMap } from "./ColumnType";
 import * as log from "loglevel";
-import { LeafSchemaMap } from "./TableRep";
-import { QueryRep } from "./QueryRep";
-import { SQLQueryAST } from "./SQLQuery";
 
 export interface SQLDialect {
   readonly dialectName: string;
@@ -14,13 +11,6 @@ export interface SQLDialect {
   readonly allowNonConstExtend: boolean;
   quoteCol(cid: string): string;
   ppAggNull(aggStr: string, subExpStr: string, expType: ColumnType): string;
-
-  queryToSql(
-    tableMap: LeafSchemaMap,
-    query: QueryRep,
-    offset?: number,
-    limit?: number
-  ): SQLQueryAST;
 
   readonly coreColumnTypes: CoreColumnTypes;
   columnTypes: ColumnTypeMap;

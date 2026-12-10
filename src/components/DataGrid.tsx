@@ -21,15 +21,19 @@ import {
 } from "victory";
 import { CellFormatter } from "../FormatOptions";
 import { DataRow, PagedDataView } from "../PagedDataView";
+import { computeNextSortKey } from "../ViewParams";
 import { Cell } from "./SelectionChangeData";
 import { SimpleClipboard } from "./SimpleClipboard";
 import {
   GridState,
+  getColWidth,
   getInitialColWidthsMap,
   mkSlickColMap,
   autoFitGridColumn,
   getGridCols,
   areColumnsEqual,
+  resolveHeaderColumnDef,
+  syncHeaderSortButtonElement,
   updateHeaderSortButtons,
 } from "./grid/useGridColumnLayout";
 import {
@@ -262,40 +266,10 @@ const createGrid = (
 
   grid.onHeaderCellRendered.subscribe((e: any, args: any) => {
     const { node, column } = args;
-    if (!node || !column || column.sortable === false || column.id === "_expand")
-      return;
-    const colLabel = String(column.name || column.id || "column");
-    let btn: any = (node as any).querySelector(".toad-header-sort-btn");
-    if (!btn) {
-      btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "toad-header-sort-btn";
-      btn.innerHTML = "&#8645;";
-      btn.title = "Click to sort";
-      btn.setAttribute("aria-label", `Sort by ${colLabel}`);
-      btn.setAttribute("aria-sort", "none");
-      node.appendChild(btn);
-    }
+    if (!node || !column) return;
     const sortCols = grid.getSortColumns() || [];
     const sc = sortCols.find((s: any) => s && s.columnId === column.id);
-    if (sc) {
-      btn.innerHTML = sc.sortAsc ? "▲" : "▼";
-      btn.title = sc.sortAsc
-        ? "Sorted Ascending (click to toggle)"
-        : "Sorted Descending (click to toggle)";
-      btn.setAttribute(
-        "aria-label",
-        `Sort by ${colLabel}, currently ${sc.sortAsc ? "ascending" : "descending"}`
-      );
-      btn.setAttribute("aria-sort", sc.sortAsc ? "ascending" : "descending");
-      node.classList.add("slick-header-column-sorted");
-    } else {
-      btn.innerHTML = "&#8645;";
-      btn.title = "Click to sort";
-      btn.setAttribute("aria-label", `Sort by ${colLabel}`);
-      btn.setAttribute("aria-sort", "none");
-      node.classList.remove("slick-header-column-sorted");
-    }
+    syncHeaderSortButtonElement(node, column, sc ? sc.sortAsc : undefined);
   });
 
   grid.onSort.subscribe((e: any, args: any) => {
@@ -310,7 +284,34 @@ const createGrid = (
     }, 0);
   });
 
-  // Intercept header clicks in capture phase: only sort if sort button was clicked!
+  if (
+    grid.onColumnsResized &&
+    typeof grid.onColumnsResized.subscribe === "function"
+  ) {
+    grid.onColumnsResized.subscribe(() => {
+      const gs: GridState | undefined = (grid as any)._gridState;
+      const cols =
+        typeof grid.getColumns === "function" ? grid.getColumns() : [];
+      if (gs && gs.colWidthsMap && Array.isArray(cols)) {
+        if (!gs.userResizedCols) {
+          gs.userResizedCols = new Set<string>();
+        }
+        for (const col of cols) {
+          if (!col || !col.id || col.id.startsWith("_")) continue;
+          if (
+            typeof col.width === "number" &&
+            gs.colWidthsMap[col.id] !== col.width
+          ) {
+            gs.colWidthsMap[col.id] = col.width;
+            gs.userResizedCols.add(col.id);
+          }
+        }
+      }
+      updateHeaderSortButtons(containerId, grid);
+    });
+  }
+
+  // Intercept header clicks in capture phase: 3-state sort (= -> ▲ -> ▼ -> =) ONLY on sort button!
   const containerElem =
     (grid.getContainerNode && grid.getContainerNode()) ||
     document.getElementById(containerId);
@@ -319,15 +320,54 @@ const createGrid = (
       "click",
       (e: MouseEvent) => {
         const target = e.target as HTMLElement;
-        const headerCol = target?.closest(".slick-header-column");
-        if (!headerCol) return;
-        if (target.classList.contains("slick-resizable-handle")) return;
-
-        const isSortBtn = target.closest(".toad-header-sort-btn");
-        if (!isSortBtn) {
-          e.stopPropagation();
-          e.stopImmediatePropagation();
+        if (!target || target.classList.contains("slick-resizable-handle")) {
+          return;
         }
+        const headerCol = target.closest(
+          ".slick-header-column"
+        ) as HTMLElement | null;
+        if (!headerCol) return;
+
+        // Prevent SlickGrid's native 2-state handleHeaderClick on all header clicks
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+
+        const sortBtn = target.closest(
+          ".toad-header-sort-btn"
+        ) as HTMLElement | null;
+        if (!sortBtn) {
+          return;
+        }
+
+        const cols =
+          typeof grid.getColumns === "function" ? grid.getColumns() : [];
+        const btnColId = sortBtn.dataset?.colId || headerCol.dataset?.colId;
+        const colDef =
+          (btnColId && cols.find((c: any) => c && c.id === btnColId)) ||
+          resolveHeaderColumnDef(headerCol, cols);
+        if (
+          !colDef ||
+          colDef.sortable !== true ||
+          colDef.id === "_expand" ||
+          colDef.id === "_pivot"
+        ) {
+          return;
+        }
+
+        const curProps: DataGridProps = (grid as any)._tadProps || props;
+        const currentSortKey = curProps.sortKey || [];
+        const nextSortKey = computeNextSortKey(currentSortKey, colDef.id, {
+          multi: Boolean(e.shiftKey),
+        });
+
+        expandCtrl.collapseFullRow();
+        if (typeof grid.setSortColumns === "function") {
+          grid.setSortColumns(
+            nextSortKey.map(([columnId, sortAsc]) => ({ columnId, sortAsc }))
+          );
+        }
+        updateHeaderSortButtons(containerId, grid);
+        curProps.onSetSortKey?.(nextSortKey);
       },
       true // capture phase!
     );
@@ -346,14 +386,7 @@ const createGrid = (
         const cols = grid.getColumns();
         if (!cols || cols.length === 0) return;
 
-        const colDef =
-          (headerCol as any)._columnData ||
-          cols.find(
-            (c: any) =>
-              (headerCol.id &&
-                (headerCol.id === c.id || headerCol.id.endsWith(c.id))) ||
-              headerCol.getAttribute("data-id") === c.id
-          );
+        const colDef = resolveHeaderColumnDef(headerCol, cols);
 
         if (!colDef || colDef.id === "_expand" || colDef.resizable === false)
           return;
@@ -410,6 +443,70 @@ const createGrid = (
   return grid;
 };
 
+const syncColumnWidthsForUpdate = (gs: GridState, props: DataGridProps) => {
+  const { dataView, getColumnFormatter, activeTabId } = props;
+  if (!dataView || !dataView.schema) return;
+
+  if (!gs.colWidthsByTab) {
+    gs.colWidthsByTab = new Map();
+  }
+  const tabKey = activeTabId || "__default__";
+  if (gs.activeTabKey && gs.activeTabKey !== tabKey) {
+    gs.colWidthsByTab.set(gs.activeTabKey, {
+      colWidthsMap: gs.colWidthsMap || {},
+      hasSampledDataWidths: Boolean(gs.hasSampledDataWidths),
+      userResizedCols: gs.userResizedCols || new Set<string>(),
+    });
+    const restored = gs.colWidthsByTab.get(tabKey);
+    if (restored) {
+      gs.colWidthsMap = restored.colWidthsMap;
+      gs.hasSampledDataWidths = restored.hasSampledDataWidths;
+      gs.userResizedCols = restored.userResizedCols;
+    } else {
+      gs.colWidthsMap = getInitialColWidthsMap(getColumnFormatter, dataView);
+      const hasRows =
+        typeof dataView.getLength === "function" &&
+        dataView.getLength() > 0 &&
+        typeof dataView.getItem === "function" &&
+        dataView.getItem(0) != null;
+      gs.hasSampledDataWidths = hasRows;
+      gs.userResizedCols = new Set<string>();
+    }
+  }
+  gs.activeTabKey = tabKey;
+
+  if (!gs.colWidthsMap) {
+    gs.colWidthsMap = {};
+  }
+  if (!gs.userResizedCols) {
+    gs.userResizedCols = new Set<string>();
+  }
+
+  const hasLoadedRows =
+    typeof dataView.getLength === "function" &&
+    dataView.getLength() > 0 &&
+    typeof dataView.getItem === "function" &&
+    dataView.getItem(0) != null;
+  const shouldResampleLoadedRows = !gs.hasSampledDataWidths && hasLoadedRows;
+
+  const schemaCols = Array.isArray(dataView.schema.columns)
+    ? dataView.schema.columns
+    : [];
+  for (const cid of schemaCols) {
+    if (!cid || (cid.startsWith("_") && cid !== "_pivot")) {
+      continue;
+    }
+    const isMissing = gs.colWidthsMap[cid] === undefined;
+    const canUpdate = !gs.userResizedCols.has(cid);
+    if (isMissing || (shouldResampleLoadedRows && canUpdate)) {
+      gs.colWidthsMap[cid] = getColWidth(getColumnFormatter, dataView, cid);
+    }
+  }
+  if (hasLoadedRows) {
+    gs.hasSampledDataWidths = true;
+  }
+};
+
 /*
  * update grid from dataView
  */
@@ -427,9 +524,7 @@ const updateGrid = (gs: GridState, props: DataGridProps) => {
 
   (gs.grid as any)._tadProps = props;
   (gs.grid as any)._gridState = gs;
-  if (props) {
-    (props as any)._gridState = gs;
-  }
+  syncColumnWidthsForUpdate(gs, props);
   gs.slickColMap = mkSlickColMap(
     dataView!.schema,
     getColumnFormatter,
@@ -477,6 +572,7 @@ const updateGrid = (gs: GridState, props: DataGridProps) => {
     ? sortKey.map(([columnId, sortAsc]) => ({ columnId, sortAsc }))
     : [];
   grid.setSortColumns(vpSortKey);
+  updateHeaderSortButtons(gs.containerId, grid);
 
   const container = document.getElementById(gs.containerId);
   const hasDimensions =
@@ -567,6 +663,19 @@ const createGridState = (
   }
 
   const colWidthsMap = getInitialColWidthsMap(getColumnFormatter, dataView);
+  const hasRows =
+    typeof dataView.getLength === "function" &&
+    dataView.getLength() > 0 &&
+    typeof dataView.getItem === "function" &&
+    dataView.getItem(0) != null;
+  const tabKey = props.activeTabId || "__default__";
+  const userResizedCols = new Set<string>();
+  const colWidthsByTab = new Map();
+  colWidthsByTab.set(tabKey, {
+    colWidthsMap,
+    hasSampledDataWidths: hasRows,
+    userResizedCols,
+  });
   const slickColMap = mkSlickColMap(
     dataView.schema,
     getColumnFormatter,
@@ -580,6 +689,10 @@ const createGridState = (
     colWidthsMap,
     slickColMap,
     containerId,
+    hasSampledDataWidths: hasRows,
+    userResizedCols,
+    activeTabKey: tabKey,
+    colWidthsByTab,
   };
 
   const gridCols = getGridCols(
@@ -593,9 +706,6 @@ const createGridState = (
   gs.grid = createGrid(containerId, gridCols, dataView, props);
   if (gs.grid) {
     (gs.grid as any)._gridState = gs;
-    if ((gs.grid as any)._tadProps) {
-      (gs.grid as any)._tadProps._gridState = gs;
-    }
   }
   return gs;
 };
@@ -975,6 +1085,7 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
     sortKeyStr,
     isPivoted,
     showHiddenColumns,
+    props.activeTabId,
   ]);
 
   useGridCellExpand(gridState, dataView, props);

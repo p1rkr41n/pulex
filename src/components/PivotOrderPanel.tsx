@@ -34,7 +34,7 @@ export const PivotOrderPanel: React.FC<PivotOrderPanelProps> = ({
         down: "Move down",
         bottom: "Move to bottom",
       }}
-      emptyMessage="No pivot columns selected. Check Pivot on a column above to group rows."
+      emptyMessage="No pivot columns selected. Check Pivot on a column in the Columns tab to group rows."
     />
   </div>
 );

@@ -91,6 +91,61 @@ const SUITES = [
     file: "test_design_audit_fixes.js",
     description: "Verifies WCAG 2.2 AA/AAA contrast math, focus/reduced-motion/forced-colors/typography LESS gates, LoadingModal removal, 11 APG 1.2 widgets, single-key guard, BackgroundJobStack, CommandPalette, filterPresets, Applied Extractions, and English-only policy",
   },
+  {
+    name: "3-State Sort, Header Layout & Autofit Suite",
+    file: "test_3state_sort_autofit.js",
+    description: "Verifies 3-state sort cycle (= / ▲ / ▼ and = / ↑ / ↓), non-overlapping header layout, 0-row & multi-tab column autofit, DataGrid click/Shift+Click sort, and Staged ColumnSelector sort",
+  },
+  {
+    name: "Modal & Popup Opaque Surface Suite",
+    file: "test_modal_popup_surface.js",
+    description: "Verifies opaque modal, dialog, command palette, and context menu surfaces, backdrop scrims, and Light/Dark/Forced-Colors WCAG rules",
+  },
+  {
+    name: "Drag-Drop & Ingest Deadlock Fix Suite",
+    file: "test_drag_drop_ingest_fix.js",
+    description: "Verifies TauriHostAdapter error unwrapping, MultipleLoadingManager pause/resume serialization, extensionless drop paths, and Cancel ingest cleanup",
+  },
+  {
+    name: "Filter JSON Path, Chip & Error UI Suite",
+    file: "test_filter_json_and_ui.js",
+    description: "Verifies schema-aware JSON path filtering, human-readable filter summary chip, synthesized JSON field option, and opaque non-overlapping error UI",
+  },
+  {
+    name: "Saved Query Blocks Sidebar & Drag-Drop Suite",
+    file: "test_saved_query_blocks.js",
+    description: "Verifies Saved Query Blocks left sidebar, ActivityBar dual-toggle, CRUD/undo, drag-and-drop & click-to-add into Tree/Raw SQL filter editor",
+  },
+  {
+    name: "Grid Right-Click Quick Filter Context Menu Suite",
+    file: "test_grid_context_menu.js",
+    description: "Verifies DataGrid right-click quick filter propagation, _tadOnCellContextMenu persistence, time brackets, TuiContextMenuShell hardening, and real Chromium CDP right-click",
+  },
+  {
+    name: "Apple HIG Redesign QA, Contrast & CDP Suite",
+    file: "test_hig_redesign_qa.js",
+    description: "Verifies --hig-* Light/Dark tokens, WCAG 2.2 AAA contrast on Apple HIG surfaces, SF Pro/Segoe UI Variable typography, spring motion, HIG component stylesheets, React/DOM non-regression, and live dist/ CDP checks",
+  },
+  {
+    name: "Filter Clear & Grid Quick-Filter Sync Suite",
+    file: "test_filter_clear_and_grid_sync.js",
+    description: "Verifies FilterEditor Clear All, row delete draft sync, error fast-path clearing, Raw SQL sync/undo, deduplication, and Grid quick-filter draft composition",
+  },
+  {
+    name: "ColumnSelector Drag-and-Drop Reorder Suite",
+    file: "test_column_drag_reorder.js",
+    description: "Verifies WebView2-safe pointer/mouse drag-and-drop column reordering in Live/Staged modes, insertion indicators, Escape cancel, click preservation, and LESS styling gates",
+  },
+  {
+    name: "JSON Parse Malformed Rows & Nested Path Suite",
+    file: "test_json_parse_malformed_and_nested.js",
+    description: "Verifies jsonPath forwarding, queryError clearing, simple-JSON replay fidelity, and json_valid SQL preview guards",
+  },
+  {
+    name: "ArcSight ESM x iOS HIG Variant C Filter Suite",
+    file: "test_filter_arcsight_variant_c.js",
+    description: "Verifies boolean NOT SQL compilation, ArcSight summary formatting, single-click inline hybrid rows, collapsible tree, context menu, and Summary tab",
+  },
 ];
 
 function main() {

@@ -454,17 +454,39 @@ pub fn query_distinct_values_on_conn(
 ) -> Result<(Vec<String>, bool), String> {
     let clamped_limit = out_limit.clamp(1, DISTINCT_MAX_LIMIT);
     let probe_limit = clamped_limit + 1;
-    let safe_col = column_id.replace('"', "\"\"");
     let safe_table = table_name.replace('"', "\"\"");
 
+    let mut col_types: HashMap<String, String> = HashMap::new();
+    let describe_sql = format!("DESCRIBE SELECT * FROM \"{}\" LIMIT 0;", safe_table);
+    if let Ok(mut d_stmt) = conn.prepare(&describe_sql) {
+        if let Ok(mut d_rows) = d_stmt.query([]) {
+            while let Ok(Some(row)) = d_rows.next() {
+                if let (Ok(name), Ok(ty)) = (row.get::<_, String>(0), row.get::<_, String>(1)) {
+                    col_types.insert(name, ty);
+                }
+            }
+        }
+    }
+
+    let schema_ref = if col_types.is_empty() {
+        None
+    } else {
+        Some(&col_types)
+    };
+    let (col_expr, _) = crate::engine::query_compiler::QueryExpCompiler::resolve_column_sql_expr(
+        column_id,
+        None,
+        schema_ref,
+    );
+
     let sql = format!(
-        "WITH _sample AS MATERIALIZED (SELECT \"{col}\" AS _raw FROM \"{tbl}\" LIMIT {sample}) \
+        "WITH _sample AS MATERIALIZED (SELECT {col_expr} AS _raw FROM \"{tbl}\" LIMIT {sample}) \
          SELECT DISTINCT _raw::VARCHAR AS val \
          FROM _sample \
          WHERE _raw IS NOT NULL \
          ORDER BY val ASC \
          LIMIT {lim}",
-        col = safe_col,
+        col_expr = col_expr,
         tbl = safe_table,
         sample = DISTINCT_SAMPLE_LIMIT,
         lim = probe_limit,
@@ -750,5 +772,35 @@ mod tests {
         assert_eq!(cache.histogram_len().await, 0);
         assert_eq!(cache.filter_count_len().await, 0);
         assert_eq!(cache.view_count_len().await, 0);
+    }
+
+    #[test]
+    fn test_query_distinct_values_supports_virtual_json_subkey() {
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE evtx_tbl (id INTEGER, payload_json VARCHAR);
+             INSERT INTO evtx_tbl VALUES
+               (1, '{\"TargetUserSid\":\"S-1-0-0\"}'),
+               (2, ''),
+               (3, NULL),
+               (4, '{bad-json'),
+               (5, '{\"TargetUserSid\":\"S-1-5-18\"}'),
+               (6, '{\"TargetUserSid\":\"S-1-0-0\"}');",
+        )
+        .expect("seed table");
+
+        let (vals, is_complete) = query_distinct_values_on_conn(
+            &conn,
+            "evtx_tbl",
+            "payload_json.TargetUserSid",
+            100,
+        )
+        .expect("distinct query on virtual JSON subkey must succeed");
+
+        assert!(is_complete);
+        assert_eq!(
+            vals,
+            vec!["S-1-0-0".to_string(), "S-1-5-18".to_string()]
+        );
     }
 }

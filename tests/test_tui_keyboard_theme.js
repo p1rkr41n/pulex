@@ -317,9 +317,10 @@ function createDomShim() {
       this.attributes[k] = String(v);
       if (k === "class") this.className = String(v);
       if (k === "id") this.id = String(v);
+      if (k === "tabindex") this.tabIndex = Number(v);
       if (k === "disabled") this.disabled = v !== "false";
       if (k === "value") this._value = String(v);
-      if (k === "checked") this.checked = v !== "false";
+      if (k === "checked") this._checked = v !== "false";
       if (k === "contenteditable") {
         this.isContentEditable = v === "" || v === "true" || v === "plaintext-only";
       }
@@ -348,6 +349,22 @@ function createDomShim() {
       if (k === "contenteditable") this.isContentEditable = false;
     }
 
+    get type() {
+      return this.attributes.type || "";
+    }
+
+    set type(v) {
+      this.attributes.type = String(v);
+    }
+
+    get checked() {
+      return Boolean(this._checked);
+    }
+
+    set checked(v) {
+      this._checked = Boolean(v);
+    }
+
     get value() {
       if (this.tagName === "SELECT") {
         const selOpt = this.options.find((o) => o.selected);
@@ -358,6 +375,11 @@ function createDomShim() {
 
     set value(v) {
       this._value = v === undefined || v === null ? "" : String(v);
+      if (this.tagName === "SELECT") {
+        for (const opt of this.options) {
+          opt._selected = opt.value === this._value;
+        }
+      }
     }
 
     get options() {
@@ -384,12 +406,18 @@ function createDomShim() {
     }
 
     appendChild(c) {
+      if (c.parentNode) {
+        c.parentNode.removeChild(c);
+      }
       c.parentNode = this;
       this.children.push(c);
       return c;
     }
 
     insertBefore(c, ref) {
+      if (c.parentNode) {
+        c.parentNode.removeChild(c);
+      }
       c.parentNode = this;
       const i = ref ? this.children.indexOf(ref) : -1;
       if (i >= 0) this.children.splice(i, 0, c);
@@ -414,6 +442,10 @@ function createDomShim() {
         this.listeners[t] = this.listeners[t].filter((f) => f !== fn);
       }
     }
+
+    attachEvent() {}
+
+    detachEvent() {}
 
     dispatchEvent(ev) {
       if (!ev.target) ev.target = this;
@@ -504,7 +536,27 @@ function createDomShim() {
         }
         return idx < 0;
       };
-      const parsedChains = selectors.map((s) => s.split(/\s+/));
+      const splitChain = (s) => {
+        const parts = [];
+        let cur = "";
+        let bracketDepth = 0;
+        for (let i = 0; i < s.length; i++) {
+          const ch = s[i];
+          if (ch === "[") bracketDepth++;
+          else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+          if (/\s/.test(ch) && bracketDepth === 0) {
+            if (cur) {
+              parts.push(cur);
+              cur = "";
+            }
+          } else {
+            cur += ch;
+          }
+        }
+        if (cur) parts.push(cur);
+        return parts;
+      };
+      const parsedChains = selectors.map(splitChain);
       const walk = (n) => {
         for (const c of n.children || []) {
           if (c.nodeType === 1) {
@@ -600,6 +652,7 @@ async function withDomShim(fn) {
     "innerWidth",
     "innerHeight",
     "getComputedStyle",
+    "getSelection",
     "navigator",
     "localStorage",
     "HTMLElement",
@@ -652,6 +705,12 @@ async function withDomShim(fn) {
     display: el?.style?.display || "block",
     visibility: el?.style?.visibility || "visible",
     opacity: el?.style?.opacity || "1",
+  });
+  globalThis.getSelection = () => ({
+    rangeCount: 0,
+    anchorNode: null,
+    focusNode: null,
+    removeAllRanges: () => {},
   });
   globalThis.navigator = { userAgent: "node" };
   Object.defineProperty(globalThis, "localStorage", {
@@ -770,6 +829,84 @@ async function withDomShim(fn) {
         });
       });
     },
+    toggleCheckbox(el) {
+      assert.ok(el, "Expected checkbox element");
+      React.act(() => {
+        el._checked = !el.checked;
+        el.dispatchEvent({
+          type: "click",
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+    },
+    selectRadio(el) {
+      assert.ok(el, "Expected radio element");
+      React.act(() => {
+        el._checked = true;
+        el.dispatchEvent({
+          type: "click",
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+    },
+    setInputValue(el, nextVal) {
+      assert.ok(el, "Expected input element");
+      React.act(() => {
+        el.dispatchEvent({
+          type: "focusin",
+          bubbles: true,
+          cancelable: true,
+        });
+        el._value = nextVal === undefined || nextVal === null ? "" : String(nextVal);
+        el.dispatchEvent({
+          type: "input",
+          bubbles: true,
+          cancelable: true,
+        });
+        el.dispatchEvent({
+          type: "keyup",
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+    },
+    changeSelect(el, nextVal) {
+      assert.ok(el, "Expected select element");
+      React.act(() => {
+        const strVal = nextVal === undefined || nextVal === null ? "" : String(nextVal);
+        el._value = strVal;
+        for (const opt of el.options) {
+          opt._selected = opt.value === strVal;
+        }
+        el.dispatchEvent({
+          type: "change",
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+    },
+    dispatchElKey(el, key, extra = {}) {
+      assert.ok(el, "Expected element for keydown");
+      const evt = makeKeyEvent({
+        type: "keydown",
+        key,
+        code: extra.code || key,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      });
+      React.act(() => {
+        el.dispatchEvent(evt);
+      });
+      return evt;
+    },
+    async flushRaf(ms = 20) {
+      await React.act(async () => {
+        await new Promise((r) => origSetTimeout(r, ms));
+      });
+    },
     dispatchWindowKey(key, extra = {}) {
       const evt = makeKeyEvent({ type: "keydown", key, code: extra.code || key, ...extra });
       React.act(() => {
@@ -824,89 +961,126 @@ async function runTests() {
     const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
     const compiled = (await less.render(tokensLess)).css;
 
+    const parseVarMap = (blockText) => {
+      const map = new Map();
+      const re = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g;
+      let m;
+      while ((m = re.exec(blockText)) !== null) {
+        map.set(m[1], m[2].trim());
+      }
+      return map;
+    };
+    const resolveVarValue = (map, name, depth = 0) => {
+      assert.ok(depth < 8, `Cyclic CSS var reference for ${name}`);
+      const raw = map.get(name);
+      if (!raw) return null;
+      const m = raw.match(/^var\(\s*(--[a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
+      if (m) {
+        if (map.has(m[1])) return resolveVarValue(map, m[1], depth + 1);
+        if (m[2]) return m[2].trim();
+      }
+      return raw;
+    };
+
+    const rootMatch = compiled.match(/:root\s*\{([\s\S]*?)\}/);
+    assert.ok(rootMatch, "tuiTokens.less must compile a :root block");
+    const lightMap = parseVarMap(rootMatch[1]);
+
+    const darkMatch = compiled.match(/(?:html|body)?\.bp4-dark[\s\S]*?\{([\s\S]*?)\}/);
+    assert.ok(darkMatch, "tuiTokens.less must compile a .bp4-dark block");
+    const darkMap = parseVarMap(darkMatch[1]);
+
     const lightChecks = [
-      ["--pulex-group-data", "#0284c7"],
-      ["--pulex-group-data-text", "#075985"],
-      ["--pulex-group-data-soft", "rgba(2, 132, 199, 0.08)"],
+      ["--pulex-group-data", "#007aff"],
+      ["--pulex-group-data-text", "#004494"],
+      ["--pulex-group-data-soft", "rgba(0, 122, 255, 0.08)"],
       ["--pulex-group-data-on-solid", "#ffffff"],
-      ["--pulex-group-transform", "#d97706"],
-      ["--pulex-group-transform-text", "#78350f"],
-      ["--pulex-group-transform-solid", "#f59e0b"],
-      ["--pulex-group-transform-soft", "rgba(217, 119, 6, 0.08)"],
-      ["--pulex-group-transform-on-solid", "#1c1917"],
-      ["--pulex-group-system", "#475569"],
-      ["--pulex-group-system-text", "#334155"],
-      ["--pulex-group-system-soft", "rgba(71, 85, 105, 0.08)"],
+      ["--pulex-group-transform", "#c96a00"],
+      ["--pulex-group-transform-text", "#7a3b00"],
+      ["--pulex-group-transform-solid", "#f5a623"],
+      ["--pulex-group-transform-soft", "rgba(201, 106, 0, 0.08)"],
+      ["--pulex-group-transform-on-solid", "#1c1c1e"],
+      ["--pulex-group-system", "#6e6e73"],
+      ["--pulex-group-system-text", "#2c2c2e"],
+      ["--pulex-group-system-soft", "rgba(110, 110, 115, 0.08)"],
       ["--pulex-group-system-on-solid", "#ffffff"],
-      ["--pulex-status-ok-text", "#065f46"],
-      ["--pulex-status-danger-text", "#991b1b"],
-      ["--pulex-muted-text", "#3f4f61"],
-      ["--pulex-control-border", ""],
-      ["--pulex-focus-ring", ""],
+      ["--pulex-status-ok-text", "#0b5b2c"],
+      ["--pulex-status-danger-text", "#9b111e"],
+      ["--pulex-muted-text", "#3c3c43"],
+      ["--pulex-control-border", "#6e6e73"],
+      ["--pulex-focus-ring", "#004494"],
+      ["--pulex-zone-focus-line", "#c7c7cc"],
+      ["--pulex-trigger-line", "#c7c7cc"],
+      ["--pulex-trigger-line-active", "#aeaeb2"],
     ];
-    for (const [token, val] of lightChecks) {
-      assert.ok(
-        val ? compiled.includes(`${token}: ${val}`) : compiled.includes(`${token}:`),
-        `Light :root must define ${token}${val ? `: ${val}` : ""}`
+    for (const [token, expected] of lightChecks) {
+      const actual = resolveVarValue(lightMap, token);
+      assert.strictEqual(
+        actual,
+        expected,
+        `Light :root ${token} must resolve to ${expected} (got ${actual})`
       );
     }
 
     const darkChecks = [
-      ["--pulex-group-data", "#38bdf8"],
-      ["--pulex-group-data-text", "#7dd3fc"],
-      ["--pulex-group-data-soft", "rgba(56, 189, 248, 0.08)"],
-      ["--pulex-group-transform", "#fbbf24"],
-      ["--pulex-group-transform-text", "#fbbf24"],
-      ["--pulex-group-transform-soft", "rgba(251, 191, 36, 0.08)"],
-      ["--pulex-group-system", "#94a3b8"],
-      ["--pulex-group-system-soft", "rgba(148, 163, 184, 0.08)"],
-      ["--pulex-status-ok-text", "#6ee7b7"],
-      ["--pulex-status-danger-text", "#fca5a5"],
-      ["--pulex-muted-text", "#c4c8d4"],
-      ["--pulex-control-border", ""],
-      ["--pulex-focus-ring", ""],
+      ["--pulex-group-data", "#66b8ff"],
+      ["--pulex-group-data-text", "#99d5ff"],
+      ["--pulex-group-data-soft", "rgba(102, 184, 255, 0.08)"],
+      ["--pulex-group-transform", "#ff9f0a"],
+      ["--pulex-group-transform-text", "#ffd452"],
+      ["--pulex-group-transform-soft", "rgba(255, 159, 10, 0.08)"],
+      ["--pulex-group-system", "#aeaeb2"],
+      ["--pulex-group-system-text", "#e5e5ea"],
+      ["--pulex-group-system-soft", "rgba(174, 174, 178, 0.08)"],
+      ["--pulex-status-ok-text", "#6ce89c"],
+      ["--pulex-status-danger-text", "#ffbfb8"],
+      ["--pulex-muted-text", "#d1d1d6"],
+      ["--pulex-control-border", "#8e8e93"],
+      ["--pulex-focus-ring", "#99d5ff"],
+      ["--pulex-zone-focus-line", "#48484a"],
+      ["--pulex-trigger-line", "#48484a"],
+      ["--pulex-trigger-line-active", "#636366"],
     ];
     assert.ok(
       compiled.includes(".bp4-dark") && compiled.includes(".toad-dark"),
       "tuiTokens.less must scope dark tokens under .bp4-dark and .toad-dark"
     );
-    for (const [token, val] of darkChecks) {
-      assert.ok(
-        val ? compiled.includes(`${token}: ${val}`) : compiled.includes(`${token}:`),
-        `Dark theme must define ${token}${val ? `: ${val}` : ""}`
+    for (const [token, expected] of darkChecks) {
+      const actual = resolveVarValue(darkMap, token);
+      assert.strictEqual(
+        actual,
+        expected,
+        `Dark theme ${token} must resolve to ${expected} (got ${actual})`
       );
     }
   });
 
-  await asyncTest("1.2 2px [data-pulex-zone].is-zone-focused::before (z-index: 35) and standalone LESS compilation", async () => {
+  await asyncTest("1.2 1px light-gray [data-pulex-zone].is-zone-focused::before (z-index: 35) and standalone LESS compilation", async () => {
     const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
     const tokensCss = (await less.render(tokensLess)).css;
 
     assert.ok(
-      /\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*height:\s*2px[^}]*pointer-events:\s*none[^}]*z-index:\s*35/s.test(
+      /\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*height:\s*1px[^}]*background-color:\s*var\(--pulex-zone-focus-line[^}]*pointer-events:\s*none[^}]*z-index:\s*35/s.test(
         tokensCss
       ) ||
-        /\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*z-index:\s*35/s.test(tokensCss),
-      "[data-pulex-zone].is-zone-focused::before must define 2px height, pointer-events: none, and z-index: 35"
+        (/\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*height:\s*1px/s.test(tokensCss) &&
+          /\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*var\(--pulex-zone-focus-line/s.test(tokensCss) &&
+          /\[data-pulex-zone\]\.is-zone-focused::before\s*\{[^}]*z-index:\s*35/s.test(tokensCss)),
+      "[data-pulex-zone].is-zone-focused::before must define 1px height, var(--pulex-zone-focus-line), pointer-events: none, and z-index: 35"
     );
-    assert.ok(
-      tokensCss.includes('[data-pulex-zone="projects"].is-zone-focused::before') &&
-        tokensCss.includes('[data-pulex-zone="grid"].is-zone-focused::before') &&
-        tokensCss.includes('[data-pulex-zone="detail"].is-zone-focused::before') &&
-        tokensCss.includes("var(--pulex-group-data"),
-      "projects/grid/detail active-zone highlight must use --pulex-group-data"
+    assert.strictEqual(
+      /\[data-pulex-zone="projects"\]\.is-zone-focused::before/.test(tokensCss) ||
+        /\[data-pulex-zone="pivot"\]\.is-zone-focused::before/.test(tokensCss) ||
+        /\[data-pulex-zone="settings"\]\.is-zone-focused::before/.test(tokensCss),
+      false,
+      "Active-zone focus lines must NOT override --pulex-zone-focus-line with per-zone colored lines"
     );
+
+    const tabBarLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tabBar.less"), "utf8");
+    const tabBarCss = (await less.render(tabBarLess)).css;
     assert.ok(
-      tokensCss.includes('[data-pulex-zone="pivot"].is-zone-focused::before') &&
-        tokensCss.includes('[data-pulex-zone="parse"].is-zone-focused::before') &&
-        tokensCss.includes('[data-pulex-zone="filter"].is-zone-focused::before') &&
-        tokensCss.includes("var(--pulex-group-transform"),
-      "pivot/parse/filter active-zone highlight must use --pulex-group-transform"
-    );
-    assert.ok(
-      tokensCss.includes('[data-pulex-zone="settings"].is-zone-focused::before') &&
-        tokensCss.includes("var(--pulex-group-system"),
-      "settings active-zone highlight must use --pulex-group-system"
+      /\.pulex-tab-wrapper\.is-active::before\s*\{[^}]*bottom:\s*0/s.test(tabBarCss),
+      "tabBar.less active tab accent line must sit at bottom: 0 so the 1px zone focus line remains clear above the tab bar"
     );
 
     const standaloneFiles = [
@@ -925,6 +1099,32 @@ async function runTests() {
       const src = fs.readFileSync(path.resolve(WORKSPACE_ROOT, rel), "utf8");
       const out = await less.render(src);
       assert.ok(out.css.length > 0, `${rel} must compile standalone cleanly`);
+      if (rel === "less/columnSelector.less") {
+        const baseBadgeMatch = out.css.match(/\.col-type-badge\s*\{([^}]*)\}/);
+        assert.ok(baseBadgeMatch, ".col-type-badge base rule must exist in compiled CSS");
+        const baseBody = baseBadgeMatch[1];
+        assert.match(baseBody, /border\s*:\s*none\s*;/, ".col-type-badge must set border: none;");
+        assert.match(baseBody, /background-color\s*:\s*transparent\s*;/, ".col-type-badge must set background-color: transparent;");
+        assert.match(baseBody, /padding\s*:\s*0\s*;/, ".col-type-badge must set padding: 0;");
+
+        const variantBlocks = [...out.css.matchAll(/\.col-type-badge\.is-[a-z]+\s*\{([^}]*)\}/g)];
+        assert.ok(variantBlocks.length >= 5, "All .col-type-badge.is-* variant rules must be present");
+        for (const [, body] of variantBlocks) {
+          assert.strictEqual(
+            /border-color\s*:/i.test(body),
+            false,
+            ".col-type-badge.is-* must not set border-color"
+          );
+          const bgMatches = [...body.matchAll(/background-color\s*:\s*([^;]+);/gi)];
+          for (const [, bgVal] of bgMatches) {
+            assert.strictEqual(
+              bgVal.trim().toLowerCase(),
+              "transparent",
+              `.col-type-badge.is-* must not use non-transparent background-color (found ${bgVal})`
+            );
+          }
+        }
+      }
     }
 
     // Compile less/tadviewer.less resolving ~pkg/... imports to node_modules/pkg/...
@@ -1004,23 +1204,24 @@ async function runTests() {
   // =========================================================================
   console.log(`\n${BOLD}${YELLOW}--- SECTION 2: SettingsMenu TUI Guide, Bottom Anchor & ActivityBar Groups ---${RESET}`);
 
-  await asyncTest("2.1 <SettingsMenu> renders .pulex-settings-tui-guide with 3 English sections while anchoring .pulex-settings-menu above .pulex-settings-bottom", async () => {
+  await asyncTest("2.1 <SettingsMenu> keeps bottom-anchored controls without inline TUI guide, while <QuickStartGuidePane> renders Quick Start + 3-section TUI guide in main pane", async () => {
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
+    const { QuickStartGuidePane } = require(path.resolve(WORKSPACE_ROOT, "src/components/QuickStartGuidePane.tsx"));
     const { TUI_KEYMAP_SECTIONS } = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
 
     const activityBarLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/activityBar.less"), "utf8");
     const css = (await less.render(activityBarLess)).css;
-    assert.ok(
-      /\.pulex-settings-tui-guide\s*\{[^}]*flex:\s*1\s+1\s+auto[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s.test(
-        css
-      ),
-      "activityBar.less .pulex-settings-tui-guide must expand upper area (flex: 1 1 auto; min-height: 0; overflow-y: auto)"
+    assert.strictEqual(
+      css.includes(".pulex-settings-tui-guide"),
+      false,
+      "activityBar.less must move TUI guide out of Settings sidebar"
     );
     assert.ok(
-      /\.pulex-settings-content\s*\{[^}]*max-height:\s*45%[^}]*justify-content:\s*safe\s+flex-end/s.test(
+      /\.pulex-settings-content\s*\{[^}]*flex:\s*1\s+1\s+auto[^}]*justify-content:\s*safe\s+flex-end/s.test(
         css
       ),
-      "activityBar.less .pulex-settings-content must preserve max-height: 45% and justify-content: safe flex-end"
+      "activityBar.less .pulex-settings-content must fill available space and preserve justify-content: safe flex-end"
     );
     assert.ok(
       /\.pulex-settings-menu\s*\{[^}]*margin-top:\s*auto/s.test(css) &&
@@ -1045,14 +1246,61 @@ async function runTests() {
         childClasses,
         [
           "pulex-settings-header",
-          "pulex-settings-tui-guide",
           "pulex-settings-content",
           "pulex-settings-bottom",
         ],
-        "Settings panel children order must place .pulex-settings-tui-guide between header and bottom-anchored content"
+        "Settings panel children order must place .pulex-settings-content between header and bottom bar without .pulex-settings-tui-guide"
+      );
+      assert.strictEqual(
+        container.querySelector(".pulex-settings-tui-guide"),
+        null,
+        "SettingsMenu must not render .pulex-settings-tui-guide inline"
       );
 
-      const guide = container.querySelector(".pulex-settings-tui-guide");
+      const menu = container.querySelector(".pulex-settings-content .pulex-settings-menu");
+      assert.ok(menu, ".pulex-settings-menu must remain inside .pulex-settings-content");
+      const tabs = container.querySelectorAll(".pulex-settings-bottom [role='tab']");
+      assert.deepStrictEqual(
+        tabs.map((t) => t.getAttribute("data-settings-tab")),
+        ["file", "view", "help"]
+      );
+      assert.ok(container.querySelector(".pulex-settings-theme-btn"));
+      assert.ok(container.querySelector(".pulex-settings-quit-btn"));
+
+      render(
+        React.createElement(QuickStartGuidePane, {
+          stateRef,
+          tabId: "tab_qs_test",
+        })
+      );
+
+      const pane = container.querySelector(".pulex-quick-start-pane");
+      assert.ok(pane, "QuickStartGuidePane must render .pulex-quick-start-pane");
+      assert.strictEqual(
+        pane.getAttribute("role"),
+        "tabpanel",
+        "QuickStartGuidePane must expose role=tabpanel when rendered for a tab"
+      );
+      assert.strictEqual(
+        pane.getAttribute("id"),
+        "pulex-tabpanel-tab_qs_test",
+        "QuickStartGuidePane must bind id to pulex-tabpanel-<tabId>"
+      );
+      assert.strictEqual(
+        pane.getAttribute("aria-labelledby"),
+        "pulex-tab-tab_qs_test",
+        "QuickStartGuidePane must bind aria-labelledby to pulex-tab-<tabId>"
+      );
+      assert.ok(pane.textContent.includes("Quick start guide"));
+      assert.ok(pane.textContent.includes("Getting started"));
+      assert.strictEqual(
+        pane.querySelectorAll(".pulex-quick-start-step").length,
+        4,
+        "QuickStartGuidePane must render 4 Getting Started steps"
+      );
+
+      const guide = container.querySelector(".pulex-quick-start-tui-guide");
+      assert.ok(guide, "QuickStartGuidePane must render .pulex-quick-start-tui-guide");
       assert.strictEqual(guide.getAttribute("role"), "region");
       assert.strictEqual(guide.getAttribute("aria-label"), "TUI keyboard triggers");
       assert.ok(guide.textContent.includes("TUI Keyboard Triggers"));
@@ -1079,15 +1327,72 @@ async function runTests() {
         }
       }
 
-      const menu = container.querySelector(".pulex-settings-content .pulex-settings-menu");
-      assert.ok(menu, ".pulex-settings-menu must remain inside .pulex-settings-content");
-      const tabs = container.querySelectorAll(".pulex-settings-bottom [role='tab']");
-      assert.deepStrictEqual(
-        tabs.map((t) => t.getAttribute("data-settings-tab")),
-        ["file", "view", "help"]
+      assert.strictEqual(
+        pane.querySelector(".pulex-quick-start-close-btn"),
+        null,
+        "QuickStartGuidePane must NOT render Back to workspace / Close button"
       );
-      assert.ok(container.querySelector(".pulex-settings-theme-btn"));
-      assert.ok(container.querySelector(".pulex-settings-quit-btn"));
+      assert.strictEqual(
+        pane.querySelector(".pulex-quick-start-esc-kbd"),
+        null,
+        "QuickStartGuidePane must NOT render Esc keycap"
+      );
+      assert.strictEqual(
+        pane.textContent.includes("Back to workspace"),
+        false,
+        "QuickStartGuidePane must NOT display 'Back to workspace' copy"
+      );
+
+      const qsTabId = await appCommands.openQuickStart(stateRef);
+      assert.ok(qsTabId, "openQuickStart must return created Quick Start tabId");
+      assert.strictEqual(
+        appCommands.isQuickStartOpen(stateRef),
+        true,
+        "openQuickStart must activate Quick Start Guide tab"
+      );
+      const qsState = oneref.mutableGet(stateRef);
+      const qsTab = qsState.tabs.find((t) => t.tabId === qsTabId);
+      assert.ok(qsTab, "Quick Start tab must exist in state.tabs");
+      assert.strictEqual(qsTab.kind, "quick-start");
+      assert.strictEqual(qsTab.title, "Quick start guide");
+
+      const qsTabIdAgain = await appCommands.openQuickStart(stateRef);
+      assert.strictEqual(
+        qsTabIdAgain,
+        qsTabId,
+        "Calling openQuickStart again must focus existing Quick Start tab without duplicating"
+      );
+      assert.strictEqual(
+        oneref.mutableGet(stateRef).tabs.filter((t) => t.kind === "quick-start").size,
+        1
+      );
+
+      await appCommands.closeQuickStart(stateRef);
+      assert.strictEqual(
+        appCommands.isQuickStartOpen(stateRef),
+        false,
+        "closeQuickStart must close Quick Start Guide tab"
+      );
+
+      const appPaneSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"), "utf8");
+      assert.ok(
+        /className=\{`center-app-pane\$\{focusZone === "grid" \? " is-zone-focused" : ""\}`\}/.test(appPaneSrc),
+        "AppPane <main className='center-app-pane'> must host is-zone-focused so the 1px focus line sits above TabBar"
+      );
+      assert.strictEqual(
+        /center-(?:loading|error|empty)-pane\$\{focusZone === "grid"/.test(appPaneSrc),
+        false,
+        "Inner center panes below TabBar must not duplicate is-zone-focused"
+      );
+      const gridExpandSrc = fs.readFileSync(
+        path.resolve(WORKSPACE_ROOT, "src/components/grid/useGridCellExpand.ts"),
+        "utf8"
+      );
+      assert.strictEqual(
+        gridExpandSrc.includes('classList.toggle("is-zone-focused"'),
+        false,
+        "useGridCellExpand must not draw a duplicate focus line below TabBar"
+      );
     });
   });
 
@@ -2409,17 +2714,24 @@ async function runTests() {
           )
         );
 
-        // .pulex-badge-mode-btn ("Badges: Smart") must be removed
+        // .pulex-badge-mode-btn ("Badges: Smart") must be removed and inline guide moved out of Settings
         assert.strictEqual(
           container.querySelector(".pulex-badge-mode-btn") === null,
           true,
           "SettingsMenu must remove .pulex-badge-mode-btn from .pulex-tui-guide-header"
         );
-        const guide = container.querySelector(".pulex-settings-tui-guide");
-        assert.ok(guide, ".pulex-settings-tui-guide must remain intact");
-        assert.ok(
-          guide.textContent.includes("Show / hide TUI trigger labels (in Settings)"),
-          "Guide must display explicit 'b' entry description"
+        assert.strictEqual(
+          container.querySelector(".pulex-settings-tui-guide") === null,
+          true,
+          "SettingsMenu must no longer embed .pulex-settings-tui-guide"
+        );
+        const guideEntryDesc = keyboardNav.TUI_KEYMAP_SECTIONS.find((s) => s.id === "system")?.items.find(
+          (item) => item.keys === "b"
+        )?.description;
+        assert.strictEqual(
+          guideEntryDesc,
+          "Show / hide TUI trigger labels (in Settings)",
+          "TUI_KEYMAP_SECTIONS must display explicit 'b' entry description"
         );
 
         // .pulex-settings-triggers-btn sits inside .pulex-settings-actions .pulex-settings-actions-left next to Theme
@@ -2923,17 +3235,35 @@ async function runTests() {
       }
     });
 
-    // 2) Pivot zone: badges h, g, s, a, u, ←/→ and zone actions (including direct 'g' override without g-chord!)
-    await withDomShim(async ({ doc, container, render }) => {
+    // 2) Pivot zone: unified Columns panel (<= 3 tabs, zero Additional properties / Displayed columns) & full control coverage
+    await withDomShim(async ({
+      doc,
+      container,
+      render,
+      click,
+      toggleCheckbox,
+      setInputValue,
+      dispatchElKey,
+      dispatchWindowMouse,
+      flushRaf,
+      localStorage,
+    }) => {
+      localStorage.removeItem("pulex:colSelectorWidths:v1");
       keyboardNav.setKeyBadgeMode("smart");
       keyboardNav.setFocusZone("pivot");
+      const intType = reltab.DuckDBDialect.coreColumnTypes.integer.sqlTypeName;
+      const pivotSchema = new reltab.Schema(reltab.DuckDBDialect, ["msg", "host", "bytes"], {
+        msg: { displayName: "msg", columnType: strType },
+        host: { displayName: "host", columnType: strType },
+        bytes: { displayName: "bytes", columnType: intType },
+      });
       const vp = new ViewParams({
         displayColumns: ["msg"],
         showColumnHistograms: false,
         showRoot: false,
       });
       const vs = new ViewState({
-        baseSchema: schema,
+        baseSchema: pivotSchema,
         viewParams: vp,
         initialViewParams: vp,
       });
@@ -2942,60 +3272,247 @@ async function runTests() {
       const { HTML5Backend } = require("react-dnd-html5-backend");
       const { createDragDropManager } = require("dnd-core");
       const dndManager = createDragDropManager(HTML5Backend);
-      render(
-        React.createElement(
+
+      function PivotHarness({ targetSchema, targetStateRef }) {
+        const [appState, setAppState] = React.useState(() => oneref.mutableGet(targetStateRef));
+        React.useEffect(() => {
+          setAppState(oneref.mutableGet(targetStateRef));
+          const listenerId = oneref.addStateChangeListener(targetStateRef, () => {
+            setAppState(oneref.mutableGet(targetStateRef));
+          });
+          return () => {
+            oneref.removeStateChangeListener(targetStateRef, listenerId);
+          };
+        }, [targetStateRef]);
+        const curVp = appState.viewState?.viewParams || vp;
+        return React.createElement(
           DndProvider,
           { manager: dndManager },
           React.createElement(PivotSidebar, {
             expanded: true,
-            schema,
-            viewParams: vp,
+            schema: targetSchema,
+            viewParams: curVp,
             delayedCalcMode: false,
             embedded: false,
-            stateRef,
+            stateRef: targetStateRef,
           })
-        )
-      );
-
-      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
-      for (const expected of ["h", "g", "s", "←/→"]) {
-        assert.ok(badgeKeys.includes(expected), `Pivot sidebar must render <KeyBadge keys="${expected}">`);
+        );
       }
 
-      // 'h' toggles histograms, 'g' toggles showRoot WITHOUT starting a pending g-chord
-      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "h" }), stateRef, {}), true);
-      assert.strictEqual(oneref.mutableGet(stateRef).viewState.viewParams.showColumnHistograms, true);
-      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, {}), true);
-      assert.strictEqual(keyboardNav.getPendingChord(), null, "'g' in pivot must not start g-chord");
-      assert.strictEqual(oneref.mutableGet(stateRef).viewState.viewParams.showRoot, true);
+      render(React.createElement(PivotHarness, { targetSchema: pivotSchema, targetStateRef: stateRef }));
 
-      // 's' focuses column search input
-      assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
-      assert.strictEqual(doc.activeElement, container.querySelector(".col-search-input"));
+      // Structural assertions: unified Columns panel, zero Additional properties / Displayed columns, <= 3 tabs
+      assert.ok(container.querySelector(".pulex-columns-panel"), "PivotSidebar must render unified .pulex-columns-panel");
+      assert.strictEqual(container.querySelector(".addl-col-props"), null, "Separate .addl-col-props section must be removed");
+      assert.strictEqual(container.querySelector("#ColumnPropTabs"), null, "Legacy #ColumnPropTabs must be removed");
+      assert.strictEqual(/additional properties/i.test(container.textContent), false, "Additional properties text must be absent");
+      assert.strictEqual(/displayed columns/i.test(container.textContent), false, "Displayed columns text must be absent");
+      assert.strictEqual(container.querySelector(".pulex-columns-options-strip"), null, "Removed .pulex-columns-options-strip must be absent");
+      assert.strictEqual(/column histograms/i.test(container.textContent), false, "Column histograms text must be absent");
+      assert.strictEqual(/global totals row/i.test(container.textContent), false, "Global totals row text must be absent");
+
+      assert.strictEqual(container.querySelector("#ColumnsPanelTabs"), null, "#ColumnsPanelTabs must be removed");
+      assert.strictEqual(container.querySelectorAll('[role="tab"]').length, 0, "Unified Columns panel must render zero tabs");
+      assert.strictEqual(/pivot & sort/i.test(container.textContent), false, "Pivot & Sort text must be absent");
+      assert.strictEqual(/agg & format/i.test(container.textContent), false, "Agg & Format text must be absent");
+      assert.strictEqual(/pivot columns/i.test(container.textContent), false, "Pivot columns text must be absent");
+      assert.strictEqual(/sort columns/i.test(container.textContent), false, "Sort columns text must be absent");
+      assert.strictEqual(/aggregation functions/i.test(container.textContent), false, "Aggregation functions text must be absent");
+      assert.strictEqual(/format properties/i.test(container.textContent), false, "Format properties text must be absent");
+
+      const badgeKeys = container.querySelectorAll("kbd.pulex-key-badge").map((el) => el.textContent.trim());
+      for (const expected of ["s", "a", "u"]) {
+        assert.ok(badgeKeys.includes(expected), `Pivot sidebar must render <KeyBadge keys="${expected}">`);
+      }
+      assert.strictEqual(badgeKeys.includes("h"), false, "Removed 'h' badge must be absent");
+      assert.strictEqual(badgeKeys.includes("g"), false, "Removed 'g' badge must be absent");
+      assert.strictEqual(badgeKeys.includes("←/→"), false, "Removed '←/→' badge must be absent");
+
+      const getVp = () => oneref.mutableGet(stateRef).viewState.viewParams;
+      const getRowIds = () =>
+        container.querySelectorAll(".column-selector-body tbody tr").map((tr) => tr.getAttribute("id"));
+
+      // Enterprise Live mode ON by default + crisp Type badges + unified sticky-header table
+      const rtBtn = container.querySelector('button[aria-label="Realtime sync"]');
+      assert.ok(rtBtn, "Realtime sync toggle button must render");
+      assert.strictEqual(rtBtn.getAttribute("aria-pressed"), "true", "Live mode must be enabled by default");
+      assert.ok(rtBtn.textContent.includes("Live"), "Live toggle button must display Live label");
+      assert.strictEqual(container.querySelectorAll(".column-selector-table").length, 1, "Single unified table must be rendered");
+      assert.strictEqual(container.querySelector("#col-row-msg .col-type-badge").textContent.trim(), "STR");
+      assert.strictEqual(container.querySelector("#col-row-bytes .col-type-badge").textContent.trim(), "INT");
+
+      // Removed 'h' and 'g' options must NOT toggle showColumnHistograms or showRoot
+      React.act(() => {
+        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "h" }), stateRef, {});
+      });
+      assert.strictEqual(getVp().showColumnHistograms, false);
+      assert.strictEqual(getVp().showRoot, false);
+
+      // Column search/jump ('s' shortcut + typing + Enter cycle + Escape clear)
+      React.act(() => {
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
+      });
+      const searchInput = container.querySelector("#pulex-col-selector-search");
+      assert.strictEqual(doc.activeElement, searchInput);
+      setInputValue(searchInput, "s");
+      assert.strictEqual(container.querySelector(".col-search-count").textContent.trim(), "1/3");
+      assert.ok(container.querySelector("#col-row-msg").classList.contains("is-search-target"));
+      dispatchElKey(searchInput, "Enter");
+      assert.strictEqual(container.querySelector(".col-search-count").textContent.trim(), "2/3");
+      assert.ok(container.querySelector("#col-row-host").classList.contains("is-search-target"));
+      dispatchElKey(searchInput, "Escape");
+      assert.strictEqual(searchInput.value, "");
+      assert.strictEqual(container.querySelector(".is-search-target"), null);
       doc.activeElement = doc.body;
 
-      // 'a' selects all columns, 'u' selects none
+      // 'a' selects all, 'u' selects none immediately in Live mode, and 's' focuses search
       React.act(() => {
         assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "a" }), stateRef, {}), true);
       });
       assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("3/3"));
+      assert.deepStrictEqual(getVp().displayColumns, ["msg", "host", "bytes"]);
+
       React.act(() => {
         assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "u" }), stateRef, {}), true);
       });
       assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("0/3"));
+      assert.deepStrictEqual(getVp().displayColumns, []);
 
-      // ArrowRight / ArrowLeft cycle the 5 Additional Properties tabs
-      const activePivotTab = () =>
-        container.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim();
-      assert.strictEqual(activePivotTab(), "Order");
       React.act(() => {
-        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowRight" }), stateRef, {});
+        assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "s" }), stateRef, {}), true);
       });
-      assert.strictEqual(activePivotTab(), "Pivot");
+      assert.strictEqual(doc.activeElement, searchInput);
+      doc.activeElement = doc.body;
+
+      // All / None buttons + All columns header checkbox immediately update main grid in Live mode
+      click(container.querySelector('button[aria-label="Show all columns"]'));
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("3/3"));
+      assert.deepStrictEqual(getVp().displayColumns, ["msg", "host", "bytes"]);
+
+      const allColsCheckbox = container.querySelector('input[aria-label="Show or hide all columns"]');
+      toggleCheckbox(allColsCheckbox);
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("0/3"));
+      assert.deepStrictEqual(getVp().displayColumns, []);
+      toggleCheckbox(allColsCheckbox);
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("3/3"));
+      assert.deepStrictEqual(getVp().displayColumns, ["msg", "host", "bytes"]);
+
+      // Live inline Move down / Move up / Top + keyed <tr> DOM reordering + boundary focus preservation
+      assert.deepStrictEqual(getRowIds(), ["col-row-msg", "col-row-host", "col-row-bytes"]);
+      click(container.querySelector('button[aria-label="Move down: msg"]'));
+      assert.deepStrictEqual(getVp().displayColumns, ["host", "msg", "bytes"]);
+      assert.deepStrictEqual(getRowIds(), ["col-row-host", "col-row-msg", "col-row-bytes"]);
+      assert.ok(
+        container.querySelector('[role="status"]').textContent.includes("Moved column msg to position 2 of 3")
+      );
+
+      click(container.querySelector('button[aria-label="Move up: msg"]'));
+      assert.deepStrictEqual(getVp().displayColumns, ["msg", "host", "bytes"]);
+      assert.deepStrictEqual(getRowIds(), ["col-row-msg", "col-row-host", "col-row-bytes"]);
+      await flushRaf();
+      assert.strictEqual(
+        doc.activeElement,
+        container.querySelector('button[aria-label="Move down: msg"]'),
+        "Moving to position 1 must shift focus to Move down button when Move up/Top disable"
+      );
+
+      // Uncheck Show on bytes updates immediately, then Top on unshown bytes checks Show and puts it first immediately
+      toggleCheckbox(container.querySelector('input[aria-label="Show column bytes"]'));
+      assert.deepStrictEqual(getVp().displayColumns, ["msg", "host"]);
+      click(container.querySelector('button[aria-label="Move to top: bytes"]'));
+      assert.deepStrictEqual(getVp().displayColumns, ["bytes", "msg", "host"]);
+      assert.deepStrictEqual(getRowIds(), ["col-row-bytes", "col-row-msg", "col-row-host"]);
+
+      // Toggle Pivot & 3-state Sort button (= -> ↑ -> ↓ -> =) immediately update main viewParams
+      toggleCheckbox(container.querySelector('input[aria-label="Pivot by column msg"]'));
+      toggleCheckbox(container.querySelector('input[aria-label="Pivot by column host"]'));
+      assert.deepStrictEqual(getVp().vpivots, ["msg", "host"]);
+
+      const getSortBtn = (cid) => container.querySelector(`#col-row-${cid} .colSel-sort-btn`);
+      const msgSortBtn = getSortBtn("msg");
+      const bytesSortBtn = getSortBtn("bytes");
+      assert.ok(msgSortBtn && bytesSortBtn, "3-state Sort buttons must render for columns");
+      assert.strictEqual(msgSortBtn.textContent.trim(), "=");
+      assert.strictEqual(msgSortBtn.getAttribute("data-sort-state"), "none");
+      assert.strictEqual(
+        container.querySelector('input[aria-label="Sort by column msg"]'),
+        null,
+        "Legacy sort checkbox must be replaced by unified 3-state sort button"
+      );
+
+      click(msgSortBtn);
+      click(bytesSortBtn);
+      assert.deepStrictEqual(getVp().sortKey, [["msg", true], ["bytes", true]]);
+      assert.strictEqual(getSortBtn("msg").textContent.trim(), "↑");
+      assert.strictEqual(getSortBtn("msg").getAttribute("data-sort-state"), "asc");
+
+      click(getSortBtn("msg"));
+      assert.deepStrictEqual(getVp().sortKey, [["msg", false], ["bytes", true]]);
+      assert.strictEqual(getSortBtn("msg").textContent.trim(), "↓");
+      assert.strictEqual(getSortBtn("msg").getAttribute("data-sort-state"), "desc");
+
+      click(getSortBtn("msg"));
+      assert.deepStrictEqual(getVp().sortKey, [["bytes", true]]);
+      assert.strictEqual(getSortBtn("msg").textContent.trim(), "=");
+      assert.strictEqual(getSortBtn("msg").getAttribute("data-sort-state"), "none");
+
+      click(getSortBtn("bytes"));
+      click(getSortBtn("bytes"));
+      assert.deepStrictEqual(getVp().sortKey, []);
+      assert.strictEqual(getSortBtn("bytes").textContent.trim(), "=");
+
+      // Adjustable column widths via mouse drag, keyboard arrows, and Reset widths button
+      const typeCol = container.querySelector('col[data-col-key="colType"]');
+      const typeResizeHandle = container.querySelector('[aria-label="Resize Type column"]');
+      assert.ok(typeCol && typeResizeHandle, "Resizable <col> and handle must exist");
+      assert.strictEqual(typeCol.style.width, "56px");
       React.act(() => {
-        appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "ArrowLeft" }), stateRef, {});
+        typeResizeHandle.dispatchEvent(
+          new globalThis.MouseEvent("mousedown", { clientX: 100, bubbles: true, cancelable: true })
+        );
       });
-      assert.strictEqual(activePivotTab(), "Order");
+      dispatchWindowMouse("mousemove", { clientX: 140 });
+      dispatchWindowMouse("mouseup", { clientX: 140 });
+      assert.strictEqual(typeCol.style.width, "96px", "Dragging resize handle must widen Type column");
+
+      const nameCol = container.querySelector('col[data-col-key="colName"]');
+      const nameResizeHandle = container.querySelector('[aria-label="Resize Column column"]');
+      dispatchElKey(nameResizeHandle, "ArrowRight", { shiftKey: true });
+      assert.strictEqual(nameCol.style.width, "164px", "Shift+ArrowRight must widen Column width by 24px");
+      dispatchElKey(nameResizeHandle, "Home");
+      assert.strictEqual(nameCol.style.width, "auto", "Home must reset Column width back to auto");
+
+      const resetWidthsBtn = container.querySelector('button[aria-label="Reset column widths"]');
+      assert.ok(resetWidthsBtn, "Reset column widths button must appear when custom widths exist");
+      click(resetWidthsBtn);
+      assert.strictEqual(typeCol.style.width, "56px", "Reset widths must restore default column widths");
+
+      // Optional Staged mode when toggling Live OFF
+      click(rtBtn);
+      assert.strictEqual(rtBtn.getAttribute("aria-pressed"), "false");
+      assert.ok(rtBtn.textContent.includes("Staged"));
+      click(container.querySelector('button[aria-label="Hide all columns"]'));
+      assert.deepStrictEqual(getVp().displayColumns, ["bytes", "msg", "host"], "Staged mode must defer applying until Apply");
+      assert.ok(container.textContent.includes("Staged changes pending. Apply or Revert."));
+      click(container.querySelector('button[aria-label="Revert staged column changes"]'));
+      assert.ok(container.querySelector(".column-selector-bulk-count").textContent.includes("3/3"));
+      click(container.querySelector('button[aria-label="Hide all columns"]'));
+      click(container.querySelector('button[aria-label="Apply staged column changes"]'));
+      assert.deepStrictEqual(getVp().displayColumns, []);
+
+      // Empty-schema safety check in unified ColumnSelector
+      const emptySchema = new reltab.Schema(reltab.DuckDBDialect, [], {});
+      const emptyVp = new ViewParams();
+      const emptyVs = new ViewState({
+        baseSchema: emptySchema,
+        viewParams: emptyVp,
+        initialViewParams: emptyVp,
+      });
+      const emptyStateRef = oneref.mkRef(new AppState({ activity: "Pivot", viewState: emptyVs }));
+      render(React.createElement(PivotHarness, { targetSchema: emptySchema, targetStateRef: emptyStateRef }));
+      assert.strictEqual(container.querySelectorAll('[role="tab"]').length, 0);
+      assert.ok(container.textContent.includes("No columns available in the current dataset."));
+
       keyboardNav.setFocusZone("grid");
     });
 
@@ -3919,6 +4436,90 @@ async function runTests() {
         appPaneSrc.includes("filterOpen={filterPanelOpen}") &&
         /onToggleFilter=\{\(\)\s*=>\s*footerControlRef\.current\?\.toggleExpanded\?\.\(\)\}/.test(appPaneSrc),
       "AppPane.tsx must wire onExpandedChange, filterOpen, and onToggleFilter cleanly"
+    );
+  });
+
+  await asyncTest("7.5 Pastel light-gray trigger lines across all bars/tables and seamless Columns panel merge", async () => {
+    const sidebarLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/sidebar.less"), "utf8");
+    const sidebarCss = (await less.render(sidebarLess)).css;
+    assert.ok(
+      sidebarCss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        sidebarCss.includes("var(--pulex-trigger-line-active, #b6c2d1)"),
+      "sidebar.less must use pastel light-gray --pulex-trigger-line tokens on resizers"
+    );
+    assert.strictEqual(
+      /\[data-pulex-zone="projects"\]\s+\.sidebar-resizer/.test(sidebarCss) ||
+        /\[data-pulex-zone="pivot"\]\s+\.sidebar-resizer/.test(sidebarCss) ||
+        /\[data-pulex-zone="parse"\]\s+\.sidebar-resizer/.test(sidebarCss) ||
+        /\[data-pulex-zone="queries"\]\s+\.sidebar-resizer/.test(sidebarCss),
+      false,
+      "sidebar.less must NOT override .sidebar-resizer with per-zone colored lines"
+    );
+    assert.ok(
+      sidebarCss.includes(".pulex-columns-sidebar-shell") &&
+        /\.pulex-columns-panel\s*\{[^}]*margin:\s*0/s.test(sidebarCss),
+      "sidebar.less must define flush .pulex-columns-sidebar-shell and zero-margin .pulex-columns-panel"
+    );
+
+    const footerLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/footer.less"), "utf8");
+    const footerCss = (await less.render(footerLess)).css;
+    assert.ok(
+      footerCss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        footerCss.includes("var(--pulex-trigger-line-active, #b6c2d1)"),
+      "footer.less must use pastel light-gray --pulex-trigger-line tokens on .footer-resizer-bar"
+    );
+    assert.strictEqual(
+      /\.footer-resizer-bar[^{]*\{[^}]*--pulex-group-transform/s.test(footerCss),
+      false,
+      "footer-resizer-bar must NOT flash amber --pulex-group-transform on hover/drag"
+    );
+
+    const detailLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/eventDetailSidebar.less"), "utf8");
+    const detailCss = (await less.render(detailLess)).css;
+    assert.ok(
+      detailCss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        detailCss.includes("var(--pulex-trigger-line-active, #b6c2d1)"),
+      "eventDetailSidebar.less must use pastel light-gray --pulex-trigger-line tokens on .event-detail-resizer"
+    );
+
+    const nestedLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/nested-dialog.less"), "utf8");
+    const nestedCss = (await less.render(nestedLess)).css;
+    assert.ok(
+      nestedCss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        nestedCss.includes("var(--pulex-trigger-line-active, #b6c2d1)"),
+      "nested-dialog.less must use pastel light-gray --pulex-trigger-line tokens on .col-resizer-handle"
+    );
+
+    const slickgridScss = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/slickgrid.scss"), "utf8");
+    assert.ok(
+      slickgridScss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        slickgridScss.includes("var(--pulex-trigger-line, #565f70)"),
+      "src/slickgrid.scss must use pastel light-gray --pulex-trigger-line for .slick-resizable-handle"
+    );
+
+    const colSelLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/columnSelector.less"), "utf8");
+    const colSelCss = (await less.render(colSelLess)).css;
+    assert.ok(
+      colSelCss.includes("var(--pulex-trigger-line, #cbd5e1)") &&
+        colSelCss.includes("var(--pulex-trigger-line-active, #b6c2d1)"),
+      "columnSelector.less must use pastel light-gray --pulex-trigger-line tokens on .col-resize-handle"
+    );
+    assert.ok(
+      /\.column-selector-toolbar\s*\{[^}]*border:\s*none[^}]*border-radius:\s*0/s.test(colSelCss) &&
+        /\.column-selector-bulk-bar\s*\{[^}]*border:\s*none/s.test(colSelCss) &&
+        /\.column-selector\s*\{[^}]*border:\s*none[^}]*border-radius:\s*0/s.test(colSelCss),
+      "columnSelector.less must remove nested card borders and radii so Columns panel merges seamlessly"
+    );
+    assert.strictEqual(
+      /\.column-selector-body\s*\{[^}]*max-height:\s*calc\(100vh\s*-\s*205px\)/s.test(colSelCss),
+      false,
+      ".column-selector-body must NOT cap height at calc(100vh - 205px)"
+    );
+
+    const pivotSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/PivotSidebar.tsx"), "utf8");
+    assert.ok(
+      pivotSrc.includes('className="pulex-columns-sidebar-shell"'),
+      "PivotSidebar.tsx must apply .pulex-columns-sidebar-shell on <Sidebar>"
     );
   });
 

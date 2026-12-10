@@ -2754,7 +2754,10 @@ async function runMultiTabTests() {
     // Verify AppPane, DataGrid, GridPane & TadViewerPane structural wiring
     const appPaneSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx"), "utf8");
     assert.ok(appPaneSrc.includes("<TabBar"), "AppPane must mount <TabBar />");
-    assert.ok(appPaneSrc.includes('className="center-app-pane"'), "AppPane must wrap center content in .center-app-pane");
+    assert.ok(
+      /className=\{?["'`]center-app-pane/.test(appPaneSrc),
+      "AppPane must wrap center content in .center-app-pane"
+    );
     assert.ok(appPaneSrc.includes("expandRequestIdMapRef"), "AppPane must track per-tab expandRequestIdMapRef");
     assert.ok(appPaneSrc.includes("`${canonPath}::rec:${String(rawRecordId)}`"));
     assert.ok(appPaneSrc.includes("`${scopeKey}::idx:${globalRowIndex0Based}`"));
@@ -3419,6 +3422,149 @@ async function runMultiTabTests() {
         }
       }
     );
+  });
+
+  await asyncTest("6.4 Quick Start Guide first-class tab lifecycle, singleton activation, data-open preservation & TabBar rendering", async () => {
+    const { TabBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/TabBar.tsx"));
+    const {
+      reopenClosedTab,
+      clearClosedTabHistory,
+    } = require(path.resolve(WORKSPACE_ROOT, "src/actions/tabHistory.ts"));
+    const { rtc } = makeMockRtcAndDbc();
+    const mgr = MultipleLoadingManager.getInstance();
+    const ds1 = makeDSPath("C:\\MultiTabQA\\QuickStart\\events.csv");
+    const canon1 = getCanonicalPathFromDSPath(ds1);
+    const schema = makeMockSchema(["id", "msg"]);
+    const rep1 = new reltab.TableRep(schema, [{ id: 1, msg: "ok" }]);
+
+    mgr.setFirstPageCache(canon1, {
+      tableName: "tbl_qs_events",
+      schema,
+      fullSchema: schema,
+      tableRep: rep1,
+      totalRowCount: 1,
+      pageSize: 500,
+      bufferPages: 1,
+      cachedAt: Date.now(),
+    });
+
+    clearClosedTabHistory();
+    try {
+      const stateRef = oneref.mkRef(new AppState({ initialized: true, rtc }));
+
+      // 1. openQuickStartTab creates a "Quick start guide" tab, activates it, and updates windowTitle
+      const qsTabId = await actions.openQuickStartTab(stateRef);
+      assert.ok(qsTabId, "openQuickStartTab must return a tabId");
+      let st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.size, 1);
+      assert.strictEqual(st.activeTabId, qsTabId);
+      assert.strictEqual(st.windowTitle, "Quick start guide - Pulex");
+      const qsTab = st.tabs.get(0);
+      assert.strictEqual(qsTab.kind, "quick-start");
+      assert.strictEqual(qsTab.title, "Quick start guide");
+      assert.strictEqual(qsTab.dsPath, null);
+      assert.strictEqual(qsTab.isDirty, false);
+
+      // 2. Opening a dataset while Quick Start Guide is active creates a separate dataset tab (does NOT overwrite Quick Start tab)
+      const dsTabId = await actions.openTabForDataSource(ds1, stateRef);
+      assert.notStrictEqual(dsTabId, qsTabId, "Dataset open must NOT overwrite the active Quick Start Guide tab");
+      st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.size, 2);
+      assert.strictEqual(st.activeTabId, dsTabId);
+      assert.strictEqual(st.tabs.get(0).kind, "quick-start");
+      assert.strictEqual(st.tabs.get(1).title, "events.csv");
+
+      // 3. Re-calling openQuickStartTab switches back to existing Quick Start tab without duplicating
+      const qsAgain = await actions.openQuickStartTab(stateRef);
+      assert.strictEqual(qsAgain, qsTabId);
+      st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.size, 2);
+      assert.strictEqual(st.activeTabId, qsTabId);
+
+      // 4. duplicateTab refuses to duplicate quick-start tab
+      const dupResult = await actions.duplicateTab(qsTabId, stateRef);
+      assert.strictEqual(dupResult, null, "duplicateTab must return null for quick-start tab");
+      assert.strictEqual(oneref.mutableGet(stateRef).tabs.size, 2);
+
+      // 5. closeTab removes Quick Start tab, activates adjacent dataset tab, and reopenClosedTab restores it as quick-start
+      await actions.closeTab(qsTabId, stateRef);
+      st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.size, 1);
+      assert.strictEqual(st.activeTabId, dsTabId);
+      assert.strictEqual(st.windowTitle, "events.csv - Pulex");
+
+      const reopenedId = await reopenClosedTab(stateRef);
+      assert.strictEqual(reopenedId, qsTabId);
+      st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.size, 2);
+      assert.strictEqual(st.activeTabId, qsTabId);
+      assert.strictEqual(
+        st.tabs.find((t) => t.tabId === qsTabId)?.kind,
+        "quick-start"
+      );
+
+      // If a Quick Start tab is already open and another quick-start snapshot is reopened, focus existing without duplicating
+      const { pushClosedTabSnapshot } = require(
+        path.resolve(WORKSPACE_ROOT, "src/actions/tabHistory.ts")
+      );
+      pushClosedTabSnapshot({
+        tabId: "qs-dup-snapshot",
+        kind: "quick-start",
+        dsPath: null,
+        canonicalPath: null,
+        label: "Quick start guide",
+        viewParams: null,
+        uiState: tabManager.createDefaultTabUiState(),
+        closedAtMs: Date.now(),
+      });
+      await actions.switchTab(dsTabId, stateRef);
+      const dedupReopened = await reopenClosedTab(stateRef);
+      assert.strictEqual(dedupReopened, qsTabId);
+      st = oneref.mutableGet(stateRef);
+      assert.strictEqual(st.tabs.filter((t) => t.kind === "quick-start").size, 1);
+      assert.strictEqual(st.activeTabId, qsTabId);
+
+      // 6. <TabBar> renders data-tab-kind="quick-start", .pulex-tab-guide-icon, and disables Duplicate tab & Reload file in context menu
+      await withDomShim(async ({ container, render, contextMenu }) => {
+        const curSt = oneref.mutableGet(stateRef);
+        render(
+          React.createElement(TabBar, {
+            appState: curSt,
+            stateRef,
+          })
+        );
+        const qsTabEl = container.querySelector(`.pulex-tab-item[data-tab-id="${qsTabId}"]`);
+        assert.ok(qsTabEl, "TabBar must render Quick Start tab item");
+        assert.strictEqual(qsTabEl.getAttribute("data-tab-kind"), "quick-start");
+        assert.ok(
+          qsTabEl.querySelector(".pulex-tab-guide-icon"),
+          "TabBar must render .pulex-tab-guide-icon for Quick Start tab"
+        );
+
+        contextMenu(qsTabEl, { clientX: 80, clientY: 18 });
+        const menuItems = container.querySelectorAll('.pulex-context-menu[role="menu"] [role="menuitem"]');
+        const findCtxItem = (lbl) =>
+          menuItems.find((el) => el.textContent.trim().toLowerCase().includes(lbl.toLowerCase()));
+        const isDisabled = (el) =>
+          el.getAttribute("aria-disabled") === "true" ||
+          el.disabled === true ||
+          el.classList.contains("bp4-disabled");
+        assert.strictEqual(
+          isDisabled(findCtxItem("Duplicate tab")),
+          true,
+          "Duplicate tab must be disabled for Quick Start tab"
+        );
+        assert.strictEqual(
+          isDisabled(findCtxItem("Reload file")),
+          true,
+          "Reload file must be disabled for Quick Start tab"
+        );
+      });
+    } finally {
+      clearClosedTabHistory();
+      mgr.firstPageCache.delete(canon1);
+      mgr.files.delete(JSON.stringify(ds1));
+    }
   });
 
   console.log(`\n${BOLD}${CYAN}----------------------------------------------------------------------${RESET}`);

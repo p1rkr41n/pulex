@@ -3,8 +3,10 @@
 //! Native Rust QueryExp AST to DuckDB SQL Compiler for Toad Desktop
 //! Translates JSON-serialized QueryExp AST into optimized DuckDB SQL.
 
+use crate::engine::json_scanner::build_safe_duckdb_json_path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 // ============================================================================
 // AST DATA STRUCTURES
@@ -286,8 +288,19 @@ pub struct QueryExpCompiler;
 impl QueryExpCompiler {
     /// Compiles a QueryRep AST into an executable DuckDB SQL statement
     pub fn compile(rep: &QueryRep, offset: Option<i64>, limit: Option<i64>) -> Result<String, String> {
+        Self::compile_with_schema(rep, None, offset, limit)
+    }
+
+    /// Compiles a QueryRep AST into an executable DuckDB SQL statement using schema metadata
+    /// to resolve virtual dotted JSON sub-paths (e.g., `payload_json.TargetUserSid`).
+    pub fn compile_with_schema(
+        rep: &QueryRep,
+        schema_cols: Option<&HashMap<String, String>>,
+        offset: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<String, String> {
         let mut depth = 0;
-        let base_sql = Self::compile_rec(rep, &mut depth)?;
+        let base_sql = Self::compile_rec_with_schema(rep, &mut depth, schema_cols)?;
         let mut sql = base_sql;
 
         if let Some(lim) = limit {
@@ -302,8 +315,16 @@ impl QueryExpCompiler {
 
     /// Compiles a QueryRep AST into a row count SQL statement
     pub fn compile_count(rep: &QueryRep) -> Result<String, String> {
+        Self::compile_count_with_schema(rep, None)
+    }
+
+    /// Compiles a QueryRep AST into a row count SQL statement with optional schema metadata
+    pub fn compile_count_with_schema(
+        rep: &QueryRep,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
         let mut depth = 0;
-        let sub_sql = Self::compile_rec(rep, &mut depth)?;
+        let sub_sql = Self::compile_rec_with_schema(rep, &mut depth, schema_cols)?;
         Ok(format!("SELECT COUNT(*) AS \"rowCount\" FROM ({}) AS _count_sub", sub_sql))
     }
 
@@ -415,7 +436,11 @@ impl QueryExpCompiler {
         }
     }
 
-    fn compile_rec(rep: &QueryRep, depth: &mut usize) -> Result<String, String> {
+    fn compile_rec_with_schema(
+        rep: &QueryRep,
+        depth: &mut usize,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
         *depth += 1;
         let alias = format!("_t{}", *depth);
 
@@ -427,7 +452,7 @@ impl QueryExpCompiler {
                 Ok(format!("SELECT * FROM ({}) AS {}", sql_query.trim().trim_end_matches(';'), alias))
             }
             QueryRep::Project { cols, from } => {
-                let sub = Self::compile_rec(from, depth)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
                 let col_list = if cols.is_empty() {
                     "*".to_string()
                 } else {
@@ -439,8 +464,8 @@ impl QueryExpCompiler {
                 Ok(format!("SELECT {} FROM ({}) AS {}", col_list, sub, alias))
             }
             QueryRep::Filter { fexp, from } => {
-                let sub = Self::compile_rec(from, depth)?;
-                let where_clause = Self::compile_filter(fexp)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
+                let where_clause = Self::compile_filter_with_schema(fexp, schema_cols)?;
                 if where_clause.is_empty() {
                     Ok(format!("SELECT * FROM ({}) AS {}", sub, alias))
                 } else {
@@ -448,7 +473,7 @@ impl QueryExpCompiler {
                 }
             }
             QueryRep::GroupBy { cols, aggs, from } => {
-                let sub = Self::compile_rec(from, depth)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
                 let group_cols = cols
                     .iter()
                     .map(|c| Self::quote_ident(c))
@@ -489,7 +514,7 @@ impl QueryExpCompiler {
                 }
             }
             QueryRep::Sort { keys, from } => {
-                let sub = Self::compile_rec(from, depth)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
                 let order_clauses = keys
                     .iter()
                     .map(|k| match k {
@@ -512,8 +537,8 @@ impl QueryExpCompiler {
                 }
             }
             QueryRep::Extend { col_id, col_exp, opts: _, from } => {
-                let sub = Self::compile_rec(from, depth)?;
-                let exp_sql = Self::compile_val_exp(col_exp)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
+                let (exp_sql, _) = Self::compile_val_exp_with_meta(col_exp, schema_cols)?;
                 Ok(format!(
                     "SELECT *, ({}) AS {} FROM ({}) AS {}",
                     exp_sql,
@@ -523,8 +548,8 @@ impl QueryExpCompiler {
                 ))
             }
             QueryRep::Join { lhs, rhs, on, join_type } => {
-                let lhs_sql = Self::compile_rec(lhs, depth)?;
-                let rhs_sql = Self::compile_rec(rhs, depth)?;
+                let lhs_sql = Self::compile_rec_with_schema(lhs, depth, schema_cols)?;
+                let rhs_sql = Self::compile_rec_with_schema(rhs, depth, schema_cols)?;
                 let jt = join_type.as_deref().unwrap_or("LEFT OUTER JOIN");
                 let on_clause = if on.is_empty() {
                     "1=1".to_string()
@@ -541,12 +566,12 @@ impl QueryExpCompiler {
                 ))
             }
             QueryRep::Concat { from, target } => {
-                let s1 = Self::compile_rec(from, depth)?;
-                let s2 = Self::compile_rec(target, depth)?;
+                let s1 = Self::compile_rec_with_schema(from, depth, schema_cols)?;
+                let s2 = Self::compile_rec_with_schema(target, depth, schema_cols)?;
                 Ok(format!("({}) UNION ALL ({})", s1, s2))
             }
             QueryRep::MapColumns { cmap, from } => {
-                let sub = Self::compile_rec(from, depth)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
                 if let Some(map_obj) = cmap.as_object() {
                     if !map_obj.is_empty() {
                         // DuckDB SELECT * REPLACE/RENAME syntax safely aliases mapped columns
@@ -580,7 +605,7 @@ impl QueryExpCompiler {
                 Ok(sub)
             }
             QueryRep::MapColumnsByIndex { cmap, from } => {
-                let sub = Self::compile_rec(from, depth)?;
+                let sub = Self::compile_rec_with_schema(from, depth, schema_cols)?;
                 if let Some(map_obj) = cmap.as_object() {
                     if !map_obj.is_empty() {
                         // Positional 1-based column aliasing in DuckDB: COLUMNS() / #idx
@@ -659,29 +684,69 @@ impl QueryExpCompiler {
     }
 
     pub fn compile_filter(fexp: &FilterExp) -> Result<String, String> {
+        Self::compile_filter_with_schema(fexp, None)
+    }
+
+    pub fn compile_filter_with_schema(
+        fexp: &FilterExp,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
         match fexp {
             FilterExp::Compound(comp) => {
-                let mut clauses = Vec::new();
+                let mut clauses: Vec<(bool, String)> = Vec::new();
                 for sub in &comp.op_args {
-                    let cl = Self::compile_sub_exp(sub)?;
+                    let cl = Self::compile_sub_exp_with_schema(sub, schema_cols)?;
                     if !cl.is_empty() {
-                        clauses.push(cl);
+                        clauses.push((matches!(sub, SubExp::RawSql(_)), cl));
                     }
                 }
                 if clauses.is_empty() {
                     return Ok(String::new());
                 }
-                let sep = format!(" {} ", comp.op.to_uppercase());
-                Ok(clauses.join(&sep))
+                let op_upper = comp.op.to_uppercase();
+                if op_upper == "NOT" {
+                    let parts = clauses
+                        .into_iter()
+                        .map(|(is_raw_sql, cl)| {
+                            if is_raw_sql {
+                                format!("({})", cl)
+                            } else {
+                                cl
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    return Ok(format!("NOT ({})", parts.join(" AND ")));
+                }
+                if clauses.len() == 1 {
+                    return Ok(clauses.into_iter().next().unwrap().1);
+                }
+                let sep = format!(" {} ", op_upper);
+                let parts = clauses
+                    .into_iter()
+                    .map(|(is_raw_sql, cl)| {
+                        if is_raw_sql {
+                            format!("({})", cl)
+                        } else {
+                            cl
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Ok(parts.join(&sep))
             }
-            FilterExp::Single(sub) => Self::compile_sub_exp(sub),
+            FilterExp::Single(sub) => Self::compile_sub_exp_with_schema(sub, schema_cols),
         }
     }
 
-    fn compile_sub_exp(sub: &SubExp) -> Result<String, String> {
+    fn compile_sub_exp_with_schema(
+        sub: &SubExp,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
         match sub {
             SubExp::NestedFilter(fe) => {
-                let inner = Self::compile_filter(&FilterExp::Compound(fe.clone()))?;
+                let inner = Self::compile_filter_with_schema(
+                    &FilterExp::Compound(fe.clone()),
+                    schema_cols,
+                )?;
                 if inner.is_empty() {
                     Ok(String::new())
                 } else {
@@ -689,8 +754,8 @@ impl QueryExpCompiler {
                 }
             }
             SubExp::BinaryFilter { op, lhs, rhs } => {
-                let l = Self::compile_sub_exp(lhs)?;
-                let r = Self::compile_sub_exp(rhs)?;
+                let l = Self::compile_sub_exp_with_schema(lhs, schema_cols)?;
+                let r = Self::compile_sub_exp_with_schema(rhs, schema_cols)?;
                 if l.is_empty() {
                     Ok(r)
                 } else if r.is_empty() {
@@ -700,16 +765,18 @@ impl QueryExpCompiler {
                 }
             }
             SubExp::UnaryNot { lhs, .. } => {
-                let l = Self::compile_sub_exp(lhs)?;
+                let l = Self::compile_sub_exp_with_schema(lhs, schema_cols)?;
                 if l.is_empty() {
                     Ok(String::new())
                 } else {
                     Ok(format!("NOT ({})", l))
                 }
             }
-            SubExp::BinRel(br) => Self::compile_bin_rel(&br.op, &br.lhs, &br.rhs),
+            SubExp::BinRel(br) => {
+                Self::compile_bin_rel_with_schema(&br.op, &br.lhs, &br.rhs, schema_cols)
+            }
             SubExp::UnaryRel(ur) => {
-                let arg = Self::compile_val_exp(&ur.arg)?;
+                let (arg, _) = Self::compile_val_exp_with_meta(&ur.arg, schema_cols)?;
                 match ur.op.to_uppercase().as_str() {
                     "ISNULL" => Ok(format!("{} IS NULL", arg)),
                     "NOTNULL" | "NOTISNULL" => Ok(format!("{} IS NOT NULL", arg)),
@@ -754,19 +821,25 @@ impl QueryExpCompiler {
                             .map_err(|e| format!("Failed to parse shorthand {} rhs: {}", op_up, e))?,
                         None => return Err(format!("Missing rhs in binary {} filter", op_up)),
                     };
-                    return Self::compile_sub_exp(&SubExp::BinaryFilter {
-                        op: op_up,
-                        lhs: Box::new(lhs_sub),
-                        rhs: Box::new(rhs_sub),
-                    });
+                    return Self::compile_sub_exp_with_schema(
+                        &SubExp::BinaryFilter {
+                            op: op_up,
+                            lhs: Box::new(lhs_sub),
+                            rhs: Box::new(rhs_sub),
+                        },
+                        schema_cols,
+                    );
                 }
                 if op_up == "NOT" {
                     let lhs_sub: SubExp = serde_json::from_value(sh.lhs.clone())
                         .map_err(|e| format!("Failed to parse shorthand NOT lhs: {}", e))?;
-                    return Self::compile_sub_exp(&SubExp::UnaryNot {
-                        op: "NOT".to_string(),
-                        lhs: Box::new(lhs_sub),
-                    });
+                    return Self::compile_sub_exp_with_schema(
+                        &SubExp::UnaryNot {
+                            op: "NOT".to_string(),
+                            lhs: Box::new(lhs_sub),
+                        },
+                        schema_cols,
+                    );
                 }
                 let lhs_exp = match &sh.lhs {
                     Value::String(s) => ValExp::Typed(TypedValExp::ColRef {
@@ -779,14 +852,27 @@ impl QueryExpCompiler {
                     Some(v) => ValExp::Literal(v.clone()),
                     None => ValExp::Literal(Value::Null),
                 };
-                Self::compile_bin_rel(&sh.op, &lhs_exp, &rhs_exp)
+                Self::compile_bin_rel_with_schema(&sh.op, &lhs_exp, &rhs_exp, schema_cols)
             }
         }
     }
 
-    fn compile_bin_rel(op: &str, lhs: &ValExp, rhs: &ValExp) -> Result<String, String> {
+    fn extract_scalar_literal(vexp: &ValExp) -> Option<&Value> {
+        match vexp {
+            ValExp::Literal(v) => Some(v),
+            ValExp::Typed(TypedValExp::ConstVal { val }) => Some(val),
+            _ => None,
+        }
+    }
+
+    fn compile_bin_rel_with_schema(
+        op: &str,
+        lhs: &ValExp,
+        rhs: &ValExp,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
         let op_up = op.to_uppercase();
-        let lhs_sql = Self::compile_val_exp(lhs)?;
+        let (lhs_sql, lhs_is_json) = Self::compile_val_exp_with_meta(lhs, schema_cols)?;
 
         // Extract rhs text for forensic pattern normalization
         let rhs_str = match rhs {
@@ -804,29 +890,57 @@ impl QueryExpCompiler {
             format!("{}::VARCHAR", lhs_sql)
         };
 
+        let rhs_scalar = Self::extract_scalar_literal(rhs);
+        let rhs_json_scalar_sql = if lhs_is_json {
+            match rhs_scalar {
+                Some(Value::Number(n)) => Some(format!("'{}'", n)),
+                Some(Value::Bool(b)) => Some(if *b { "'true'".to_string() } else { "'false'".to_string() }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         match op_up.as_str() {
             "EQ" => {
-                let rhs_sql = Self::compile_val_exp(rhs)?;
                 if has_slashes {
                     let norm_rhs = Self::normalize_path_slashes(rhs_str.unwrap());
                     Ok(format!("{} = '{}'", eff_lhs, norm_rhs.replace('\'', "''")))
                 } else {
+                    let rhs_sql = match rhs_json_scalar_sql {
+                        Some(s) => s,
+                        None => Self::compile_val_exp_with_meta(rhs, schema_cols)?.0,
+                    };
                     Ok(format!("{} = {}", lhs_sql, rhs_sql))
                 }
             }
             "NEQ" => {
-                let rhs_sql = Self::compile_val_exp(rhs)?;
                 if has_slashes {
                     let norm_rhs = Self::normalize_path_slashes(rhs_str.unwrap());
                     Ok(format!("{} != '{}'", eff_lhs, norm_rhs.replace('\'', "''")))
                 } else {
+                    let rhs_sql = match rhs_json_scalar_sql {
+                        Some(s) => s,
+                        None => Self::compile_val_exp_with_meta(rhs, schema_cols)?.0,
+                    };
                     Ok(format!("{} != {}", lhs_sql, rhs_sql))
                 }
             }
-            "GT" => Ok(format!("{} > {}", lhs_sql, Self::compile_val_exp(rhs)?)),
-            "GE" => Ok(format!("{} >= {}", lhs_sql, Self::compile_val_exp(rhs)?)),
-            "LT" => Ok(format!("{} < {}", lhs_sql, Self::compile_val_exp(rhs)?)),
-            "LE" => Ok(format!("{} <= {}", lhs_sql, Self::compile_val_exp(rhs)?)),
+            "GT" | "GE" | "LT" | "LE" => {
+                let cmp_op = match op_up.as_str() {
+                    "GT" => ">",
+                    "GE" => ">=",
+                    "LT" => "<",
+                    _ => "<=",
+                };
+                let rhs_sql = Self::compile_val_exp_with_meta(rhs, schema_cols)?.0;
+                let cmp_lhs = if lhs_is_json && matches!(rhs_scalar, Some(Value::Number(_))) {
+                    format!("TRY_CAST({} AS DOUBLE)", lhs_sql)
+                } else {
+                    lhs_sql
+                };
+                Ok(format!("{} {} {}", cmp_lhs, cmp_op, rhs_sql))
+            }
             "BEGINS" | "STARTSWITH" => {
                 let term = rhs_str.unwrap_or("");
                 let sanitized = Self::escape_ilike_term(term, has_slashes);
@@ -896,13 +1010,21 @@ impl QueryExpCompiler {
                             }
                             Value::Null => "NULL".to_string(),
                             Value::Bool(b) => {
-                                if *b {
+                                if lhs_is_json {
+                                    if *b { "'true'".to_string() } else { "'false'".to_string() }
+                                } else if *b {
                                     "TRUE".to_string()
                                 } else {
                                     "FALSE".to_string()
                                 }
                             }
-                            Value::Number(n) => n.to_string(),
+                            Value::Number(n) => {
+                                if lhs_is_json {
+                                    format!("'{}'", n)
+                                } else {
+                                    n.to_string()
+                                }
+                            }
                             other => other.to_string(),
                         })
                         .collect::<Vec<_>>()
@@ -910,7 +1032,7 @@ impl QueryExpCompiler {
                     let neg = if is_notin { "NOT " } else { "" };
                     Ok(format!("{} {}IN ({})", target_lhs, neg, in_list))
                 } else {
-                    let in_expr = Self::compile_val_exp(rhs)?;
+                    let (in_expr, _) = Self::compile_val_exp_with_meta(rhs, schema_cols)?;
                     if in_expr.trim().is_empty() {
                         if is_notin {
                             Ok("1=1".to_string())
@@ -964,15 +1086,105 @@ impl QueryExpCompiler {
             .replace('\'', "''")
     }
 
-    fn compile_val_exp(vexp: &ValExp) -> Result<String, String> {
+    /// Resolve a `ColRef` name against an optional column-type map.
+    /// When `col_name` does not exist verbatim in `schema_cols`, finds the longest
+    /// dot-delimited prefix present in `schema_cols` and compiles a safe DuckDB
+    /// JSON extraction expression. Returns `(sql_expr, is_json_extracted)`.
+    pub fn resolve_column_sql_expr(
+        col_name: &str,
+        tbl_alias: Option<&str>,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> (String, bool) {
+        let qualify = |ident: &str| -> String {
+            let q = Self::quote_ident(ident);
+            match tbl_alias {
+                Some(alias) => format!("{}.{}", Self::quote_ident(alias), q),
+                None => q,
+            }
+        };
+
+        let Some(cols) = schema_cols else {
+            return (qualify(col_name), false);
+        };
+
+        // Exact literal column always takes precedence over virtual JSON unpacking.
+        if cols.contains_key(col_name) {
+            return (qualify(col_name), false);
+        }
+
+        // Longest prefix before `.` that matches a real schema column.
+        let mut matched: Option<(&str, &str, &str)> = None;
+        for (dot_idx, _) in col_name.match_indices('.').rev() {
+            let prefix = &col_name[..dot_idx];
+            let remainder = &col_name[dot_idx + 1..];
+            if !remainder.is_empty() {
+                if let Some(base_type) = cols.get(prefix) {
+                    matched = Some((prefix, remainder, base_type.as_str()));
+                    break;
+                }
+            }
+        }
+
+        let Some((base_col, remainder, base_type)) = matched else {
+            return (qualify(col_name), false);
+        };
+
+        let q_base = qualify(base_col);
+        let upper_type = base_type.trim().to_ascii_uppercase();
+        let is_struct_like = upper_type.starts_with("STRUCT")
+            || upper_type.starts_with("MAP")
+            || upper_type.starts_with("UNION");
+        let json_src = if is_struct_like {
+            format!("to_json({})", q_base)
+        } else {
+            format!("CAST({} AS VARCHAR)", q_base)
+        };
+
+        let expr = if !remainder.contains('.') {
+            let single_path = build_safe_duckdb_json_path(&[remainder.to_string()]).replace('\'', "''");
+            if is_struct_like {
+                format!("(json_extract_string({}, '{}'))", json_src, single_path)
+            } else {
+                format!(
+                    "(CASE WHEN json_valid({src}) THEN json_extract_string({src}, '{p}') ELSE NULL END)",
+                    src = json_src,
+                    p = single_path
+                )
+            }
+        } else {
+            let segments: Vec<String> = remainder.split('.').map(str::to_string).collect();
+            let nested_path = build_safe_duckdb_json_path(&segments).replace('\'', "''");
+            let flat_path = build_safe_duckdb_json_path(&[remainder.to_string()]).replace('\'', "''");
+            if is_struct_like {
+                format!(
+                    "(COALESCE(json_extract_string({}, '{}'), json_extract_string({}, '{}')))",
+                    json_src, nested_path, json_src, flat_path
+                )
+            } else {
+                format!(
+                    "(CASE WHEN json_valid({src}) THEN COALESCE(json_extract_string({src}, '{pn}'), json_extract_string({src}, '{pf}')) ELSE NULL END)",
+                    src = json_src,
+                    pn = nested_path,
+                    pf = flat_path
+                )
+            }
+        };
+
+        (expr, true)
+    }
+
+    fn compile_val_exp_with_meta(
+        vexp: &ValExp,
+        schema_cols: Option<&HashMap<String, String>>,
+    ) -> Result<(String, bool), String> {
         match vexp {
-            ValExp::Literal(val) => match val {
-                Value::Null => Ok("NULL".to_string()),
-                Value::Bool(b) => Ok(if *b { "TRUE".to_string() } else { "FALSE".to_string() }),
-                Value::Number(n) => Ok(n.to_string()),
-                Value::String(s) => Ok(format!("'{}'", s.replace('\'', "''"))),
-                Value::Array(arr) => {
-                    let items = arr
+            ValExp::Literal(val) => {
+                let s = match val {
+                    Value::Null => "NULL".to_string(),
+                    Value::Bool(b) => if *b { "TRUE".to_string() } else { "FALSE".to_string() },
+                    Value::Number(n) => n.to_string(),
+                    Value::String(s) => format!("'{}'", s.replace('\'', "''")),
+                    Value::Array(arr) => arr
                         .iter()
                         .map(|v| match v {
                             Value::String(s) => format!("'{}'", s.replace('\'', "''")),
@@ -982,37 +1194,35 @@ impl QueryExpCompiler {
                             other => other.to_string(),
                         })
                         .collect::<Vec<_>>()
-                        .join(", ");
-                    Ok(items)
-                }
-                Value::Object(_) => Ok(format!("'{}'", val.to_string().replace('\'', "''"))),
-            },
+                        .join(", "),
+                    Value::Object(_) => format!("'{}'", val.to_string().replace('\'', "''")),
+                };
+                Ok((s, false))
+            }
             ValExp::Typed(typed) => match typed {
                 TypedValExp::ColRef { col_name, tbl_alias } => {
-                    let q_col = Self::quote_ident(col_name);
-                    match tbl_alias {
-                        Some(alias) => Ok(format!("{}.{}", Self::quote_ident(alias), q_col)),
-                        None => Ok(q_col),
-                    }
+                    Ok(Self::resolve_column_sql_expr(col_name, tbl_alias.as_deref(), schema_cols))
                 }
-                TypedValExp::ConstVal { val } => Self::compile_val_exp(&ValExp::Literal(val.clone())),
+                TypedValExp::ConstVal { val } => {
+                    Self::compile_val_exp_with_meta(&ValExp::Literal(val.clone()), schema_cols)
+                }
                 TypedValExp::BinValExp { op, lhs, rhs } => {
-                    let l = Self::compile_val_exp(lhs)?;
-                    let r = Self::compile_val_exp(rhs)?;
-                    Ok(format!("({} {} {})", l, op, r))
+                    let (l, _) = Self::compile_val_exp_with_meta(lhs, schema_cols)?;
+                    let (r, _) = Self::compile_val_exp_with_meta(rhs, schema_cols)?;
+                    Ok((format!("({} {} {})", l, op, r), false))
                 }
                 TypedValExp::UnaryValExp { op, arg } => {
-                    let a = Self::compile_val_exp(arg)?;
-                    Ok(format!("{}({})", op, a))
+                    let (a, _) = Self::compile_val_exp_with_meta(arg, schema_cols)?;
+                    Ok((format!("{}({})", op, a), false))
                 }
                 TypedValExp::AsString { val_exp } => {
-                    let a = Self::compile_val_exp(val_exp)?;
-                    Ok(format!("CAST({} AS VARCHAR)", a))
+                    let (a, _) = Self::compile_val_exp_with_meta(val_exp, schema_cols)?;
+                    Ok((format!("CAST({} AS VARCHAR)", a), false))
                 }
                 TypedValExp::CastExp { sub_exp, as_type } => {
-                    let a = Self::compile_val_exp(sub_exp)?;
+                    let (a, _) = Self::compile_val_exp_with_meta(sub_exp, schema_cols)?;
                     let t_str = as_type.as_str().unwrap_or("VARCHAR");
-                    Ok(format!("CAST({} AS {})", a, t_str))
+                    Ok((format!("CAST({} AS {})", a, t_str), false))
                 }
             },
         }
@@ -1026,6 +1236,7 @@ impl QueryExpCompiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn test_project_after_filter_and_sort_with_hidden_filter_column_on_duckdb() {
@@ -1147,5 +1358,352 @@ mod tests {
                 safe_fn
             );
         }
+    }
+
+    fn mk_col_filter(col: &str, op: &str, val: Value) -> FilterExp {
+        FilterExp::Single(SubExp::BinRel(BinRelExp {
+            exp_type: "BinRelExp".to_string(),
+            op: op.to_string(),
+            lhs: ValExp::Typed(TypedValExp::ColRef {
+                col_name: col.to_string(),
+                tbl_alias: None,
+            }),
+            rhs: ValExp::Typed(TypedValExp::ConstVal { val }),
+        }))
+    }
+
+    #[test]
+    fn test_json_subkey_filter_with_dirty_rows_on_duckdb() {
+        let mut schema_cols = HashMap::new();
+        schema_cols.insert("id".to_string(), "INTEGER".to_string());
+        schema_cols.insert("payload_json".to_string(), "VARCHAR".to_string());
+
+        let fexp = mk_col_filter(
+            "payload_json.TargetUserSid",
+            "EQ",
+            Value::String("S-1-0-0".to_string()),
+        );
+        let query = QueryRep::Filter {
+            fexp,
+            from: Box::new(QueryRep::Table {
+                table_name: "evtx_events".to_string(),
+            }),
+        };
+
+        let sql = QueryExpCompiler::compile_with_schema(&query, Some(&schema_cols), None, None)
+            .expect("compile JSON subkey filter");
+        assert!(sql.contains("json_valid"), "SQL must guard invalid/empty JSON: {}", sql);
+        assert!(
+            sql.contains("json_extract_string"),
+            "SQL must extract JSON key: {}",
+            sql
+        );
+
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE evtx_events (id INTEGER, payload_json VARCHAR);
+             INSERT INTO evtx_events VALUES
+               (1, '{\"TargetUserSid\":\"S-1-0-0\",\"TargetUserName\":\"SYSTEM\"}'),
+               (2, ''),
+               (3, NULL),
+               (4, '{malformed-json'),
+               (5, '{\"TargetUserSid\":\"S-1-5-18\"}');",
+        )
+        .expect("seed table");
+
+        let count_sql = QueryExpCompiler::compile_count_with_schema(&query, Some(&schema_cols))
+            .expect("compile count");
+        let count: i64 = conn
+            .query_row(&count_sql, [], |r| r.get(0))
+            .expect("count query must succeed");
+        assert_eq!(count, 1);
+
+        let id: i32 = conn
+            .query_row(&sql, [], |r| r.get(0))
+            .expect("filter query must return row 1");
+        assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn test_exact_dotted_column_wins_over_virtual_json_prefix() {
+        let mut schema_cols = HashMap::new();
+        schema_cols.insert("user".to_string(), "VARCHAR".to_string());
+        schema_cols.insert("user.name".to_string(), "VARCHAR".to_string());
+
+        let (sql_expr, is_json) =
+            QueryExpCompiler::resolve_column_sql_expr("user.name", None, Some(&schema_cols));
+        assert!(!is_json, "exact dotted column must not use JSON extraction");
+        assert_eq!(sql_expr, "\"user.name\"");
+    }
+
+    #[test]
+    fn test_json_numeric_and_bool_eq_in_and_gt_comparisons_on_duckdb() {
+        let mut schema_cols = HashMap::new();
+        schema_cols.insert("id".to_string(), "INTEGER".to_string());
+        schema_cols.insert("payload_json".to_string(), "VARCHAR".to_string());
+
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE logs (id INTEGER, payload_json VARCHAR);
+             INSERT INTO logs VALUES
+               (1, '{\"Port\":443,\"Ok\":true}'),
+               (2, '{\"Port\":\"unknown\",\"Ok\":false}'),
+               (3, '');",
+        )
+        .expect("seed logs");
+
+        // EQ numeric against dirty non-numeric row
+        let eq_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Port", "EQ", json!(443)),
+            from: Box::new(QueryRep::Table {
+                table_name: "logs".to_string(),
+            }),
+        };
+        let eq_sql = QueryExpCompiler::compile_count_with_schema(&eq_q, Some(&schema_cols))
+            .expect("compile numeric EQ");
+        let eq_cnt: i64 = conn.query_row(&eq_sql, [], |r| r.get(0)).expect("execute numeric EQ");
+        assert_eq!(eq_cnt, 1);
+
+        // IN mixed array against dirty row
+        let in_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Port", "IN", json!([80, 443])),
+            from: Box::new(QueryRep::Table {
+                table_name: "logs".to_string(),
+            }),
+        };
+        let in_sql = QueryExpCompiler::compile_count_with_schema(&in_q, Some(&schema_cols))
+            .expect("compile IN");
+        let in_cnt: i64 = conn.query_row(&in_sql, [], |r| r.get(0)).expect("execute IN");
+        assert_eq!(in_cnt, 1);
+
+        // GT numeric uses TRY_CAST
+        let gt_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Port", "GT", json!(100)),
+            from: Box::new(QueryRep::Table {
+                table_name: "logs".to_string(),
+            }),
+        };
+        let gt_sql = QueryExpCompiler::compile_count_with_schema(&gt_q, Some(&schema_cols))
+            .expect("compile GT");
+        let gt_cnt: i64 = conn.query_row(&gt_sql, [], |r| r.get(0)).expect("execute GT");
+        assert_eq!(gt_cnt, 1);
+
+        // Bool EQ
+        let bool_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Ok", "EQ", Value::Bool(true)),
+            from: Box::new(QueryRep::Table {
+                table_name: "logs".to_string(),
+            }),
+        };
+        let bool_sql = QueryExpCompiler::compile_count_with_schema(&bool_q, Some(&schema_cols))
+            .expect("compile bool EQ");
+        let bool_cnt: i64 = conn
+            .query_row(&bool_sql, [], |r| r.get(0))
+            .expect("execute bool EQ");
+        assert_eq!(bool_cnt, 1);
+    }
+
+    #[test]
+    fn test_json_nested_and_flat_dotted_paths_slashes_and_isnull_on_duckdb() {
+        let mut schema_cols = HashMap::new();
+        schema_cols.insert("id".to_string(), "INTEGER".to_string());
+        schema_cols.insert("payload_json".to_string(), "VARCHAR".to_string());
+
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE paths (id INTEGER, payload_json VARCHAR);
+             INSERT INTO paths VALUES
+               (1, '{\"Actor\":{\"Name\":\"alice\"},\"Image\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}'),
+               (2, '{\"Actor.Name\":\"bob\"}'),
+               (3, '{}');",
+        )
+        .expect("seed paths");
+
+        // Nested object
+        let nested_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Actor.Name", "EQ", json!("alice")),
+            from: Box::new(QueryRep::Table {
+                table_name: "paths".to_string(),
+            }),
+        };
+        let nested_sql =
+            QueryExpCompiler::compile_with_schema(&nested_q, Some(&schema_cols), None, None)
+                .expect("compile nested");
+        let id1: i32 = conn.query_row(&nested_sql, [], |r| r.get(0)).expect("run nested");
+        assert_eq!(id1, 1);
+
+        // Flat dotted key fallback
+        let flat_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Actor.Name", "EQ", json!("bob")),
+            from: Box::new(QueryRep::Table {
+                table_name: "paths".to_string(),
+            }),
+        };
+        let flat_sql =
+            QueryExpCompiler::compile_with_schema(&flat_q, Some(&schema_cols), None, None)
+                .expect("compile flat dotted key");
+        let id2: i32 = conn.query_row(&flat_sql, [], |r| r.get(0)).expect("run flat");
+        assert_eq!(id2, 2);
+
+        // Windows slash normalization + CONTAINS
+        let slash_q = QueryRep::Filter {
+            fexp: mk_col_filter("payload_json.Image", "CONTAINS", json!("Windows\\System32")),
+            from: Box::new(QueryRep::Table {
+                table_name: "paths".to_string(),
+            }),
+        };
+        let slash_sql =
+            QueryExpCompiler::compile_with_schema(&slash_q, Some(&schema_cols), None, None)
+                .expect("compile slash contains");
+        let id_slash: i32 = conn.query_row(&slash_sql, [], |r| r.get(0)).expect("run slash");
+        assert_eq!(id_slash, 1);
+
+        // ISNULL / NOTNULL
+        let isnull_f = FilterExp::Single(SubExp::UnaryRel(UnaryRelExp {
+            exp_type: "UnaryRelExp".to_string(),
+            op: "ISNULL".to_string(),
+            arg: ValExp::Typed(TypedValExp::ColRef {
+                col_name: "payload_json.Image".to_string(),
+                tbl_alias: None,
+            }),
+        }));
+        let isnull_q = QueryRep::Filter {
+            fexp: isnull_f,
+            from: Box::new(QueryRep::Table {
+                table_name: "paths".to_string(),
+            }),
+        };
+        let isnull_cnt_sql =
+            QueryExpCompiler::compile_count_with_schema(&isnull_q, Some(&schema_cols))
+                .expect("compile isnull");
+        let isnull_cnt: i64 = conn
+            .query_row(&isnull_cnt_sql, [], |r| r.get(0))
+            .expect("run isnull");
+        assert_eq!(isnull_cnt, 2);
+    }
+
+    #[test]
+    fn test_struct_column_subkey_uses_to_json_on_duckdb() {
+        let mut schema_cols = HashMap::new();
+        schema_cols.insert("id".to_string(), "INTEGER".to_string());
+        schema_cols.insert("meta".to_string(), "STRUCT(host VARCHAR, pid INTEGER)".to_string());
+
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE events (id INTEGER, meta STRUCT(host VARCHAR, pid INTEGER));
+             INSERT INTO events VALUES
+               (1, {'host': 'srv1', 'pid': 100}),
+               (2, {'host': 'srv2', 'pid': 200});",
+        )
+        .expect("seed struct table");
+
+        let q = QueryRep::Filter {
+            fexp: mk_col_filter("meta.host", "EQ", json!("srv1")),
+            from: Box::new(QueryRep::Table {
+                table_name: "events".to_string(),
+            }),
+        };
+        let sql = QueryExpCompiler::compile_with_schema(&q, Some(&schema_cols), None, None)
+            .expect("compile struct filter");
+        assert!(sql.contains("to_json"), "STRUCT must convert via to_json: {}", sql);
+        let id: i32 = conn.query_row(&sql, [], |r| r.get(0)).expect("run struct filter");
+        assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn test_raw_sql_rel_exp_parenthesized_only_when_compound() {
+        let raw_block = SubExp::RawSql(RawSqlRelExp {
+            exp_type: "RawSqlRelExp".to_string(),
+            sql_predicate: "\"EventID\" = 1 OR \"EventID\" = 4688".to_string(),
+        });
+        let single_f = FilterExp::Compound(CompoundFilterExp {
+            op: "AND".to_string(),
+            op_args: vec![raw_block.clone()],
+        });
+        let single_sql = QueryExpCompiler::compile_filter(&single_f).expect("compile single raw");
+        assert_eq!(single_sql, "\"EventID\" = 1 OR \"EventID\" = 4688");
+
+        let bin_rel = SubExp::BinRel(BinRelExp {
+            exp_type: "BinRelExp".to_string(),
+            op: "EQ".to_string(),
+            lhs: ValExp::Typed(TypedValExp::ColRef {
+                col_name: "Host".to_string(),
+                tbl_alias: None,
+            }),
+            rhs: ValExp::Typed(TypedValExp::ConstVal {
+                val: json!("srv1"),
+            }),
+        });
+        let multi_f = FilterExp::Compound(CompoundFilterExp {
+            op: "AND".to_string(),
+            op_args: vec![bin_rel, raw_block],
+        });
+        let multi_sql = QueryExpCompiler::compile_filter(&multi_f).expect("compile multi raw");
+        assert_eq!(
+            multi_sql,
+            "\"Host\" = 'srv1' AND (\"EventID\" = 1 OR \"EventID\" = 4688)"
+        );
+    }
+
+    #[test]
+    fn test_compound_not_filter_compilation() {
+        let port_445 = SubExp::BinRel(BinRelExp {
+            exp_type: "BinRelExp".to_string(),
+            op: "EQ".to_string(),
+            lhs: ValExp::Typed(TypedValExp::ColRef {
+                col_name: "DestinationPort".to_string(),
+                tbl_alias: None,
+            }),
+            rhs: ValExp::Typed(TypedValExp::ConstVal { val: json!(445) }),
+        });
+        let port_139 = SubExp::BinRel(BinRelExp {
+            exp_type: "BinRelExp".to_string(),
+            op: "EQ".to_string(),
+            lhs: ValExp::Typed(TypedValExp::ColRef {
+                col_name: "DestinationPort".to_string(),
+                tbl_alias: None,
+            }),
+            rhs: ValExp::Typed(TypedValExp::ConstVal { val: json!(139) }),
+        });
+        let raw_exc = SubExp::RawSql(RawSqlRelExp {
+            exp_type: "RawSqlRelExp".to_string(),
+            sql_predicate: "\"Host\" = 'dc01'".to_string(),
+        });
+
+        let single_not = FilterExp::Compound(CompoundFilterExp {
+            op: "NOT".to_string(),
+            op_args: vec![raw_exc.clone()],
+        });
+        assert_eq!(
+            QueryExpCompiler::compile_filter(&single_not).expect("single NOT"),
+            "NOT ((\"Host\" = 'dc01'))"
+        );
+
+        let multi_not = FilterExp::Compound(CompoundFilterExp {
+            op: "NOT".to_string(),
+            op_args: vec![port_445.clone(), port_139.clone()],
+        });
+        assert_eq!(
+            QueryExpCompiler::compile_filter(&multi_not).expect("multi NOT"),
+            "NOT (\"DestinationPort\" = 445 AND \"DestinationPort\" = 139)"
+        );
+
+        let nested = FilterExp::Compound(CompoundFilterExp {
+            op: "AND".to_string(),
+            op_args: vec![
+                SubExp::NestedFilter(CompoundFilterExp {
+                    op: "NOT".to_string(),
+                    op_args: vec![raw_exc],
+                }),
+                SubExp::NestedFilter(CompoundFilterExp {
+                    op: "OR".to_string(),
+                    op_args: vec![port_445, port_139],
+                }),
+            ],
+        });
+        assert_eq!(
+            QueryExpCompiler::compile_filter(&nested).expect("nested AND -> NOT + OR"),
+            "(NOT ((\"Host\" = 'dc01'))) AND (\"DestinationPort\" = 445 OR \"DestinationPort\" = 139)"
+        );
     }
 }

@@ -12,6 +12,239 @@ export interface FilterPreset {
 }
 
 export const FILTER_PRESETS_STORAGE_KEY = "pulex-saved-filter-presets";
+export const QUERY_BLOCK_DRAG_MIME = "application/pulex-query-block";
+export const QUERY_BLOCK_POINTER_MOVE_EVENT = "pulex:query-block-pointer-move";
+export const QUERY_BLOCK_POINTER_DROP_EVENT = "pulex:query-block-pointer-drop";
+export const QUERY_BLOCK_POINTER_CANCEL_EVENT = "pulex:query-block-pointer-cancel";
+
+export interface DraggedQueryBlockPayload {
+  id: string;
+  name: string;
+  sql: string;
+  description?: string;
+  tags?: string[];
+  requiredColumns?: string[];
+  isBuiltIn?: boolean;
+}
+
+export interface QueryBlockPointerDragDetail {
+  block: DraggedQueryBlockPayload;
+  clientX: number;
+  clientY: number;
+}
+
+const filterPresetListeners = new Set<() => void>();
+
+function notifyFilterPresetListeners(): void {
+  for (const listener of filterPresetListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function subscribeFilterPresets(listener: () => void): () => void {
+  filterPresetListeners.add(listener);
+  return () => {
+    filterPresetListeners.delete(listener);
+  };
+}
+
+let activeDraggedQueryBlock: DraggedQueryBlockPayload | null = null;
+const draggedQueryBlockListeners = new Set<
+  (payload: DraggedQueryBlockPayload | null) => void
+>();
+
+export function setActiveDraggedQueryBlock(
+  payload: DraggedQueryBlockPayload | null
+): void {
+  activeDraggedQueryBlock = payload;
+  for (const listener of draggedQueryBlockListeners) {
+    try {
+      listener(activeDraggedQueryBlock);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function getActiveDraggedQueryBlock(): DraggedQueryBlockPayload | null {
+  return activeDraggedQueryBlock;
+}
+
+export function subscribeDraggedQueryBlock(
+  listener: (payload: DraggedQueryBlockPayload | null) => void
+): () => void {
+  draggedQueryBlockListeners.add(listener);
+  return () => {
+    draggedQueryBlockListeners.delete(listener);
+  };
+}
+
+export function serializeQueryBlockDragPayload(
+  preset: Pick<
+    FilterPreset,
+    "id" | "name" | "sql" | "description" | "tags" | "requiredColumns" | "isBuiltIn"
+  >
+): string {
+  const payload: DraggedQueryBlockPayload = {
+    id: preset.id,
+    name: preset.name,
+    sql: preset.sql,
+    description: preset.description,
+    tags: preset.tags,
+    requiredColumns: preset.requiredColumns,
+    isBuiltIn: preset.isBuiltIn,
+  };
+  return JSON.stringify(payload);
+}
+
+export function parseQueryBlockDragPayload(
+  raw: string | null | undefined
+): DraggedQueryBlockPayload | null {
+  if (!raw || typeof raw !== "string") {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.sql !== "string" ||
+      !parsed.sql.trim()
+    ) {
+      return null;
+    }
+    return {
+      id: typeof parsed.id === "string" && parsed.id ? parsed.id : `block-${Date.now()}`,
+      name:
+        typeof parsed.name === "string" && parsed.name.trim()
+          ? parsed.name.trim()
+          : suggestPresetNameFromSql(parsed.sql),
+      sql: parsed.sql.trim(),
+      description:
+        typeof parsed.description === "string" ? parsed.description : undefined,
+      tags: Array.isArray(parsed.tags) ? parsed.tags.map(String) : undefined,
+      requiredColumns: Array.isArray(parsed.requiredColumns)
+        ? parsed.requiredColumns.map(String)
+        : undefined,
+      isBuiltIn: Boolean(parsed.isBuiltIn),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function validateQueryBlockSql(sql: string): string | null {
+  const text = (sql || "").trim();
+  if (!text) {
+    return "Enter a SQL WHERE predicate.";
+  }
+  if (/^where\s+/i.test(text)) {
+    return 'Omit the leading "WHERE" keyword; enter only the predicate condition.';
+  }
+  let singleQuotes = 0;
+  let parenBalance = 0;
+  let inSingleQuote = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'") {
+      if (inSingleQuote && text[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      singleQuotes++;
+    } else if (!inSingleQuote) {
+      if (ch === "(") parenBalance++;
+      else if (ch === ")") parenBalance--;
+      if (parenBalance < 0) {
+        return "Unexpected closing parenthesis ')' in SQL predicate.";
+      }
+    }
+  }
+  if (singleQuotes % 2 !== 0) {
+    return "Unclosed string literal (missing closing single quote).";
+  }
+  if (parenBalance > 0) {
+    return "Unclosed parenthesis '(' in SQL predicate.";
+  }
+  return null;
+}
+
+function hasTopLevelLogicalOp(sql: string, targetOp: "AND" | "OR"): boolean {
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let parenDepth = 0;
+  const upper = sql.toUpperCase();
+  const opLen = targetOp.length;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && !inDoubleQuote) {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (ch === '"' && !inSingleQuote) {
+      if (inDoubleQuote && sql[i + 1] === '"') {
+        i++;
+        continue;
+      }
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (inSingleQuote || inDoubleQuote) {
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth--;
+      continue;
+    }
+    if (parenDepth === 0 && upper.startsWith(targetOp, i)) {
+      const prevCh = i > 0 ? sql[i - 1] : " ";
+      const nextCh = i + opLen < sql.length ? sql[i + opLen] : " ";
+      const prevBoundary = i === 0 || !/[A-Za-z0-9_$]/.test(prevCh);
+      const nextBoundary = i + opLen >= sql.length || !/[A-Za-z0-9_$]/.test(nextCh);
+      if (prevBoundary && nextBoundary) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function combineRawSqlWithBlock(
+  existingSql: string,
+  blockSql: string,
+  joinOp: "AND" | "OR" = "AND"
+): string {
+  const cleanExisting = (existingSql || "").trim();
+  const cleanBlock = (blockSql || "").trim();
+  if (!cleanExisting) return cleanBlock;
+  if (!cleanBlock) return cleanExisting;
+
+  const lhs =
+    joinOp === "AND" && hasTopLevelLogicalOp(cleanExisting, "OR")
+      ? `(${cleanExisting})`
+      : cleanExisting;
+  const rhs =
+    hasTopLevelLogicalOp(cleanBlock, "AND") ||
+    hasTopLevelLogicalOp(cleanBlock, "OR")
+      ? `(${cleanBlock})`
+      : cleanBlock;
+
+  return `${lhs}\n${joinOp} ${rhs}`;
+}
 
 export const BUILTIN_DFIR_PRESETS: ReadonlyArray<FilterPreset> = [
   {
@@ -241,6 +474,7 @@ export function saveUserFilterPreset(input: {
       ? [...existing.slice(0, idx), nextPreset, ...existing.slice(idx + 1)]
       : [nextPreset, ...existing];
   persistUserFilterPresets(updated);
+  notifyFilterPresetListeners();
   return nextPreset;
 }
 
@@ -248,6 +482,7 @@ export function deleteUserFilterPreset(id: string): FilterPreset[] {
   const existing = loadUserFilterPresets();
   const next = existing.filter((p) => p.id !== id);
   persistUserFilterPresets(next);
+  notifyFilterPresetListeners();
   return next;
 }
 

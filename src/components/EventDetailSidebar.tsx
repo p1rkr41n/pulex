@@ -93,6 +93,18 @@ const EMPTY_FORENSIC_CAPS: ForensicCapabilities = {
 const isEmptyFieldValue = (val: any): boolean =>
   val === null || val === undefined || val === "";
 
+const formatDetailVal = (val: any): string => {
+  if (val === null || val === undefined) return "null";
+  if (typeof val === "object") {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+  return String(val);
+};
+
 const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
   schema,
   rowData,
@@ -234,7 +246,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
     (cid: string, value: any, displayName: string) => {
       onAddFilter?.(cid, value, displayName, "EQ");
       setAddedFilterState({ cid, op: "EQ" });
-      setLiveStatus(`Added filter ${displayName} equals ${value === null || value === undefined ? "null" : String(value)}`);
+      setLiveStatus(`Added filter ${displayName} equals ${formatDetailVal(value)}`);
       setTimeout(() => {
         setAddedFilterState((prev) =>
           prev && prev.cid === cid && prev.op === "EQ" ? null : prev
@@ -254,7 +266,7 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
         onAddFilter?.(cid, value, displayName, "NEQ");
       }
       setAddedFilterState({ cid, op: "NEQ" });
-      setLiveStatus(`Added filter ${displayName} not equals ${value === null || value === undefined ? "null" : String(value)}`);
+      setLiveStatus(`Added filter ${displayName} not equals ${formatDetailVal(value)}`);
       setTimeout(() => {
         setAddedFilterState((prev) =>
           prev && prev.cid === cid && prev.op === "NEQ" ? null : prev
@@ -948,23 +960,19 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                                 entry.displayName
                               )
                             }
-                            aria-label={`Filter ${entry.displayName} equals ${
-                              entry.value === null || entry.value === undefined
-                                ? "null"
-                                : String(entry.value)
-                            }`}
+                            aria-label={`Filter ${entry.displayName} equals ${formatDetailVal(entry.value)}`}
                             title={
                               addedFilterState?.cid === entry.cid &&
                               addedFilterState.op === "EQ"
                                 ? `Added filter == value: ${entry.displayName} = ${
                                     entry.value === null
                                       ? "NULL"
-                                      : String(entry.value)
+                                      : formatDetailVal(entry.value)
                                   }`
                                 : `Filter == value: ${entry.displayName} = ${
                                     entry.value === null
                                       ? "NULL"
-                                      : String(entry.value)
+                                      : formatDetailVal(entry.value)
                                   }`
                             }
                           >
@@ -993,23 +1001,19 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
                                 entry.displayName
                               )
                             }
-                            aria-label={`Filter ${entry.displayName} not equals ${
-                              entry.value === null || entry.value === undefined
-                                ? "null"
-                                : String(entry.value)
-                            }`}
+                            aria-label={`Filter ${entry.displayName} not equals ${formatDetailVal(entry.value)}`}
                             title={
                               addedFilterState?.cid === entry.cid &&
                               addedFilterState.op === "NEQ"
                                 ? `Added filter != value: ${entry.displayName} != ${
                                     entry.value === null
                                       ? "NULL"
-                                      : String(entry.value)
+                                      : formatDetailVal(entry.value)
                                   }`
                                 : `Filter != value: ${entry.displayName} != ${
                                     entry.value === null
                                       ? "NULL"
-                                      : String(entry.value)
+                                      : formatDetailVal(entry.value)
                                   }`
                             }
                           >

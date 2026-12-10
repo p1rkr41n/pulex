@@ -11,6 +11,7 @@ export type FocusZone =
   | "projects"
   | "pivot"
   | "parse"
+  | "queries"
   | "settings"
   | "filter"
   | "detail";
@@ -47,6 +48,7 @@ export const ZONE_LABELS: Record<FocusZone, string> = {
   projects: "PROJECTS",
   pivot: "PIVOT",
   parse: "PARSE",
+  queries: "QUERIES",
   settings: "SETTINGS",
   filter: "FILTER",
   detail: "DETAIL",
@@ -55,8 +57,9 @@ export const ZONE_LABELS: Record<FocusZone, string> = {
 export const ZONE_CONTEXT_HINTS: Record<FocusZone, string> = {
   grid: "j/k move · ↵ detail · p parse · / filter",
   projects: "j/k nav · n new · r refresh · s search",
-  pivot: "h/g opts · a/u cols · ←/→ tabs",
+  pivot: "s search · a/u cols",
   parse: "v/g mode · t test · r reset · Ctrl+↵ apply",
+  queries: "s search · n new · ↵ add · Esc close",
   settings: "←/→ tabs · t theme · b badges · q quit",
   filter: "v/s mode · a rule · c clear · Ctrl+↵ apply",
   detail: "/ filter · y copy · e empty · Esc close",
@@ -620,6 +623,7 @@ export function getZoneColorGroup(zone: FocusZone): FunctionalColorGroup {
       return "data";
     case "pivot":
     case "parse":
+    case "queries":
     case "filter":
       return "transform";
     case "settings":
@@ -894,6 +898,7 @@ const VALID_ZONES = new Set<FocusZone>([
   "projects",
   "pivot",
   "parse",
+  "queries",
   "settings",
   "filter",
   "detail",
@@ -1198,6 +1203,7 @@ const ZONE_TO_ACTIVITY: Partial<Record<FocusZone, Activity>> = {
   projects: "DataSource",
   pivot: "Pivot",
   parse: "Parse",
+  queries: "Query",
   settings: "Settings",
 };
 
@@ -1289,6 +1295,7 @@ export function cycleFocusZone(
   if (activity === "DataSource") zones.push("projects");
   else if (activity === "Pivot") zones.push("pivot");
   else if (activity === "Parse") zones.push("parse");
+  else if (activity === "Query") zones.push("queries");
   else if (activity === "Settings") zones.push("settings");
 
   zones.push("grid");

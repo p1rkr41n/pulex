@@ -3,7 +3,6 @@ export * from "./components/AggPanel";
 export * from "./components/ColumnList";
 export * from "./components/ColumnRow";
 export * from "./components/ColumnSelector";
-export * from "./components/DisplayOrderPanel";
 export * from "./components/FilterEditor";
 export * from "./components/FilterEditorRow";
 export * from "./components/Footer";

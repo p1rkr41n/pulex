@@ -1,9 +1,10 @@
 import * as React from "react";
-import { default as ReactDefault, useEffect, useRef, useCallback } from "react";
+import { default as ReactDefault, useEffect, useMemo, useRef, useCallback } from "react";
 import * as Immutable from "immutable";
 import _ from "lodash";
 import { ActivityBar } from "./ActivityBar";
 import { PivotSidebar } from "./PivotSidebar";
+import { SavedQuerySidebar } from "./SavedQuerySidebar";
 import { SettingsMenu } from "./SettingsMenu";
 import { TabBar } from "./TabBar";
 import { getHostBridge } from "host-bridge";
@@ -26,6 +27,7 @@ import {
 import { getAppToaster } from "../appToaster";
 export { getAppToaster } from "../appToaster";
 import { AboutDialog } from "./AboutDialog";
+import { QuickStartGuidePane } from "./QuickStartGuidePane";
 import {
   addFilesToActiveProject,
   addFolderToActiveProject,
@@ -59,12 +61,16 @@ import {
   FocusZone,
   getFocusZone,
   getGridNavController,
+  isHintOverlayOpen,
+  isKeymapOverlayOpen,
   isModalDialogOpen,
   setFocusZone,
   subscribeFocusZone,
   triggerParseApply,
 } from "../keyboardNav";
 import { toggleActiveTheme } from "../toadTheme";
+import { formatFilterSummary, hasRawSqlRule } from "../utils/filterSummary";
+import { formatQueryError } from "../utils/formatQueryError";
 import * as actions from "../actions";
 import {
   AppState,
@@ -77,9 +83,10 @@ import {
   ExpandedEventState,
   TabEntry,
   TabUiState,
+  isQuickStartTab,
   registerActiveGridCapturer,
 } from "../tabManager";
-import { getCanonicalPathFromDSPath } from "../MultipleLoadingManager";
+import { getCanonicalPathFromDSPath, MultipleLoadingManager } from "../MultipleLoadingManager";
 import { ViewState } from "../ViewState";
 import * as oneref from "oneref";
 import { useState } from "react";
@@ -191,7 +198,11 @@ function computeQuerySignature(vs: ViewState | null | undefined): string {
     const sort = vs.viewParams?.sortKey
       ? JSON.stringify(vs.viewParams.sortKey)
       : "";
-    return `${baseQ}|${fExp}|${omni}|${sort}`;
+    const vpivots = vs.viewParams?.vpivots
+      ? JSON.stringify(vs.viewParams.vpivots)
+      : "";
+    const showRoot = vs.viewParams?.showRoot ? "1" : "0";
+    return `${baseQ}|${fExp}|${omni}|${sort}|${vpivots}|${showRoot}`;
   } catch {
     return String(vs.baseQuery || "");
   }
@@ -525,6 +536,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const { activity, exportBeginDialogOpen } = appState;
   const dataSourceExpanded = activity === "DataSource";
   const pivotPropsExpanded = activity === "Pivot";
+  const savedQueryExpanded = activity === "Query";
   const settingsExpanded = activity === "Settings";
   let mainContents: JSX.Element | null = null;
   const showDataSources =
@@ -635,6 +647,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     msg: "",
     at: 0,
   });
+  const hasActiveInlineErrorSurfaceRef = useRef<boolean>(false);
 
   const bumpExpandRequestId = useCallback((tabId: string | null): number => {
     const key = tabId ?? "__legacy__";
@@ -683,7 +696,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   );
 
   const handleExpandEvent = useCallback(
-    (rowData: DataRow, rowIndex: number, _forceOpen?: boolean) => {
+    (rowData: DataRow, rowIndex: number, forceOpen?: boolean) => {
       const MAX_FULL_ROW_CACHE_ENTRIES = 20;
       const curState = mutableGet(stateRef);
       const requestTabId = getActiveTabIdFromAppState(curState);
@@ -692,6 +705,17 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             (t) => t.tabId === requestTabId
           ) ?? null
         : null;
+      const curExpanded = requestTab
+        ? requestTab.uiState.expandedEvent
+        : expandedEventRef.current;
+      if (forceOpen === false && curExpanded && curExpanded.rowIndex === rowIndex) {
+        bumpExpandRequestId(requestTabId);
+        updateExpandedEventForTab(requestTabId, null);
+        if (getFocusZone() === "detail") {
+          setFocusZone("grid");
+        }
+        return;
+      }
       const curVs = requestTab ? requestTab.viewState : curState.viewState;
       const reqId = bumpExpandRequestId(requestTabId);
 
@@ -747,12 +771,20 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         (rowData as any)?.__lp_record_id ??
         (rowData as any)?.record_id ??
         null;
+      const rawPulexRowId =
+        typeof (rowData as any)?.__pulex_row_id === "number" &&
+        Number.isFinite((rowData as any).__pulex_row_id) &&
+        (rowData as any).__pulex_row_id >= 1
+          ? (rowData as any).__pulex_row_id
+          : null;
       const canonPath = getCanonicalPathForView(curVs.dsPath);
       const querySig = computeQuerySignature(curVs);
       const tabKey = requestTabId ?? canonPath;
       const scopeKey = `${tabKey}::${querySig}`;
       const cacheKey =
-        rawRecordId != null
+        rawPulexRowId != null
+          ? `${scopeKey}::rid:${rawPulexRowId}`
+          : rawRecordId != null
           ? `${canonPath}::rec:${String(rawRecordId)}`
           : `${scopeKey}::idx:${globalRowIndex0Based}`;
 
@@ -790,15 +822,38 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         fullRowError: null,
       });
 
+      const fetchPayload: Record<string, any> = {
+        viewRequest: curVs.queryView!.viewRequest,
+        rowIndex: globalRowIndex0Based,
+        recordId: rawRecordId,
+      };
+      if (rawPulexRowId != null) {
+        fetchPayload.pulexRowId = rawPulexRowId;
+      }
+
       bridge!
-        .invoke<DataRow | null>("pulex:fetch_full_row", {
-          viewRequest: curVs.queryView!.viewRequest,
-          rowIndex: globalRowIndex0Based,
-          recordId: rawRecordId,
-        })
+        .invoke<DataRow | null>("pulex:fetch_full_row", fetchPayload)
         .then((res) => {
           if (!isCurrentExpandRequest(requestTabId, reqId)) return;
           if (res && typeof res === "object") {
+            const returnedRowId = (res as any).__pulex_row_id;
+            if (
+              rawPulexRowId != null &&
+              returnedRowId != null &&
+              Number(returnedRowId) !== rawPulexRowId
+            ) {
+              updateExpandedEventForTab(requestTabId, (prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      isLoadingFullRow: false,
+                      fullRowError:
+                        "Row identity mismatch during full-row fetch; displaying visible columns only.",
+                    }
+                  : null
+              );
+              return;
+            }
             cacheFullRow(cacheKey, res);
             updateExpandedEventForTab(requestTabId, (prev) =>
               prev
@@ -891,6 +946,45 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     footerControlRef.current = ctrl;
   }, []);
 
+  const handleToggleFilterWorkspace = useCallback(() => {
+    const curState = mutableGet(stateRef);
+    const isQuerySidebarOpen = curState.activity === "Query";
+    const isDrawerOpen = Boolean(footerControlRef.current?.isExpanded?.());
+
+    if (isQuerySidebarOpen && isDrawerOpen) {
+      void actions.setActivity("None", stateRef);
+      footerControlRef.current?.setExpanded?.(false);
+      setFocusZone("grid");
+    } else if (isQuerySidebarOpen && !isDrawerOpen) {
+      void actions.setActivity("None", stateRef);
+      setFocusZone("grid");
+    } else {
+      void actions.setActivity("Query", stateRef);
+      footerControlRef.current?.setExpanded?.(true);
+      setFocusZone("filter");
+    }
+  }, [stateRef]);
+
+  const activeFilterSql = useMemo(() => {
+    const draft = activeTab?.uiState?.filterDraftSql;
+    if (draft && draft.trim().length > 0) {
+      return draft.trim();
+    }
+    const fe = viewState?.viewParams?.filterExp;
+    if (!fe) return "";
+    try {
+      return (
+        fe.toSqlWhere(getDefaultDialect(), viewState?.baseSchema)?.trim() || ""
+      );
+    } catch {
+      return "";
+    }
+  }, [
+    activeTab?.uiState?.filterDraftSql,
+    viewState?.viewParams?.filterExp,
+    viewState?.baseSchema,
+  ]);
+
   const handleAddFilterFromDetail = useCallback(
     (
       cid: string,
@@ -898,15 +992,51 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       _displayName: string,
       op: "EQ" | "NEQ" = "EQ"
     ) => {
-      if (op === "NEQ") {
+      if (footerControlRef.current?.isExpanded()) {
+        footerControlRef.current.addRuleFromDetail(cid, value, op);
+      } else {
+        const nextFE = actions.addFilterRuleWithOp(cid, op, value, stateRef);
+        onFilter?.(nextFE);
+      }
+    },
+    [stateRef, onFilter]
+  );
+
+  const handleGridFilterIn = useCallback(
+    (cid: string, value: any) => {
+      if (footerControlRef.current?.addRuleFromGrid) {
+        footerControlRef.current.addRuleFromGrid(cid, "EQ", value);
+      } else {
+        const nextFE = actions.addFilterRuleWithOp(cid, "EQ", value, stateRef);
+        onFilter?.(nextFE);
+      }
+    },
+    [stateRef, onFilter]
+  );
+
+  const handleGridFilterOut = useCallback(
+    (cid: string, value: any) => {
+      if (footerControlRef.current?.addRuleFromGrid) {
+        footerControlRef.current.addRuleFromGrid(cid, "NEQ", value);
+      } else {
         const nextFE = actions.addFilterRuleWithOp(cid, "NEQ", value, stateRef);
         onFilter?.(nextFE);
-        return;
       }
-      if (footerControlRef.current?.isExpanded()) {
-        footerControlRef.current.addRuleFromDetail(cid, value);
+    },
+    [stateRef, onFilter]
+  );
+
+  const handleGridTimeBracket = useCallback(
+    (cid: string, startStr: string, endStr: string) => {
+      if (footerControlRef.current?.addTimeBracketFromGrid) {
+        footerControlRef.current.addTimeBracketFromGrid(cid, startStr, endStr);
       } else {
-        const nextFE = actions.addFilterRule(cid, value, stateRef);
+        const nextFE = actions.addTimeBracketFilter(
+          cid,
+          startStr,
+          endStr,
+          stateRef
+        );
         onFilter?.(nextFE);
       }
     },
@@ -928,6 +1058,8 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const [dismissedQueryError, setDismissedQueryError] = useState<string | null>(
     null
   );
+  const [queryErrorDetailsOpen, setQueryErrorDetailsOpen] =
+    useState<boolean>(false);
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const dragDepthRef = useRef<number>(0);
   const [activeProjectInfo, setActiveProjectInfo] = useState<{
@@ -938,6 +1070,21 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   useEffect(() => {
     setQuitConfirmState(getQuitConfirmState());
     return subscribeQuitConfirm(setQuitConfirmState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onNativeDrag = (evt: Event) => {
+      const active = Boolean((evt as CustomEvent<{ active?: boolean }>)?.detail?.active);
+      if (!active) {
+        dragDepthRef.current = 0;
+      }
+      setIsDragOver(active);
+    };
+    window.addEventListener("pulex:native-drag-state", onNativeDrag);
+    return () => {
+      window.removeEventListener("pulex:native-drag-state", onNativeDrag);
+    };
   }, []);
 
   useEffect(() => {
@@ -998,19 +1145,24 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     updateExpandedEventForTab,
   ]);
 
-  // Evict full-row LRU entries only for the tab/dataset whose query signature changed
+  // Evict full-row LRU entries and auto-close Event Detail when the query signature changes
   useEffect(() => {
     const canonPath = getCanonicalPathForView(dsPath);
     const tabKey = activeTabId ?? canonPath;
     const nextSig = computeQuerySignature(viewState);
     const prevSig = tabQuerySigMapRef.current.get(tabKey);
     if (prevSig !== undefined && prevSig !== nextSig) {
-      const prevScopePrefix = `${tabKey}::${prevSig}::idx:`;
+      const prevScopePrefix = `${tabKey}::${prevSig}::`;
       const recPrefix = `${canonPath}::rec:`;
       for (const key of Array.from(fullRowCacheRef.current.keys())) {
         if (key.startsWith(prevScopePrefix) || key.startsWith(recPrefix)) {
           fullRowCacheRef.current.delete(key);
         }
+      }
+      bumpExpandRequestId(activeTabId);
+      updateExpandedEventForTab(activeTabId, null);
+      if (getFocusZone() === "detail") {
+        setFocusZone("grid");
       }
     }
     tabQuerySigMapRef.current.set(tabKey, nextSig);
@@ -1021,12 +1173,16 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     viewState?.viewParams?.filterExp,
     viewState?.viewParams?.omniSearch,
     viewState?.viewParams?.sortKey,
+    viewState?.viewParams?.vpivots,
+    viewState?.viewParams?.showRoot,
+    bumpExpandRequestId,
+    updateExpandedEventForTab,
   ]);
 
   // Global keyboard shortcuts router
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      handleGlobalKeyDown(e, stateRef, {
+      const handled = handleGlobalKeyDown(e, stateRef, {
         toggleFilterPanel: () => footerControlRef.current?.toggleExpanded?.(),
         openFilterPanel: () => footerControlRef.current?.setExpanded?.(true),
         closeFilterPanel: () => footerControlRef.current?.setExpanded?.(false),
@@ -1182,19 +1338,27 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       const msg =
         (detail && typeof detail.message === "string" && detail.message.trim()) ||
         "DuckDB query error";
+      setDismissedQueryError(null);
+      setQueryErrorDetailsOpen(false);
+      // When the workspace view renders an inline error banner or full error card,
+      // avoid popping a duplicate bottom-right BlueprintJS toast.
+      if (hasActiveInlineErrorSurfaceRef.current) {
+        return;
+      }
+      const formatted = formatQueryError(msg);
       const now = Date.now();
       if (
-        lastQueryErrorToastRef.current.msg === msg &&
+        lastQueryErrorToastRef.current.msg === formatted.summary &&
         now - lastQueryErrorToastRef.current.at < 1500
       ) {
         return;
       }
-      lastQueryErrorToastRef.current = { msg, at: now };
+      lastQueryErrorToastRef.current = { msg: formatted.summary, at: now };
       try {
         const toaster = getAppToaster();
         if (toaster) {
           toaster.show({
-            message: msg,
+            message: formatted.summary,
             intent: Intent.DANGER,
             icon: "error",
             timeout: 8000,
@@ -1303,6 +1467,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const activeLoading = activeTab
     ? activeTab.loadingState
     : appState.activeLoadingFile;
+
   const isFooterMounted =
     !(activeLoading && (activeLoading.isLoading || activeLoading.error)) &&
     Boolean(appState.initialized && viewState !== null && viewState.dataView !== null);
@@ -1319,20 +1484,29 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const activeQueryErrorSig = viewState?.queryError
     ? `${activeTabId || "legacy"}::${viewState.queryError}`
     : null;
+  hasActiveInlineErrorSurfaceRef.current = Boolean(
+    appState.initialized && viewState !== null
+  );
   useEffect(() => {
     setDismissedQueryError((prev) =>
       prev && prev !== activeQueryErrorSig ? null : prev
     );
+    setQueryErrorDetailsOpen(false);
   }, [activeQueryErrorSig]);
 
-  if (activeLoading && activeLoading.isLoading) {
+  if (isQuickStartTab(activeTab)) {
+    pivotSidebar = null;
+    filterDrawerNode = null;
+    centerContent = (
+      <QuickStartGuidePane
+        stateRef={stateRef}
+        tabId={activeTab!.tabId}
+      />
+    );
+  } else if (activeLoading && activeLoading.isLoading) {
     pivotSidebar = null;
     centerContent = (
-      <div
-        className={`center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
-        data-pulex-zone="grid"
-        onMouseDown={() => setFocusZone("grid")}
-      >
+      <div className="center-loading-pane">
         <div className="main-loading-card">
           <div className="main-loading-spinner-wrap">
             <Spinner size={48} intent="primary" />
@@ -1368,12 +1542,32 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               icon="cross"
               text="Cancel ingest"
               onClick={() => {
+                const rawPath =
+                  ((activeLoading.dsPath?.sourceId as any)?.resourceId as string) ||
+                  (getCanonicalPathForView(activeLoading.dsPath) !== "__unknown__"
+                    ? getCanonicalPathForView(activeLoading.dsPath)
+                    : "");
+                try {
+                  void MultipleLoadingManager.getInstance()
+                    .cancelFile(rawPath || activeLoading.fileName)
+                    .catch(() => {});
+                } catch {
+                  // ignore in headless tests
+                }
                 try {
                   const bridge: any = getHostBridge();
-                  bridge?.invoke?.("toad:ingest_cancel", {
-                    fileName: activeLoading.fileName,
-                    dsPath: activeLoading.dsPath,
-                  });
+                  Promise.resolve(
+                    bridge?.invoke?.("toad:ingest_cancel", {
+                      filePath: rawPath || undefined,
+                      fileName: activeLoading.fileName,
+                      dsPath: activeLoading.dsPath,
+                    })
+                  ).catch(() => {});
+                } catch {
+                  // ignore in headless tests
+                }
+                try {
+                  actions.setActiveLoadingFile(null, stateRef, appState.activeTabId);
                 } catch {
                   // ignore in headless tests
                 }
@@ -1393,11 +1587,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         ? getCanonicalPathForView(activeLoading.dsPath)
         : activeLoading.fileName;
     centerContent = (
-      <div
-        className={`center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
-        data-pulex-zone="grid"
-        onMouseDown={() => setFocusZone("grid")}
-      >
+      <div className="center-error-pane">
         <div className="main-error-card">
           <Icon icon="error" iconSize={40} intent="danger" />
           <h3 className="main-error-title">
@@ -1458,76 +1648,87 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         stateRef={stateRef}
       />
     );
-    let activeFilterSql = "";
-    try {
-      activeFilterSql = viewState.viewParams?.filterExp
-        ? viewState.viewParams.filterExp.toSqlWhere(getDefaultDialect())
-        : "";
-    } catch {
-      activeFilterSql = "";
-    }
+    const filterSummary = formatFilterSummary(
+      viewState.viewParams?.filterExp,
+      viewState.baseSchema
+    );
     const activeOmni = viewState.viewParams?.omniSearch
       ? String(viewState.viewParams.omniSearch).trim()
       : "";
     const isFilteredEmpty =
       viewState.queryView?.rowCount === 0 &&
-      Boolean(activeFilterSql || activeOmni);
+      Boolean(filterSummary || activeOmni);
     const showStaleBanner = Boolean(
       viewState.queryError && dismissedQueryError !== activeQueryErrorSig
     );
+    const formattedQueryErr = showStaleBanner
+      ? formatQueryError(viewState.queryError)
+      : null;
 
     centerContent = (
-      <div
-        className="grid-and-detail-container"
-        style={{ position: "relative" }}
-      >
-        {showStaleBanner && (
-          <div
-            className="pulex-query-error-banner"
-            role="alert"
-            style={{
-              position: "absolute",
-              top: 8,
-              left: 12,
-              right: 12,
-              zIndex: 30,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
-          >
-            <span className="pulex-query-error-text">
-              <strong>Query error (showing previous results):</strong>{" "}
-              {viewState.queryError}
-            </span>
-            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-              <Button
-                small
-                minimal
-                text="Edit filter"
-                onClick={() => footerControlRef.current?.openRawSql?.()}
-              />
-              <Button
-                small
-                intent="primary"
-                text="Retry query"
-                onClick={() =>
-                  void (tabActions.reopenCurrentView ?? actions.reopenCurrentView)(
-                    stateRef,
-                    activeTabId
-                  )
-                }
-              />
-              <Button
-                small
-                minimal
-                text="Dismiss"
-                onClick={() => setDismissedQueryError(activeQueryErrorSig)}
-              />
+      <div className="center-workspace-body">
+        {showStaleBanner && formattedQueryErr && (
+          <div className="pulex-query-error-banner" role="alert">
+            <div className="pulex-query-error-main">
+              <span className="pulex-query-error-text">
+                <Icon icon="error" size={14} className="pulex-query-error-icon" />
+                <strong>Query error:</strong>{" "}
+                <span>{formattedQueryErr.summary}</span>{" "}
+                <span className="pulex-query-error-stale-note">
+                  (showing previous results)
+                </span>
+              </span>
+              <div className="pulex-query-error-actions">
+                {formattedQueryErr.isExpandable && (
+                  <Button
+                    small
+                    minimal
+                    text={queryErrorDetailsOpen ? "Hide details" : "Details"}
+                    onClick={() => setQueryErrorDetailsOpen((v) => !v)}
+                  />
+                )}
+                <Button
+                  small
+                  minimal
+                  text="Edit filter"
+                  onClick={() => {
+                    if (hasRawSqlRule(viewState.viewParams?.filterExp)) {
+                      footerControlRef.current?.openRawSql?.();
+                    } else {
+                      footerControlRef.current?.setExpanded?.(true);
+                    }
+                  }}
+                />
+                <Button
+                  small
+                  className="pulex-error-retry-btn"
+                  text="Retry query"
+                  onClick={() =>
+                    void (tabActions.reopenCurrentView ?? actions.reopenCurrentView)(
+                      stateRef,
+                      activeTabId
+                    )
+                  }
+                />
+                <Button
+                  small
+                  minimal
+                  text="Dismiss"
+                  onClick={() => setDismissedQueryError(activeQueryErrorSig)}
+                />
+              </div>
             </div>
+            {queryErrorDetailsOpen && (
+              <pre className="pulex-query-error-details">
+                {formattedQueryErr.detail}
+              </pre>
+            )}
           </div>
         )}
+        <div
+          className="grid-and-detail-container"
+          style={{ position: "relative" }}
+        >
         <GridPane
           appState={appState}
           viewState={viewState}
@@ -1545,6 +1746,9 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
           initialScrollLeft={activeTab?.uiState.scrollLeft}
           initialActiveRow={activeTab?.uiState.activeRow}
           initialActiveCol={activeTab?.uiState.activeCol}
+          onFilterIn={handleGridFilterIn}
+          onFilterOut={handleGridFilterOut}
+          onApplyTimeBracket={handleGridTimeBracket}
         />
         {isFilteredEmpty && (
           <div
@@ -1582,10 +1786,23 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
                     </button>
                   </span>
                 )}
-                {activeFilterSql && (
-                  <code className="pulex-filtered-empty-sql">
-                    WHERE {activeFilterSql}
-                  </code>
+                {filterSummary && (
+                  <span
+                    className="pulex-filter-chip"
+                    title={filterSummary.tooltip}
+                  >
+                    <span className="pulex-filter-chip-field">
+                      Filter: {filterSummary.plainText}
+                    </span>
+                    <button
+                      type="button"
+                      className="pulex-filter-chip-clear"
+                      aria-label="Clear active filter"
+                      onClick={() => actions.setFilter(new FilterExp(), stateRef)}
+                    >
+                      &times;
+                    </button>
+                  </span>
                 )}
               </div>
               <div style={{ display: "flex", gap: 8 }}>
@@ -1633,6 +1850,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             />
           </aside>
         )}
+        </div>
       </div>
     );
     filterDrawerNode = (
@@ -1664,17 +1882,17 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       }
     }
     if (viewState.queryError) {
+      const formattedCenterErr = formatQueryError(viewState.queryError);
       centerContent = (
-        <div
-          className={`center-error-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
-          data-pulex-zone="grid"
-          onMouseDown={() => setFocusZone("grid")}
-        >
+        <div className="center-error-pane">
           <div className="main-error-card">
             <Icon icon="error" iconSize={40} intent="danger" />
             <h3 className="main-error-title">Error opening {fileName}</h3>
-            <p className="main-error-desc pulex-prose-measure">
-              {viewState.queryError}
+            <p
+              className="main-error-desc pulex-prose-measure"
+              title={formattedCenterErr.detail}
+            >
+              {formattedCenterErr.summary}
             </p>
             <Button
               intent="primary"
@@ -1692,11 +1910,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       );
     } else {
       centerContent = (
-        <div
-          className={`center-loading-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
-          data-pulex-zone="grid"
-          onMouseDown={() => setFocusZone("grid")}
-        >
+        <div className="center-loading-pane">
           <div className="main-loading-card">
             <div className="main-loading-spinner-wrap">
               <Spinner size={48} intent="primary" />
@@ -1712,11 +1926,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   } else {
     pivotSidebar = null;
     centerContent = (
-      <div
-        className={`center-empty-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
-        data-pulex-zone="grid"
-        onMouseDown={() => setFocusZone("grid")}
-      >
+      <div className="center-empty-pane">
         <div className="main-empty-card pulex-prose-measure">
           <Icon icon="th" iconSize={44} className="main-empty-icon" />
           <h3 className="main-empty-title">Ready for analysis</h3>
@@ -1732,23 +1942,21 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
               title={`Add files to ${activeProjectInfo.projectName}`}
               onClick={() => void addFilesToActiveProject(stateRef)}
             />
-            <div className="pulex-empty-secondary-ctas">
-              <Button
-                minimal
-                className="pulex-empty-secondary-cta"
-                icon="folder-open"
-                text="Add folder"
-                title={`Add folder to ${activeProjectInfo.projectName}`}
-                onClick={() => void addFolderToActiveProject(stateRef)}
-              />
-              <Button
-                minimal
-                className="pulex-empty-secondary-cta"
-                icon="database"
-                text="Open sample dataset"
-                onClick={() => void openSampleDataset(stateRef)}
-              />
-            </div>
+            <Button
+              minimal
+              className="pulex-empty-secondary-cta"
+              icon="folder-open"
+              text="Add folder"
+              title={`Add folder to ${activeProjectInfo.projectName}`}
+              onClick={() => void addFolderToActiveProject(stateRef)}
+            />
+            <Button
+              minimal
+              className="pulex-empty-secondary-cta"
+              icon="database"
+              text="Open sample dataset"
+              onClick={() => void openSampleDataset(stateRef)}
+            />
           </div>
         </div>
       </div>
@@ -1801,10 +2009,20 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
 
   const centerPane = (
     <main
-      className="center-app-pane"
+      className={`center-app-pane${focusZone === "grid" ? " is-zone-focused" : ""}`}
       aria-label="Data workspace"
       data-pulex-zone="grid"
       style={{ position: "relative" }}
+      onMouseDown={(e) => {
+        const target = e.target as HTMLElement | null;
+        const nearestZone =
+          target && typeof target.closest === "function"
+            ? target.closest("[data-pulex-zone]")?.getAttribute("data-pulex-zone")
+            : null;
+        if (!nearestZone || nearestZone === "grid") {
+          setFocusZone("grid");
+        }
+      }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1855,6 +2073,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
   const hasSidebarOpen = Boolean(
     (showDataSources && dataSourceExpanded) ||
       (pivotSidebar && pivotPropsExpanded) ||
+      savedQueryExpanded ||
       parseExpanded ||
       settingsExpanded
   );
@@ -1868,7 +2087,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
             appState={appState}
             stateRef={stateRef}
             filterOpen={filterPanelOpen}
-            onToggleFilter={() => footerControlRef.current?.toggleExpanded?.()}
+            onToggleFilter={handleToggleFilterWorkspace}
           />
         </aside>
         <aside
@@ -1878,6 +2097,28 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
         >
           {dataSourceSidebar}
           {pivotSidebar}
+          <SavedQuerySidebar
+            expanded={savedQueryExpanded}
+            schema={viewState?.baseSchema ?? null}
+            filterOpen={filterPanelOpen}
+            hasDataset={isFooterMounted}
+            activeFilterSql={activeFilterSql}
+            getCurrentFilterSql={() =>
+              footerControlRef.current?.getCurrentFilterSql?.() || activeFilterSql
+            }
+            onInsertBlock={(preset, mode, joinOp) => {
+              footerControlRef.current?.insertQueryBlock?.(preset, mode, joinOp);
+            }}
+            onEnsureFilterOpen={() => {
+              if (!footerControlRef.current?.isExpanded?.()) {
+                footerControlRef.current?.setExpanded?.(true);
+              }
+            }}
+            onClose={() => {
+              void actions.setActivity("None", stateRef);
+              setFocusZone(filterPanelOpen ? "filter" : "grid");
+            }}
+          />
           <ParseSidebar
             appState={appState}
             stateRef={stateRef}

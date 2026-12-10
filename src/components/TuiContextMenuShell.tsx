@@ -69,6 +69,9 @@ export const TuiContextMenuShell: React.FC<TuiContextMenuShellProps> = ({
       return;
     }
 
+    const openingEvent =
+      typeof window !== "undefined" ? (window as any).event : undefined;
+
     triggerRef.current =
       restoreFocusRef?.current ||
       (typeof document !== "undefined"
@@ -79,11 +82,18 @@ export const TuiContextMenuShell: React.FC<TuiContextMenuShellProps> = ({
       typeof setTimeout === "function"
         ? setTimeout(() => {
             const enabled = getEnabledMenuItems(menuRef.current);
-            enabled[0]?.focus?.();
+            try {
+              enabled[0]?.focus?.({ preventScroll: true });
+            } catch {
+              enabled[0]?.focus?.();
+            }
           }, 0)
         : null;
 
-    const handleCloseOutside = () => {
+    const handleCloseOutside = (e?: Event) => {
+      if (openingEvent && e === openingEvent) {
+        return;
+      }
       onCloseRef.current();
     };
 
@@ -125,8 +135,10 @@ export const TuiContextMenuShell: React.FC<TuiContextMenuShellProps> = ({
 
   const winW = typeof window !== "undefined" ? window.innerWidth || 1024 : 1024;
   const winH = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
-  const left = Math.max(8, Math.min(x, winW - 250));
-  const top = Math.max(8, Math.min(y, winH - 280));
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeY = Number.isFinite(y) ? y : 0;
+  const left = Math.max(8, Math.min(safeX, winW - 250));
+  const top = Math.max(8, Math.min(safeY, winH - 280));
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const enabled = getEnabledMenuItems(menuRef.current);
@@ -218,7 +230,10 @@ export const TuiContextMenuShell: React.FC<TuiContextMenuShellProps> = ({
         ...style,
       }}
       onClick={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
       onKeyDown={handleMenuKeyDown}
     >
       {header && <div className="pulex-context-menu-header">{header}</div>}

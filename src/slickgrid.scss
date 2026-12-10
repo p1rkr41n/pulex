@@ -2,23 +2,43 @@
 @import "~slickgrid-es6/dist/slick.grid.scss";
 @import "~slickgrid-es6/dist/slick-default-theme.scss";
 
-/* --- Frozen Column Header Layout (Always Pinned on Vertical Scroll) --- */
+/* --- Apple HIG Table View & Sticky Column Header Layout --- */
 .slickgrid-container {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  font-family: var(
+    --hig-font-sans,
+    -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "SF Pro Display",
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    system-ui,
+    sans-serif
+  );
+  font-variant-numeric: tabular-nums;
+  background-color: var(--hig-bg-primary, #ffffff);
+  color: var(--hig-label, #1c1c1e);
 
   .slick-header {
     flex: 0 0 auto;
     position: sticky;
     top: 0;
     z-index: 30;
-    background: var(--toad-grid-header, #f1f5f9);
-    transition: box-shadow 0.15s ease;
+    background: var(--hig-bg-chrome, var(--toad-grid-header, #f5f5f7));
+    border-bottom: 1px solid var(--hig-separator-opaque, #d1d1d6);
+    transition: box-shadow var(--hig-duration-fast, 150ms)
+      var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   &.is-scrolled .slick-header {
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  }
+
+  .slick-header-columns {
+    background: var(--hig-bg-chrome, var(--toad-grid-header, #f5f5f7));
   }
 
   .slick-headerrow {
@@ -31,21 +51,66 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
+    background: var(--hig-bg-primary, #ffffff);
+
+    &::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: rgba(60, 60, 67, 0.22);
+      border-radius: 4px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: rgba(60, 60, 67, 0.42);
+      background-clip: content-box;
+    }
   }
 }
 
-/* --- Pulex Hover-to-Sort Header Styles --- */
+/* --- Pulex Apple HIG 3-State Sort Header Styles (= / ▲ / ▼) --- */
 .slick-header-column {
   position: relative;
   user-select: none;
+  background: transparent;
+  border-right: 1px solid var(--hig-separator, rgba(60, 60, 67, 0.16));
+  color: var(--hig-label, #1c1c1e);
+  transition: background-color var(--hig-duration-fast, 150ms)
+    var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 
-  /* Hide default slick-sort-indicator in favor of our modern hover sort button */
+  .slick-column-name {
+    font-weight: 600;
+    color: var(--hig-label, #1c1c1e);
+    letter-spacing: -0.005em;
+  }
+
+  &:hover {
+    background: var(--hig-bg-secondary, #f6f7f9);
+  }
+
+  /* Hide default slick-sort-indicator in favor of our 3-state sort button */
   .slick-sort-indicator {
     display: none !important;
   }
 
-  .slick-column-name {
-    padding-right: 22px;
+  &.slick-header-sortable {
+    .slick-column-name {
+      display: block;
+      margin-left: 2px;
+      margin-right: 24px;
+      padding-right: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 
   .toad-header-sort-btn {
@@ -54,54 +119,113 @@
     top: 50%;
     transform: translateY(-50%);
     width: 20px;
-    height: 20px;
+    height: 18px;
     padding: 0;
     margin: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 3px;
+    background: var(--pulex-group-system-soft, rgba(110, 110, 115, 0.08));
+    border: 1px solid var(--hig-separator-opaque, #d1d1d6);
+    border-radius: 5px;
     cursor: pointer;
-    color: #8a9ba8;
-    opacity: 0;
+    color: var(--hig-label-secondary, #3c3c43);
+    opacity: 1;
+    font-family: var(
+      --hig-font-sans,
+      -apple-system,
+      BlinkMacSystemFont,
+      "SF Pro Text",
+      "SF Pro Display",
+      "Segoe UI Variable Text",
+      "Segoe UI",
+      system-ui,
+      sans-serif
+    );
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
+    font-style: normal;
+    font-weight: 600;
     line-height: 1;
-    transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+    transition:
+      background-color var(--hig-duration-fast, 150ms)
+        var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--hig-duration-fast, 150ms)
+        var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--hig-duration-fast, 150ms)
+        var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
     z-index: 10;
 
     &:hover {
-      background: #106ba3 !important;
-      border-color: #0e5a8a !important;
-      color: #ffffff !important;
+      background: var(--pulex-group-data-text, var(--hig-blue-text, #004494)) !important;
+      border-color: var(--pulex-group-data-text, var(--hig-blue-text, #004494)) !important;
+      color: var(--pulex-group-data-on-solid, #ffffff) !important;
+    }
+
+    &:focus {
+      outline: none;
+      box-shadow: none;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--pulex-focus-ring, #004494);
+      outline-offset: -1px;
+      box-shadow: none;
     }
   }
 
   &:hover .toad-header-sort-btn {
-    opacity: 1;
-    background: rgba(16, 107, 163, 0.12);
-    border-color: rgba(16, 107, 163, 0.25);
-    color: #106ba3;
+    background: var(--hig-bg-tertiary, #e5e5ea);
+    border-color: var(--pulex-control-border, #6e6e73);
+    color: var(--hig-label, #1c1c1e);
   }
 
-  &.slick-header-column-sorted {
+  &.slick-header-column-sorted,
+  &:has(.toad-header-sort-btn[data-sort-state="asc"]),
+  &:has(.toad-header-sort-btn[data-sort-state="desc"]) {
     .toad-header-sort-btn {
       opacity: 1 !important;
-      color: #106ba3;
-      font-weight: bold;
-      background: rgba(16, 107, 163, 0.15);
-      border-color: #106ba3;
+      color: var(--pulex-group-data-text, var(--hig-blue-text, #004494));
+      font-weight: 700;
+      background: var(--pulex-group-data-soft, rgba(0, 122, 255, 0.08));
+      border-color: var(--pulex-group-data-border, rgba(0, 122, 255, 0.34));
     }
   }
 }
 
-/* --- Large Column Virtual Containment & Fast Reflow --- */
+/* --- Large Column Virtual Containment, Hairline Borders & Light Row Styling --- */
 .slick-cell {
   contain: layout style paint;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
+  border-right: 1px solid var(--hig-separator, rgba(60, 60, 67, 0.14));
+  border-bottom: 1px solid var(--hig-separator, rgba(60, 60, 67, 0.14));
+  color: var(--hig-label, #1c1c1e);
+}
+
+.slickgrid-container .slick-row {
+  background: var(--toad-grid-row-even, var(--hig-bg-primary, #ffffff));
+  color: var(--hig-label, #1c1c1e);
+
+  &.odd {
+    background: var(--toad-grid-row-odd, var(--hig-bg-secondary, #f6f7f9));
+  }
+
+  &:hover,
+  &:hover .slick-cell {
+    background: var(--pulex-group-data-soft, rgba(0, 122, 255, 0.08));
+  }
+
+  &.active,
+  &.active .slick-cell {
+    background: var(--pulex-group-data-soft, rgba(0, 122, 255, 0.08));
+  }
+}
+
+.slickgrid-container .slick-row .slick-cell.selected {
+  background-color: var(--pulex-group-data-soft, rgba(0, 122, 255, 0.08));
+  outline: none !important;
 }
 
 /* --- Resizer Handle Styling & Hover Drag Line --- */
@@ -118,12 +242,13 @@
     left: 2px;
     width: 2px;
     background: transparent;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--hig-duration-fast, 150ms)
+      var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   &:hover::after,
   &.slick-resizable-handle-hover::after {
-    background-color: rgba(2, 132, 199, 0.75) !important;
+    background-color: var(--pulex-trigger-line, #cbd5e1) !important;
   }
 }
 
@@ -134,28 +259,28 @@ body.col-resizing * {
   user-select: none !important;
 }
 
-/* --- Floating In-Place Active Cell Wrap --- */
+/* --- Flat In-Place Active Cell Wrap (Border Only, No Elevation) --- */
 .slick-row.slick-row-has-expanded,
 .slick-row.slick-row-active-expanded {
   overflow: visible !important;
-  z-index: 25 !important;
+  z-index: 20 !important;
 }
 
 .slick-cell.slick-cell-active-expanded {
   position: absolute !important;
-  z-index: 20 !important;
+  z-index: 2 !important;
   contain: none !important;
   /* CRITICAL: overrides contain: strict! */
   min-height: 24px;
   overflow-x: hidden !important;
   white-space: normal !important;
   word-break: break-word !important;
-  background: #ffffff !important;
-  color: #0f172a !important;
-  border: 1px solid var(--md-sys-color-outline, #64748b) !important;
+  background: var(--pulex-group-data-soft, rgba(0, 122, 255, 0.08)) !important;
+  color: var(--hig-label, #1c1c1e) !important;
+  border: 1px solid var(--pulex-control-border, #6e6e73) !important;
   outline: none !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15) !important;
-  border-radius: 3px;
+  box-shadow: none !important;
+  border-radius: 0 !important;
   padding: 3px 6px !important;
   box-sizing: border-box !important;
 
@@ -170,18 +295,17 @@ body.col-resizing * {
   }
 
   &::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.5);
+    background: rgba(110, 110, 115, 0.45);
     border-radius: 2px;
   }
 
   &::-webkit-scrollbar-thumb:hover {
-    background: rgba(100, 116, 139, 0.8);
+    background: rgba(110, 110, 115, 0.78);
   }
 }
 
 /* Modal Overlay Active Cell Suppression */
 body.bp4-overlay-open {
-
   .slick-cell.active,
   .slick-row.active,
   .slick-cell.selected,
@@ -218,7 +342,6 @@ body.bp4-overlay-open {
 
   &.toad-dark,
   &.bp4-dark {
-
     .slick-cell.active,
     .slick-row.active,
     .slick-cell.selected,
@@ -261,42 +384,90 @@ body.bp4-overlay-open {
   }
 }
 
-/* --- Google Material 3 Dark Theme for SlickGrid --- */
+/* --- Apple HIG Dark Theme for SlickGrid --- */
 .toad-dark,
 .bp4-dark {
+  .slickgrid-container {
+    background-color: var(--hig-bg-primary, #1c1c1e);
+    color: var(--hig-label, #f5f5f7);
+  }
 
   .slick-header.ui-state-default,
   .slick-header-columns {
-    background: var(--md-sys-color-surface-container, #25262c) !important;
-    border-bottom: 1px solid var(--md-sys-color-outline-variant, #3c3e47) !important;
+    background: var(
+      --hig-bg-chrome,
+      var(--md-sys-color-surface-container, #25262c)
+    ) !important;
+    border-bottom: 1px solid
+      var(--hig-separator-opaque, var(--md-sys-color-outline-variant, #38383a)) !important;
   }
 
   .slickgrid-container.is-scrolled .slick-header {
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
   }
 
   .slick-header-column.ui-state-default {
-    background: var(--md-sys-color-surface-container, #25262c) !important;
-    border-right: 1px solid var(--md-sys-color-outline-variant, #3c3e47) !important;
-    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+    background: var(
+      --hig-bg-chrome,
+      var(--md-sys-color-surface-container, #25262c)
+    ) !important;
+    border-right: 1px solid var(--hig-separator, rgba(255, 255, 255, 0.12)) !important;
+    color: var(--hig-label, #f5f5f7) !important;
 
     .slick-column-name {
-      color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+      color: var(--hig-label, #f5f5f7) !important;
       font-weight: 600;
     }
 
     &:hover {
-      background: var(--md-sys-color-surface-container-high, #2d2f36) !important;
+      background: var(
+        --hig-bg-elevated-high,
+        var(--md-sys-color-surface-container-high, #2d2f36)
+      ) !important;
+    }
+
+    .toad-header-sort-btn {
+      color: var(--hig-label-secondary, #d1d1d6);
+      background: var(--pulex-group-system-soft, rgba(174, 174, 178, 0.08));
+      border-color: var(--hig-separator-opaque, #38383a);
+
+      &:hover {
+        background: var(--pulex-group-data, var(--hig-blue, #66b8ff)) !important;
+        border-color: var(--pulex-group-data, var(--hig-blue, #66b8ff)) !important;
+        color: var(--pulex-group-data-on-solid, #0a1929) !important;
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--pulex-focus-ring, #99d5ff);
+        outline-offset: -1px;
+        box-shadow: none;
+      }
+    }
+
+    &:hover .toad-header-sort-btn {
+      background: var(--hig-bg-tertiary, #3a3a3c);
+      border-color: var(--pulex-control-border, #8e8e93);
+      color: var(--hig-label, #f5f5f7);
+    }
+
+    &.slick-header-column-sorted,
+    &:has(.toad-header-sort-btn[data-sort-state="asc"]),
+    &:has(.toad-header-sort-btn[data-sort-state="desc"]) {
+      .toad-header-sort-btn {
+        color: var(--pulex-group-data-text, var(--hig-blue-text, #99d5ff));
+        background: var(--pulex-group-data-soft, rgba(102, 184, 255, 0.08));
+        border-color: var(--pulex-group-data-border, rgba(102, 184, 255, 0.38));
+      }
     }
   }
 
   .grid-canvas {
-    background: var(--md-sys-color-surface-dim, #18181c) !important;
+    background: var(--hig-bg-primary, var(--md-sys-color-surface-dim, #18181c)) !important;
   }
 
   .slickgrid-container .slick-row {
-    border-top: 1px solid rgba(255, 255, 255, 0.04) !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.05) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
     border-left: none !important;
     border-right: none !important;
   }
@@ -304,16 +475,16 @@ body.bp4-overlay-open {
   .slickgrid-container .slick-row .slick-cell,
   .slickgrid-container .slick-row.odd .slick-cell {
     background: transparent !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.04) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.06) !important;
     border-bottom: none !important;
     border-top: none !important;
     border-left: none !important;
-    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+    color: var(--hig-label, #f5f5f7) !important;
   }
 
   .slick-row {
     background: var(--toad-grid-row-even, #1e1f24) !important;
-    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+    color: var(--hig-label, #f5f5f7) !important;
 
     &.odd {
       background: var(--toad-grid-row-odd, #23252b) !important;
@@ -322,23 +493,23 @@ body.bp4-overlay-open {
     &:hover,
     &:hover .slick-cell,
     &:hover .slick-cell-expand-col {
-      background: rgba(138, 180, 248, 0.08) !important;
+      background: var(--pulex-group-data-soft, rgba(102, 184, 255, 0.08)) !important;
     }
 
     &.active,
     &.active .slick-cell,
     &.active .slick-cell-expand-col {
-      background: rgba(138, 180, 248, 0.16) !important;
+      background: rgba(102, 184, 255, 0.14) !important;
     }
   }
 
   .slickgrid-container .slick-row .slick-cell.selected {
-    background-color: rgba(138, 180, 248, 0.22) !important;
+    background-color: rgba(102, 184, 255, 0.18) !important;
     outline: none !important;
   }
 
   .slick-viewport {
-    background: var(--md-sys-color-surface-dim, #18181c) !important;
+    background: var(--hig-bg-primary, var(--md-sys-color-surface-dim, #18181c)) !important;
 
     &::-webkit-scrollbar {
       width: 8px;
@@ -346,45 +517,68 @@ body.bp4-overlay-open {
     }
 
     &::-webkit-scrollbar-track {
-      background: var(--md-sys-color-surface-dim, #18181c);
+      background: var(--hig-bg-primary, var(--md-sys-color-surface-dim, #18181c));
     }
 
     &::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.28);
+      background: rgba(174, 174, 178, 0.28);
       border-radius: 4px;
-      border: 2px solid var(--md-sys-color-surface-dim, #18181c);
+      border: 2px solid var(--hig-bg-primary, var(--md-sys-color-surface-dim, #18181c));
     }
 
     &::-webkit-scrollbar-thumb:hover {
-      background: rgba(148, 163, 184, 0.55);
+      background: rgba(174, 174, 178, 0.55);
     }
   }
 
-  /* --- Dark Theme Overrides for Resizers & Floating Cell Wrap --- */
+  /* --- Dark Theme Overrides for Resizers & Flat In-Place Cell Wrap --- */
   .slick-header-column .slick-resizable-handle:hover::after,
   .slick-header-column .slick-resizable-handle.slick-resizable-handle-hover::after {
-    background-color: rgba(56, 189, 248, 0.85) !important;
+    background-color: var(--pulex-trigger-line, #565f70) !important;
   }
 
   .slick-row.slick-row-has-expanded,
   .slick-row.slick-row-active-expanded {
-    z-index: 25 !important;
+    z-index: 20 !important;
     overflow: visible !important;
   }
 
   .slick-cell.slick-cell-active-expanded {
-    background: var(--md-sys-color-surface-container-high, #25262c) !important;
-    border: 1px solid var(--md-sys-color-outline, #8e918f) !important;
+    background: var(--pulex-group-data-soft, rgba(102, 184, 255, 0.08)) !important;
+    border: 1px solid var(--pulex-control-border, #8e8e93) !important;
     outline: none !important;
-    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5) !important;
+    color: var(--hig-label, #f5f5f7) !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
 
     &::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.3);
+      background: rgba(174, 174, 178, 0.3);
     }
 
     &::-webkit-scrollbar-thumb:hover {
-      background: rgba(148, 163, 184, 0.6);
+      background: rgba(174, 174, 178, 0.6);
     }
+  }
+}
+
+/* --- Reduced Motion Honors (OS + In-App Toggle) --- */
+@media (prefers-reduced-motion: reduce) {
+  .slickgrid-container .slick-header,
+  .slick-header-column,
+  .slick-header-column .toad-header-sort-btn,
+  .slick-header-column .slick-resizable-handle::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+html.pulex-reduced-motion,
+body.pulex-reduce-motion {
+  .slickgrid-container .slick-header,
+  .slick-header-column,
+  .slick-header-column .toad-header-sort-btn,
+  .slick-header-column .slick-resizable-handle::after {
+    transition: none !important;
+    animation: none !important;
   }
 }

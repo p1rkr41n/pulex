@@ -45,8 +45,40 @@ export class TauriHostAdapter implements IHostBridge {
   }
 
   private wrapEngineError(err: unknown): Error {
-    const errObj: any =
-      err instanceof Error ? err : new Error(typeof err === "string" ? err : String(err));
+    if (err instanceof Error) {
+      const errObj: any = err;
+      errObj.isEngineApplicationError = true;
+      return errObj;
+    }
+
+    let msg = "";
+    let extraCode: unknown;
+    let extraDetails: unknown;
+
+    if (typeof err === "string") {
+      msg = err;
+    } else if (err && typeof err === "object") {
+      const rec = err as Record<string, unknown>;
+      extraCode = rec.code;
+      extraDetails = rec.details;
+      if (typeof rec.message === "string" && rec.message.trim().length > 0) {
+        msg = rec.message;
+      } else if (typeof rec.error === "string" && rec.error.trim().length > 0) {
+        msg = rec.error;
+      } else {
+        try {
+          msg = JSON.stringify(err);
+        } catch {
+          msg = String(err);
+        }
+      }
+    } else {
+      msg = String(err);
+    }
+
+    const errObj: any = new Error(msg || "Unknown engine error");
+    if (extraCode !== undefined) errObj.code = extraCode;
+    if (extraDetails !== undefined) errObj.details = extraDetails;
     errObj.isEngineApplicationError = true;
     return errObj;
   }

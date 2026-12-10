@@ -1236,6 +1236,15 @@ impl DuckDbEnginePool {
 
     /// Create an isolated worker connection scaled to `active_workers` concurrent jobs
     pub fn create_worker_connection_with_budget(&self, active_workers: usize) -> DuckResult<Connection> {
+        self.create_worker_connection_with_options(active_workers, false)
+    }
+
+    /// Create an isolated worker connection with configurable insertion-order preservation
+    pub fn create_worker_connection_with_options(
+        &self,
+        active_workers: usize,
+        preserve_insertion_order: bool,
+    ) -> DuckResult<Connection> {
         let conn = Connection::open_in_memory()?;
         let worker_threads = self.resolve_worker_threads(active_workers);
         let worker_mem = self.resolve_worker_max_memory(active_workers);
@@ -1259,13 +1268,21 @@ impl DuckDbEnginePool {
             ),
             [],
         );
-        let _ = conn.execute("PRAGMA preserve_insertion_order = false;", []);
+        let _ = conn.execute(
+            if preserve_insertion_order {
+                "PRAGMA preserve_insertion_order = true;"
+            } else {
+                "PRAGMA preserve_insertion_order = false;"
+            },
+            [],
+        );
         tracing::info!(
             worker_threads = worker_threads,
             worker_mem = %worker_mem,
             max_temp_size = %max_temp_size,
             active_workers = active_workers.max(1),
-            "Configured DuckDB ingestion worker connection"
+            preserve_insertion_order = preserve_insertion_order,
+            "Configured DuckDB worker connection"
         );
         Ok(conn)
     }
@@ -1312,7 +1329,7 @@ impl DuckDbEnginePool {
         let _permit = self.acquire_worker_permit().await?;
         let active_workers = self.active_connections();
         let conn = self
-            .create_worker_connection_with_budget(active_workers)
+            .create_worker_connection_with_options(active_workers, true)
             .map_err(|e| format!("Failed to create read worker connection: {}", e))?;
 
         let _active_guard = ActiveQueryGuard::new(self.active_queries.clone(), None);

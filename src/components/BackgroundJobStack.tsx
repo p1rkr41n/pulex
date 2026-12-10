@@ -6,6 +6,7 @@ import { getHostBridge } from "host-bridge";
 import { StateRef } from "oneref";
 import { AppState, BackgroundToastItem, ExportJobItem } from "../AppState";
 import * as actions from "../actions";
+import { MultipleLoadingManager } from "../MultipleLoadingManager";
 import { isModalDialogOpen } from "../keyboardNav";
 
 export interface PushUndoToastOptions {
@@ -519,6 +520,16 @@ export const BackgroundJobStack: React.FC<BackgroundJobStackProps> = ({
               minimal
               text="Cancel"
               onClick={() => {
+                const target = activeIngest.filePath || activeIngest.fileName;
+                if (target) {
+                  try {
+                    void MultipleLoadingManager.getInstance()
+                      .cancelFile(target)
+                      .catch(() => {});
+                  } catch {
+                    // ignore in headless test shim
+                  }
+                }
                 invokeHostCommand("toad:ingest_cancel", {
                   fileName: activeIngest.fileName,
                   filePath: activeIngest.filePath,

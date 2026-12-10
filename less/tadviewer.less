@@ -7,8 +7,9 @@
 
 .toad-app-pane,
 .tad-app-pane {
-  font-family: var(--toad-font-family, var(--tad-font-family, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif));
+  font-family: var(--toad-font-family, var(--tad-font-family, var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif)));
   font-size: var(--toad-font-size, var(--tad-font-size, 12px));
+  -webkit-font-smoothing: antialiased;
   margin: 0;
   font-weight: 400;
   height: 100%;
@@ -66,7 +67,7 @@
 
 .data-cell-numeric {
   text-align: right;
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: var(--hig-font-mono, "SF Mono", "JetBrains Mono", Consolas, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -78,7 +79,8 @@
 
 html,
 body {
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif);
+  -webkit-font-smoothing: antialiased;
   font-weight: 400;
   font-size: 12px;
 }
@@ -91,7 +93,7 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: #f8fafc;
+  background-color: var(--hig-bg-grouped, #f2f2f7);
 }
 
 html.bp4-dark,
@@ -151,7 +153,7 @@ body.toad-dark #app {
 }
 
 .slickgrid-container {
-  border-left: 1px solid #c0c0c0;
+  border-left: none;
   width: 100%;
   height: 100%;
   scroll-margin-top: 36px;
@@ -195,6 +197,15 @@ table {
   overflow: hidden;
 }
 
+.center-workspace-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0px;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 /* ==========================================================================
    Center Loading, Empty & Error Panes (Multiple Loading v1.3.10)
    ========================================================================== */
@@ -208,7 +219,7 @@ table {
   align-items: center;
   justify-content: center;
   width: 100%;
-  background-color: #f8fafc;
+  background-color: var(--hig-bg-grouped, #f2f2f7);
 }
 
 .main-loading-card,
@@ -221,52 +232,100 @@ table {
   text-align: center;
   padding: 40px 48px;
   max-width: 520px;
-  background: #ffffff;
+  background: var(--hig-bg-elevated, #ffffff);
   border-radius: 16px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-  border: 1px solid #e2e8f0;
+  box-shadow: var(--hig-shadow-card, 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04));
+  border: 1px solid var(--hig-separator-opaque, #d1d1d6);
+}
+
+.center-empty-pane {
+  container-type: inline-size;
+  container-name: pulex-empty-pane;
+}
+
+.main-empty-card {
+  max-width: 580px;
+  width: min(580px, calc(100% - 32px));
+  padding: 36px 32px;
 }
 
 .main-empty-icon {
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   margin-bottom: 12px;
   opacity: 0.72;
 }
 
 .pulex-empty-ctas {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-}
-
-.pulex-empty-primary-cta.bp4-button {
-  border-radius: 999px;
-  padding: 6px 20px;
-  min-height: 34px;
-  font-weight: 600;
-}
-
-.pulex-empty-secondary-ctas {
-  display: flex;
-  flex-wrap: wrap;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 10px;
+  margin-top: 16px;
+  width: 100%;
 }
 
-.pulex-empty-secondary-cta.bp4-button {
-  border-radius: 999px;
-  min-height: 28px;
-  padding: 3px 10px;
-  font-size: 12px;
+.pulex-empty-ctas .pulex-empty-primary-cta.bp4-button {
+  border-radius: var(--hig-radius-pill, 999px);
+  padding: 6px 18px;
+  min-height: 34px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    transform var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
+
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+.pulex-empty-ctas .pulex-empty-secondary-cta.bp4-button {
+  border-radius: var(--hig-radius-pill, 999px);
+  min-height: 34px;
+  padding: 6px 14px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--pulex-muted-text, #3f4f61);
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--hig-separator-opaque, #d1d1d6);
+  color: var(--pulex-muted-text, #3c3c43);
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    border-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
 
   &:hover {
-    background-color: rgba(15, 23, 42, 0.06);
-    color: #0f172a;
+    background-color: var(--pulex-group-system-soft, rgba(110, 110, 115, 0.08));
+    border-color: var(--pulex-control-border, #6e6e73);
+    color: var(--hig-label, #1c1c1e);
+  }
+}
+
+html.pulex-density-comfortable {
+  .pulex-empty-ctas .pulex-empty-primary-cta.bp4-button,
+  .pulex-empty-ctas .pulex-empty-secondary-cta.bp4-button {
+    min-height: 44px;
+  }
+}
+
+@container pulex-empty-pane (max-width: 580px) {
+  .main-empty-card {
+    padding: 32px 24px;
+  }
+
+  .pulex-empty-ctas {
+    flex-direction: column;
+    align-items: stretch;
+    max-width: 240px;
+    gap: 8px;
+  }
+
+  .pulex-empty-ctas .pulex-empty-primary-cta.bp4-button,
+  .pulex-empty-ctas .pulex-empty-secondary-cta.bp4-button {
+    width: 100%;
+    justify-content: center;
   }
 }
 
@@ -279,19 +338,19 @@ table {
 .main-error-title {
   font-size: 18px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--hig-label, #1c1c1e);
   margin: 0 0 8px 0;
 }
 
 .main-error-title {
-  color: var(--pulex-status-danger-text, #991b1b);
+  color: var(--pulex-status-danger-text, #9b111e);
 }
 
 .main-loading-subtitle,
 .main-empty-desc,
 .main-error-desc {
   font-size: 13px;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   margin: 0 0 20px 0;
   max-width: 72ch;
   line-height: 1.5;
@@ -310,13 +369,13 @@ table {
   font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
 }
 
 .main-loading-hint {
   margin-top: 18px;
   font-size: 11px;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   font-style: italic;
   max-width: 72ch;
   line-height: 1.5;
@@ -324,59 +383,58 @@ table {
 }
 
 /* ==========================================================================
-   Google Material Design 3 Native Dark & Light Theme System (Toad v2.1)
-   Replaces legacy CSS Inversion Filter with First-Class Semantic Design Tokens
+   Apple HIG / Material Compatibility Light & Dark Surface Bridges
    ========================================================================== */
 
 :root {
-  /* Google Material 3 Light Baseline Tokens */
-  --md-sys-color-surface: #ffffff;
-  --md-sys-color-surface-dim: #f8fafc;
-  --md-sys-color-surface-container-low: #f8fafc;
-  --md-sys-color-surface-container: #f1f5f9;
-  --md-sys-color-surface-container-high: #ffffff;
-  --md-sys-color-on-surface: #1f1f1f;
-  --md-sys-color-on-surface-variant: #444746;
-  --md-sys-color-outline: #747775;
-  --md-sys-color-outline-variant: #c4c7c5;
-  --md-sys-color-primary: #1a73e8; /* Google Blue */
-  --md-sys-color-primary-container: #d3e3fd;
+  /* Apple HIG Light Compatibility Bridges */
+  --md-sys-color-surface: var(--hig-bg-primary, #ffffff);
+  --md-sys-color-surface-dim: var(--hig-bg-secondary, #f6f7f9);
+  --md-sys-color-surface-container-low: var(--hig-bg-grouped, #f2f2f7);
+  --md-sys-color-surface-container: var(--hig-bg-chrome, #f5f5f7);
+  --md-sys-color-surface-container-high: var(--hig-bg-elevated, #ffffff);
+  --md-sys-color-on-surface: var(--hig-label, #1c1c1e);
+  --md-sys-color-on-surface-variant: var(--hig-label-secondary, #3c3c43);
+  --md-sys-color-outline: var(--hig-gray, #6e6e73);
+  --md-sys-color-outline-variant: var(--hig-separator-opaque, #d1d1d6);
+  --md-sys-color-primary: var(--hig-blue, #007aff);
+  --md-sys-color-primary-container: rgba(0, 122, 255, 0.14);
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-secondary: #00796b;
-  --md-sys-color-tertiary: #b06000; /* Google Amber */
-  --md-sys-color-error: #ba1a1a;
-  --toad-col-auto-str: #b45309;
+  --md-sys-color-secondary: var(--hig-green, #1e824c);
+  --md-sys-color-tertiary: var(--hig-orange, #c96a00);
+  --md-sys-color-error: var(--hig-red, #d70015);
+  --toad-col-auto-str: var(--hig-orange-text, #7a3b00);
   --toad-grid-row-even: #ffffff;
-  --toad-grid-row-odd: #f8fafc;
-  --toad-grid-header: #f1f5f9;
-  --toad-scrollbar-thumb: #cbd5e1;
+  --toad-grid-row-odd: #f6f7f9;
+  --toad-grid-header: #f5f5f7;
+  --toad-scrollbar-thumb: #c7c7cc;
 }
 
 html.toad-dark,
 html.bp4-dark,
 body.toad-dark,
 body.bp4-dark {
-  /* Google Material 3 Dark Baseline Ergonomic Slate Tokens */
-  --md-sys-color-surface: #1e1f24; /* M3 Dark baseline */
-  --md-sys-color-surface-dim: #18181c; /* Deepest canvas - gentle ergonomic slate (replaces OLED #0e0f12) */
-  --md-sys-color-surface-container-low: #1b1c21; /* Inner container & sidebar canvas */
-  --md-sys-color-surface-container: #25262c; /* Elevated container & ActivityBar */
-  --md-sys-color-surface-container-high: #2d2f36; /* Modal / Dialog surface */
-  --md-sys-color-on-surface: #e3e3e8; /* 87% High Emphasis */
-  --md-sys-color-on-surface-variant: #9da1b0; /* 60% Medium Emphasis */
-  --md-sys-color-outline: #8e9099;
-  --md-sys-color-outline-variant: #3c3e47;
-  --md-sys-color-primary: #8ab4f8; /* Google Blue Dark */
-  --md-sys-color-primary-container: #1f385c;
-  --md-sys-color-on-primary: #041e49;
-  --md-sys-color-secondary: #80cbc4;
-  --md-sys-color-tertiary: #fdd663; /* Google Amber Dark */
-  --md-sys-color-error: #f28b82;
-  --toad-col-auto-str: #fdd663; /* Soft Gold for str001 in Dark Mode */
+  /* Apple HIG Dark Ergonomic Slate Compatibility Bridges */
+  --md-sys-color-surface: #1e1f24;
+  --md-sys-color-surface-dim: #18181c;
+  --md-sys-color-surface-container-low: #1b1c21;
+  --md-sys-color-surface-container: #25262c;
+  --md-sys-color-surface-container-high: #2d2f36;
+  --md-sys-color-on-surface: var(--hig-label, #f5f5f7);
+  --md-sys-color-on-surface-variant: var(--hig-label-secondary, #d1d1d6);
+  --md-sys-color-outline: var(--hig-gray, #8e8e93);
+  --md-sys-color-outline-variant: var(--hig-separator-opaque, #38383a);
+  --md-sys-color-primary: var(--hig-blue, #66b8ff);
+  --md-sys-color-primary-container: rgba(102, 184, 255, 0.18);
+  --md-sys-color-on-primary: #0a1929;
+  --md-sys-color-secondary: var(--hig-green, #30d158);
+  --md-sys-color-tertiary: var(--hig-orange, #ff9f0a);
+  --md-sys-color-error: var(--hig-red, #ff453a);
+  --toad-col-auto-str: var(--hig-orange-text, #ffd452);
   --toad-grid-row-even: #1e1f24;
   --toad-grid-row-odd: #23252b;
   --toad-grid-header: #25262c;
-  --toad-scrollbar-thumb: #3c3e47;
+  --toad-scrollbar-thumb: #3a3a3c;
 
   background-color: var(--md-sys-color-surface-dim) !important;
   color: var(--md-sys-color-on-surface) !important;
@@ -412,11 +470,11 @@ html, body, .toad-app-pane, .tad-app-pane {
 }
 
 /* ==========================================================================
-   Google Material 3 Dark Theme for Center Cards & Grid Borders (Toad v2.3.2)
+   Apple HIG Dark Theme for Center Cards & Grid Borders
    ========================================================================== */
 .bp4-dark, .toad-dark {
   .slickgrid-container {
-    border-left-color: var(--md-sys-color-outline-variant, #3c3e47) !important;
+    border-left: none !important;
   }
 
   .center-loading-pane,
@@ -428,37 +486,39 @@ html, body, .toad-app-pane, .tad-app-pane {
   .main-loading-card,
   .main-empty-card,
   .main-error-card {
-    background: var(--md-sys-color-surface-container, #25262c) !important;
-    border-color: var(--md-sys-color-outline-variant, #3c3e47) !important;
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5) !important;
+    background: var(--hig-bg-elevated, #2c2c2e) !important;
+    border-color: var(--hig-separator-opaque, #38383a) !important;
+    box-shadow: var(--hig-shadow-card, 0 1px 4px rgba(0, 0, 0, 0.32)) !important;
   }
 
   .main-loading-title,
   .main-empty-title {
-    color: var(--md-sys-color-on-surface, #e3e3e8) !important;
+    color: var(--hig-label, #f5f5f7) !important;
   }
 
   .main-loading-subtitle,
   .main-empty-desc,
   .main-loading-progress-stats,
   .main-loading-hint {
-    color: var(--pulex-muted-text, #c4c8d4) !important;
+    color: var(--pulex-muted-text, #d1d1d6) !important;
   }
 
   .main-error-title {
-    color: var(--pulex-status-danger-text, #fca5a5) !important;
+    color: var(--pulex-status-danger-text, #ffbfb8) !important;
   }
 
   .main-empty-icon {
-    color: var(--pulex-muted-text, #c4c8d4);
+    color: var(--pulex-muted-text, #d1d1d6);
   }
 
-  .pulex-empty-secondary-cta.bp4-button {
-    color: var(--pulex-muted-text, #c4c8d4);
+  .pulex-empty-ctas .pulex-empty-secondary-cta.bp4-button {
+    border-color: rgba(255, 255, 255, 0.16);
+    color: var(--pulex-muted-text, #d1d1d6);
 
     &:hover {
       background-color: rgba(255, 255, 255, 0.08);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
+      border-color: rgba(255, 255, 255, 0.28);
+      color: var(--hig-label, #f5f5f7);
     }
   }
 }
@@ -537,7 +597,7 @@ textarea:focus-visible,
 .bp4-editable-text.bp4-intent-primary.bp4-editable-text-editing::before,
 .bp4-tag-input.bp4-active,
 .bp4-tag-input.bp4-active.bp4-intent-primary {
-  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #64748b) !important;
+  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #6e6e73) !important;
 }
 
 .bp4-dark .bp4-input:focus,
@@ -550,7 +610,7 @@ textarea:focus-visible,
 .bp4-tag-input.bp4-dark.bp4-active,
 .bp4-dark .bp4-tag-input.bp4-active.bp4-intent-primary,
 .bp4-tag-input.bp4-dark.bp4-active.bp4-intent-primary {
-  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #8b92a5) !important;
+  box-shadow: inset 0 0 0 1px var(--pulex-control-border, #8e8e93) !important;
 }
 
 html.pulex-density-comfortable {

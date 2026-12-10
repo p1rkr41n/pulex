@@ -243,6 +243,8 @@ export class MultipleLoadingManager {
   private pendingActiveOpenKey: string | null = null;
   private pendingTabOpens: Map<string, PendingTabOpenEntry> = new Map();
   private isPaused: boolean = false;
+  private pauseDepth: number = 0;
+  private pauseChain: Promise<void> = Promise.resolve();
   private firstPageCache: Map<string, FirstPageCacheEntry> = new Map();
   private currentRewarmSize: number = 0;
   private dispatchSeq: number = 0;
@@ -297,26 +299,38 @@ export class MultipleLoadingManager {
     // Queue concurrency limits are owned by Rust `IngestionScheduler` via live config.ini.
   }
 
-  public async pause(): Promise<void> {
+  public pause(): Promise<void> {
+    this.pauseDepth += 1;
     this.isPaused = true;
-    if (this.isTauriRuntimeBridge()) {
-      try {
-        await getHostBridge().invoke("toad:ingest_pause", {});
-      } catch (err) {
-        log.debug("[MultipleLoading] toad:ingest_pause non-fatal error:", err);
-      }
+    if (this.pauseDepth === 1 && this.isTauriRuntimeBridge()) {
+      this.pauseChain = this.pauseChain.then(async () => {
+        try {
+          await getHostBridge().invoke("toad:ingest_pause", {});
+        } catch (err) {
+          log.debug("[MultipleLoading] toad:ingest_pause non-fatal error:", err);
+        }
+      });
     }
+    return this.pauseChain;
   }
 
-  public async resume(): Promise<void> {
-    this.isPaused = false;
-    if (this.isTauriRuntimeBridge()) {
-      try {
-        await getHostBridge().invoke("toad:ingest_resume", {});
-      } catch (err) {
-        log.debug("[MultipleLoading] toad:ingest_resume non-fatal error:", err);
+  public resume(): Promise<void> {
+    if (this.pauseDepth > 0) {
+      this.pauseDepth -= 1;
+    }
+    if (this.pauseDepth === 0) {
+      this.isPaused = false;
+      if (this.isTauriRuntimeBridge()) {
+        this.pauseChain = this.pauseChain.then(async () => {
+          try {
+            await getHostBridge().invoke("toad:ingest_resume", {});
+          } catch (err) {
+            log.debug("[MultipleLoading] toad:ingest_resume non-fatal error:", err);
+          }
+        });
       }
     }
+    return this.pauseChain;
   }
 
   public setStateRef(stateRef: StateRef<AppState>) {
@@ -581,6 +595,8 @@ export class MultipleLoadingManager {
     this.cancelledKeys.clear();
     this.pendingActiveOpenKey = null;
     this.pendingTabOpens.clear();
+    this.pauseDepth = 0;
+    this.isPaused = false;
     this.notify();
   }
 
@@ -1016,7 +1032,7 @@ export class MultipleLoadingManager {
     if (!snap || typeof snap !== "object") {
       return;
     }
-    if (typeof snap.isPaused === "boolean") {
+    if (typeof snap.isPaused === "boolean" && this.pauseDepth === 0) {
       this.isPaused = snap.isPaused;
     }
 

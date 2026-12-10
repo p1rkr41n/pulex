@@ -113,15 +113,74 @@ export interface ColWidths {
   status: number;
 }
 
-export const DEFAULT_COL_WIDTHS: ColWidths = {
-  name: 140,
-  dir: 120,
-  size: 70,
-  status: 60,
+export const MIN_COL_WIDTH = 45;
+export const MAX_COL_WIDTH = 640;
+
+const COL_HEADERS: Record<TableSortCol, string> = {
+  name: "Name",
+  dir: "Dirpath",
+  size: "Size",
+  status: "Status",
 };
 
-export const MIN_COL_WIDTH = 45;
-export const MAX_COL_WIDTH = 400;
+const HEADER_FONT =
+  "600 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+const NAME_CELL_FONT =
+  "500 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+const CELL_FONT =
+  "400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+
+const HEADER_CHAR_WIDTH = 6.8;
+const NAME_CHAR_WIDTH = 6.6;
+const CELL_CHAR_WIDTH = 6.3;
+
+const HEADER_CHROME_WIDTH = 48;
+const CELL_HORIZONTAL_PADDING = 16;
+const NAME_ICON_WIDTH = 18;
+const STATUS_SPINNER_CHROME = 15;
+const STATUS_DOT_WIDTH = 14;
+
+let cachedProjectTableMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+const getProjectTableMeasureContext = (): CanvasRenderingContext2D | null => {
+  if (cachedProjectTableMeasureCtx !== undefined) {
+    return cachedProjectTableMeasureCtx;
+  }
+  try {
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const canvas = document.createElement("canvas");
+      if (canvas && typeof canvas.getContext === "function") {
+        cachedProjectTableMeasureCtx = canvas.getContext("2d");
+        return cachedProjectTableMeasureCtx;
+      }
+    }
+  } catch {
+    // Headless or restricted DOM without canvas support
+  }
+  cachedProjectTableMeasureCtx = null;
+  return null;
+};
+
+const measureProjectTableTextWidth = (
+  text: string,
+  font: string,
+  fallbackCharWidth: number
+): number => {
+  if (!text) return 0;
+  const ctx = getProjectTableMeasureContext();
+  if (ctx) {
+    try {
+      ctx.font = font;
+      const metrics = ctx.measureText(text);
+      if (metrics && Number.isFinite(metrics.width) && metrics.width > 0) {
+        return metrics.width;
+      }
+    } catch {
+      // Fall back to character-width approximation
+    }
+  }
+  return fallbackCharWidth * text.length;
+};
 
 export const calculateAutoFitWidth = (maxLen: number): number => {
   return Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, Math.round(maxLen * 7.0 + 24)));
@@ -132,6 +191,68 @@ export interface ProjectTableFileItem extends ProjectWorkspaceFile {
   effectiveStatus: string;
   loadingPercent?: number;
 }
+
+export const computeAutoFitColWidth = (
+  col: TableSortCol,
+  items: ProjectTableFileItem[]
+): number => {
+  const headerWidth = Math.ceil(
+    measureProjectTableTextWidth(COL_HEADERS[col], HEADER_FONT, HEADER_CHAR_WIDTH) +
+      HEADER_CHROME_WIDTH
+  );
+  let maxWidth = headerWidth;
+
+  for (const item of items) {
+    let cellWidth = 0;
+    if (col === "name") {
+      cellWidth = Math.ceil(
+        measureProjectTableTextWidth(item.fileName || "", NAME_CELL_FONT, NAME_CHAR_WIDTH) +
+          NAME_ICON_WIDTH +
+          CELL_HORIZONTAL_PADDING
+      );
+    } else if (col === "dir") {
+      cellWidth = Math.ceil(
+        measureProjectTableTextWidth(item.relDir || "", CELL_FONT, CELL_CHAR_WIDTH) +
+          CELL_HORIZONTAL_PADDING
+      );
+    } else if (col === "size") {
+      cellWidth = Math.ceil(
+        measureProjectTableTextWidth(
+          formatFileBytes(item.fileSizeBytes),
+          CELL_FONT,
+          CELL_CHAR_WIDTH
+        ) + CELL_HORIZONTAL_PADDING
+      );
+    } else if (col === "status") {
+      if ((item.effectiveStatus || "").toUpperCase() === "PROCESSING") {
+        const pctLabel = `${Math.round(item.loadingPercent ?? 0)}%`;
+        cellWidth = Math.ceil(
+          measureProjectTableTextWidth(pctLabel, CELL_FONT, CELL_CHAR_WIDTH) +
+            STATUS_SPINNER_CHROME +
+            CELL_HORIZONTAL_PADDING
+        );
+      } else {
+        cellWidth = STATUS_DOT_WIDTH + CELL_HORIZONTAL_PADDING;
+      }
+    }
+    if (cellWidth > maxWidth) {
+      maxWidth = cellWidth;
+    }
+  }
+
+  return Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, maxWidth));
+};
+
+export const computeAutoFitColWidths = (
+  items: ProjectTableFileItem[]
+): ColWidths => ({
+  name: computeAutoFitColWidth("name", items),
+  dir: computeAutoFitColWidth("dir", items),
+  size: computeAutoFitColWidth("size", items),
+  status: computeAutoFitColWidth("status", items),
+});
+
+export const DEFAULT_COL_WIDTHS: ColWidths = computeAutoFitColWidths([]);
 
 export function sortFiles(
   files: ProjectTableFileItem[],
@@ -189,179 +310,14 @@ export function filterFiles(
   return result;
 }
 
-interface HoverableCellCardProps {
-  card: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-  rowFocused?: boolean;
-  tooltipId?: string;
-  onDismiss?: () => void;
+export const FILE_HOVER_OPEN_DELAY_MS = 1500;
+export const FILE_HOVER_CLOSE_DELAY_MS = 200;
+
+interface HoverCardState {
+  filePath: string;
+  tooltipId: string;
+  coords: { left: number; top: number };
 }
-
-const HoverableCellCard: React.FC<HoverableCellCardProps> = ({
-  card,
-  children,
-  className,
-  rowFocused = false,
-  tooltipId,
-  onDismiss,
-}) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [coords, setCoords] = useState<{ left: number; top: number }>({
-    left: 280,
-    top: 120,
-  });
-  const triggerRef = useRef<HTMLDivElement | null>(null);
-  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dismissedRef = useRef(false);
-  const isHoveredRef = useRef(false);
-  const onDismissRef = useRef(onDismiss);
-  onDismissRef.current = onDismiss;
-
-  const clearTimers = () => {
-    if (openTimerRef.current !== null) {
-      clearTimeout(openTimerRef.current);
-      openTimerRef.current = null;
-    }
-    if (closeTimerRef.current !== null) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  };
-
-  const updateCoords = () => {
-    const rect = triggerRef.current?.getBoundingClientRect?.();
-    if (!rect) return;
-    const winW = typeof window !== "undefined" ? window.innerWidth || 1024 : 1024;
-    const winH = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
-    const left = Math.max(8, Math.min(rect.right + 8, winW - 350));
-    const top = Math.max(8, Math.min(rect.top, winH - 180));
-    setCoords({ left, top });
-  };
-
-  const scheduleOpen = () => {
-    if (dismissedRef.current) return;
-    if (closeTimerRef.current !== null) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (isOpen || openTimerRef.current !== null) return;
-    openTimerRef.current = setTimeout(() => {
-      openTimerRef.current = null;
-      updateCoords();
-      setIsOpen(true);
-    }, 350);
-  };
-
-  const scheduleClose = () => {
-    if (openTimerRef.current !== null) {
-      clearTimeout(openTimerRef.current);
-      openTimerRef.current = null;
-    }
-    if (closeTimerRef.current !== null) {
-      clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      setIsOpen(false);
-    }, 200);
-  };
-
-  useEffect(() => {
-    return () => clearTimers();
-  }, []);
-
-  useEffect(() => {
-    if (rowFocused) {
-      dismissedRef.current = false;
-      updateCoords();
-      if (closeTimerRef.current !== null) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setIsOpen(true);
-    } else if (!isHoveredRef.current) {
-      clearTimers();
-      setIsOpen(false);
-    }
-  }, [rowFocused]);
-
-  useEffect(() => {
-    if (!isOpen || typeof window === "undefined") return;
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || e.key === "Esc") {
-        dismissedRef.current = true;
-        clearTimers();
-        setIsOpen(false);
-        onDismissRef.current?.();
-      }
-    };
-    window.addEventListener("keydown", handleEsc);
-    return () => window.removeEventListener("keydown", handleEsc);
-  }, [isOpen]);
-
-  return (
-    <div
-      ref={triggerRef}
-      className={className}
-      onMouseEnter={() => {
-        isHoveredRef.current = true;
-        dismissedRef.current = false;
-        scheduleOpen();
-      }}
-      onMouseLeave={() => {
-        isHoveredRef.current = false;
-        scheduleClose();
-      }}
-      onFocus={() => {
-        dismissedRef.current = false;
-        updateCoords();
-        if (closeTimerRef.current !== null) {
-          clearTimeout(closeTimerRef.current);
-          closeTimerRef.current = null;
-        }
-        setIsOpen(true);
-      }}
-      onBlur={() => {
-        if (!rowFocused) {
-          scheduleClose();
-        }
-      }}
-    >
-      {children}
-      {isOpen && (
-        <div
-          id={tooltipId}
-          className="pulex-file-hover-card file-hover-card"
-          role="tooltip"
-          style={{
-            position: "fixed",
-            left: coords.left,
-            top: coords.top,
-            zIndex: 2800,
-          }}
-          onMouseEnter={() => {
-            isHoveredRef.current = true;
-            if (closeTimerRef.current !== null) {
-              clearTimeout(closeTimerRef.current);
-              closeTimerRef.current = null;
-            }
-          }}
-          onMouseLeave={() => {
-            isHoveredRef.current = false;
-            if (!rowFocused) {
-              scheduleClose();
-            }
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {card}
-        </div>
-      )}
-    </div>
-  );
-};
 
 export interface ProjectFilesTableProps {
   files: ProjectWorkspaceFile[];
@@ -379,7 +335,89 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
   stateRef,
 }) => {
   const tableId = useId();
-  const [colWidths, setColWidths] = useState<ColWidths>(DEFAULT_COL_WIDTHS);
+  const [updateTick, forceUpdate] = useReducer((x) => x + 1, 0);
+
+  const getEffectiveStatus = (
+    f: ProjectWorkspaceFile
+  ): { status: string; percent?: number } => {
+    const dsPath: DataSourcePath = {
+      sourceId: { providerName: "localfs", resourceId: f.filePath },
+      path: ["."],
+    };
+    const key = JSON.stringify(dsPath);
+    const canonical = getCanonicalPathFromDSPath(dsPath);
+    const manager = MultipleLoadingManager.getInstance();
+    const item = manager.getItem(key) || manager.getItemByCanonical(canonical);
+
+    if (item) {
+      if (item.status === "processing") {
+        return { status: "PROCESSING", percent: item.percent };
+      }
+      if (item.status === "ready") return { status: "READY" };
+      if (item.status === "modified") return { status: "MODIFIED" };
+      if (item.status === "error") return { status: "ERROR" };
+      if (item.status === "pending" || item.status === "idle") return { status: "PENDING" };
+    }
+
+    if (stateRef) {
+      const appState = mutableGet(stateRef);
+      const rawTabs = (appState as unknown as AppStateWithTabs).tabs;
+      if (Immutable.List.isList(rawTabs)) {
+        const tabs = rawTabs as Immutable.List<TabEntry>;
+        const normTarget = canonical.replace(/[\/\\]+/g, "\\").toLowerCase();
+        const hasReadyTab = tabs.some(
+          (t) =>
+            t.canonicalPath != null &&
+            t.canonicalPath.replace(/[\/\\]+/g, "\\").toLowerCase() === normTarget &&
+            t.viewState?.dataView != null
+        );
+        if (hasReadyTab) {
+          return { status: "READY" };
+        }
+      }
+      if (appState.viewState?.dsPath) {
+        const curCanon = getCanonicalPathFromDSPath(appState.viewState.dsPath);
+        if (curCanon === canonical) {
+          return { status: "READY" };
+        }
+      }
+    }
+
+    const rawStatus = (f.status || "READY").toUpperCase();
+    if (rawStatus === "STARTED" || rawStatus === "PROCESSING") {
+      return { status: "PROCESSING", percent: item?.percent ?? 0 };
+    }
+
+    return { status: rawStatus };
+  };
+
+  const tableItems: ProjectTableFileItem[] = useMemo(() => {
+    return files.map((f) => {
+      const eff = getEffectiveStatus(f);
+      return {
+        ...f,
+        relDir: getRelativeParentDir(f.filePath, f.folderRoot),
+        effectiveStatus: eff.status,
+        loadingPercent: eff.percent,
+      };
+    });
+  }, [files, updateTick]);
+
+  const filesLayoutSignature = useMemo(() => {
+    return tableItems
+      .map(
+        (f) =>
+          `${f.filePath}\0${f.fileName}\0${f.relDir}\0${formatFileBytes(f.fileSizeBytes)}`
+      )
+      .join("\n");
+  }, [tableItems]);
+
+  const [colWidths, setColWidths] = useState<ColWidths>(() =>
+    computeAutoFitColWidths(tableItems)
+  );
+  const userResizedColsRef = useRef<Set<TableSortCol>>(new Set());
+  const prevLayoutSigRef = useRef<string>(filesLayoutSignature);
+
   const [selectedRowPath, setSelectedRowPath] = useState<string | null>(
     activeFilePath || null
   );
@@ -400,8 +438,50 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     y: number;
     file: ProjectWorkspaceFile;
   } | null>(null);
-  const [updateTick, forceUpdate] = useReducer((x) => x + 1, 0);
   const contextRestoreRef = useRef<HTMLElement | null>(null);
+
+  const [hoverCardState, setHoverCardState] = useState<HoverCardState | null>(null);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoveredRowRef = useRef<{ filePath: string; el: HTMLElement } | null>(null);
+  const isCardHoveredRef = useRef<boolean>(false);
+  const dismissedPathRef = useRef<string | null>(null);
+  const pendingRowPathRef = useRef<string | null>(null);
+  const focusedRowPathRef = useRef<string | null>(null);
+  focusedRowPathRef.current = focusedRowPath;
+
+  // Re-autofit non-manually-resized columns when files or directories change
+  useEffect(() => {
+    if (prevLayoutSigRef.current === filesLayoutSignature) {
+      return;
+    }
+    const wasEmpty = prevLayoutSigRef.current === "";
+    const isEmpty = filesLayoutSignature === "";
+    prevLayoutSigRef.current = filesLayoutSignature;
+
+    if ((wasEmpty && !isEmpty) || isEmpty) {
+      userResizedColsRef.current.clear();
+    }
+
+    const autoWidths = computeAutoFitColWidths(tableItems);
+    setColWidths((prev) => {
+      const next: ColWidths = {
+        name: userResizedColsRef.current.has("name") ? prev.name : autoWidths.name,
+        dir: userResizedColsRef.current.has("dir") ? prev.dir : autoWidths.dir,
+        size: userResizedColsRef.current.has("size") ? prev.size : autoWidths.size,
+        status: userResizedColsRef.current.has("status") ? prev.status : autoWidths.status,
+      };
+      if (
+        next.name === prev.name &&
+        next.dir === prev.dir &&
+        next.size === prev.size &&
+        next.status === prev.status
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [filesLayoutSignature, tableItems]);
 
   // Sync selectedRowPath if activeFilePath prop changes externally
   useEffect(() => {
@@ -479,75 +559,9 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     }));
   };
 
-  const getEffectiveStatus = (
-    f: ProjectWorkspaceFile
-  ): { status: string; percent?: number } => {
-    const dsPath: DataSourcePath = {
-      sourceId: { providerName: "localfs", resourceId: f.filePath },
-      path: ["."],
-    };
-    const key = JSON.stringify(dsPath);
-    const canonical = getCanonicalPathFromDSPath(dsPath);
-    const manager = MultipleLoadingManager.getInstance();
-    const item = manager.getItem(key) || manager.getItemByCanonical(canonical);
-
-    if (item) {
-      if (item.status === "processing") {
-        return { status: "PROCESSING", percent: item.percent };
-      }
-      if (item.status === "ready") return { status: "READY" };
-      if (item.status === "modified") return { status: "MODIFIED" };
-      if (item.status === "error") return { status: "ERROR" };
-      if (item.status === "pending" || item.status === "idle") return { status: "PENDING" };
-    }
-
-    if (stateRef) {
-      const appState = mutableGet(stateRef);
-      const rawTabs = (appState as unknown as AppStateWithTabs).tabs;
-      if (Immutable.List.isList(rawTabs)) {
-        const tabs = rawTabs as Immutable.List<TabEntry>;
-        const normTarget = canonical.replace(/[\/\\]+/g, "\\").toLowerCase();
-        const hasReadyTab = tabs.some(
-          (t) =>
-            t.canonicalPath != null &&
-            t.canonicalPath.replace(/[\/\\]+/g, "\\").toLowerCase() === normTarget &&
-            t.viewState?.dataView != null
-        );
-        if (hasReadyTab) {
-          return { status: "READY" };
-        }
-      }
-      if (appState.viewState?.dsPath) {
-        const curCanon = getCanonicalPathFromDSPath(appState.viewState.dsPath);
-        if (curCanon === canonical) {
-          return { status: "READY" };
-        }
-      }
-    }
-
-    const rawStatus = (f.status || "READY").toUpperCase();
-    if (rawStatus === "STARTED" || rawStatus === "PROCESSING") {
-      return { status: "PROCESSING", percent: item?.percent ?? 0 };
-    }
-
-    return { status: rawStatus };
-  };
-
   const normPath = (p?: string): string => {
     return (p || "").replace(/\\/g, "/").toLowerCase();
   };
-
-  const tableItems: ProjectTableFileItem[] = useMemo(() => {
-    return files.map((f) => {
-      const eff = getEffectiveStatus(f);
-      return {
-        ...f,
-        relDir: getRelativeParentDir(f.filePath, f.folderRoot),
-        effectiveStatus: eff.status,
-        loadingPercent: eff.percent,
-      };
-    });
-  }, [files, updateTick]);
 
   const displayedFiles = useMemo(() => {
     const filtered = filterFiles(tableItems, colFilters);
@@ -566,6 +580,9 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       if (!draggingRef.current) return;
       const rawDelta = moveEvt.clientX - draggingRef.current.startX;
       const delta = rawDelta === -Infinity ? -Infinity : (Number.isFinite(rawDelta) ? rawDelta : 0);
+      if (delta !== 0) {
+        userResizedColsRef.current.add(draggingRef.current.col);
+      }
       const newWidth = Math.max(MIN_COL_WIDTH, draggingRef.current.startWidth + delta);
       setColWidths((prev) => ({
         ...prev,
@@ -593,31 +610,8 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       e.stopPropagation();
       e.preventDefault();
     }
-    let maxLen = 0;
-    if (col === "name") {
-      maxLen = "Name".length;
-      displayedFiles.forEach((f) => {
-        if (f.fileName && f.fileName.length > maxLen) maxLen = f.fileName.length;
-      });
-    } else if (col === "dir") {
-      maxLen = "DirPath".length;
-      displayedFiles.forEach((f) => {
-        if (f.relDir && f.relDir.length > maxLen) maxLen = f.relDir.length;
-      });
-    } else if (col === "size") {
-      maxLen = "Size".length;
-      displayedFiles.forEach((f) => {
-        const s = formatFileBytes(f.fileSizeBytes);
-        if (s.length > maxLen) maxLen = s.length;
-      });
-    } else if (col === "status") {
-      maxLen = "Status".length;
-      displayedFiles.forEach((f) => {
-        const st = f.effectiveStatus || "";
-        if (st.length > maxLen) maxLen = st.length;
-      });
-    }
-    const fitWidth = calculateAutoFitWidth(maxLen);
+    userResizedColsRef.current.delete(col);
+    const fitWidth = computeAutoFitColWidth(col, displayedFiles);
     setColWidths((prev) => ({ ...prev, [col]: fitWidth }));
   };
 
@@ -633,7 +627,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       return (
         <span
           className="status-indicator status-processing"
-          title={`Loading ${pct}%`}
+          aria-label={`Loading ${pct}%`}
           style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
         >
           <Spinner size={11} intent={Intent.PRIMARY} />
@@ -645,14 +639,14 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
     }
     if (s === "READY" || s === "VALID") {
       return (
-        <span className="status-indicator status-ready" title="Ready">
+        <span className="status-indicator status-ready" aria-label="Ready">
           ●
         </span>
       );
     }
     if (s === "MODIFIED") {
       return (
-        <span className="status-indicator status-modified" title="Modified">
+        <span className="status-indicator status-modified" aria-label="Modified">
           ●
         </span>
       );
@@ -661,7 +655,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       return (
         <span
           className="status-indicator status-error"
-          title="Error"
+          aria-label="Error"
           style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
         >
           <Icon icon="error" size={12} style={{ color: "var(--pulex-status-danger, #dc2626)" }} />
@@ -669,7 +663,7 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       );
     }
     return (
-      <span className="status-indicator status-pending" title="Pending">
+      <span className="status-indicator status-pending" aria-label="Pending">
         ◌
       </span>
     );
@@ -778,9 +772,87 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
       ]
     : [];
 
+  const clearHoverTimers = () => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    pendingRowPathRef.current = null;
+  };
+
+  const computeHoverCoords = (rowEl: HTMLElement): { left: number; top: number } => {
+    const rowRect = rowEl.getBoundingClientRect?.();
+    if (!rowRect) {
+      return { left: 280, top: 120 };
+    }
+    const containerRect = tableContainerRef.current?.getBoundingClientRect?.();
+    const winW = typeof window !== "undefined" ? window.innerWidth || 1024 : 1024;
+    const winH = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+    const anchorRight =
+      containerRect && containerRect.right > 0
+        ? Math.min(rowRect.right, containerRect.right)
+        : rowRect.right;
+    const left = Math.max(8, Math.min(anchorRight + 8, winW - 350));
+    const top = Math.max(8, Math.min(rowRect.top, winH - 180));
+    return { left, top };
+  };
+
+  const scheduleHoverClose = () => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+      pendingRowPathRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (hoveredRowRef.current || isCardHoveredRef.current || focusedRowPathRef.current) {
+        return;
+      }
+      setHoverCardState(null);
+    }, FILE_HOVER_CLOSE_DELAY_MS);
+  };
+
+  useEffect(() => {
+    return () => clearHoverTimers();
+  }, []);
+
+  useEffect(() => {
+    if (!hoverCardState || typeof window === "undefined") return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Esc") {
+        dismissedPathRef.current = hoverCardState.filePath;
+        clearHoverTimers();
+        setHoverCardState(null);
+        setFocusedRowPath(null);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [hoverCardState]);
+
+  const activeHoverFile = hoverCardState
+    ? displayedFiles.find(
+        (item) => normPath(item.filePath) === normPath(hoverCardState.filePath)
+      ) || null
+    : null;
+
+  const totalTableWidth =
+    colWidths.name + colWidths.dir + colWidths.size + colWidths.status;
+
   return (
     <div className="project-table-container" ref={tableContainerRef}>
-      <table className="project-files-table" aria-label="Project files">
+      <table
+        className="project-files-table"
+        aria-label="Project files"
+        style={{ width: totalTableWidth }}
+      >
         <colgroup>
           <col style={{ width: colWidths.name }} />
           <col style={{ width: colWidths.dir }} />
@@ -810,8 +882,12 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
               const isRowFocused = focusedRowPath
                 ? normPath(focusedRowPath) === normPath(f.filePath)
                 : false;
+              const isHoverCardForRow = Boolean(
+                activeHoverFile &&
+                  hoverCardState &&
+                  normPath(hoverCardState.filePath) === normPath(f.filePath)
+              );
               const hoverCardId = `${tableId}-file-hover-${idx}`;
-              const parentDir = getFullParentDir(f.filePath);
 
               let rowClass = "file-table-row";
               let rowStyle: React.CSSProperties | undefined = undefined;
@@ -848,22 +924,117 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                   key={f.filePath}
                   className={rowClass}
                   tabIndex={0}
-                  aria-describedby={isRowFocused ? hoverCardId : undefined}
+                  aria-describedby={isHoverCardForRow ? hoverCardId : undefined}
                   style={rowStyle}
-                  onFocus={() => setFocusedRowPath(f.filePath)}
+                  onMouseEnter={(e) => {
+                    const rowEl = e.currentTarget;
+                    hoveredRowRef.current = { filePath: f.filePath, el: rowEl };
+                    if (closeTimerRef.current !== null) {
+                      clearTimeout(closeTimerRef.current);
+                      closeTimerRef.current = null;
+                    }
+                    dismissedPathRef.current = null;
+
+                    if (
+                      hoverCardState &&
+                      normPath(hoverCardState.filePath) === normPath(f.filePath)
+                    ) {
+                      return;
+                    }
+
+                    if (hoverCardState) {
+                      setHoverCardState(null);
+                    }
+
+                    if (
+                      openTimerRef.current !== null &&
+                      normPath(pendingRowPathRef.current || "") === normPath(f.filePath)
+                    ) {
+                      return;
+                    }
+
+                    if (openTimerRef.current !== null) {
+                      clearTimeout(openTimerRef.current);
+                      openTimerRef.current = null;
+                    }
+
+                    pendingRowPathRef.current = f.filePath;
+                    openTimerRef.current = setTimeout(() => {
+                      openTimerRef.current = null;
+                      pendingRowPathRef.current = null;
+                      if (
+                        dismissedPathRef.current &&
+                        normPath(dismissedPathRef.current) === normPath(f.filePath)
+                      ) {
+                        return;
+                      }
+                      const coords = computeHoverCoords(rowEl);
+                      setHoverCardState({
+                        filePath: f.filePath,
+                        tooltipId: hoverCardId,
+                        coords,
+                      });
+                    }, FILE_HOVER_OPEN_DELAY_MS);
+                  }}
+                  onMouseLeave={() => {
+                    if (
+                      hoveredRowRef.current &&
+                      normPath(hoveredRowRef.current.filePath) === normPath(f.filePath)
+                    ) {
+                      hoveredRowRef.current = null;
+                    }
+                    if (
+                      pendingRowPathRef.current &&
+                      normPath(pendingRowPathRef.current) === normPath(f.filePath) &&
+                      openTimerRef.current !== null
+                    ) {
+                      clearTimeout(openTimerRef.current);
+                      openTimerRef.current = null;
+                      pendingRowPathRef.current = null;
+                    }
+                    if (!isRowFocused) {
+                      scheduleHoverClose();
+                    }
+                  }}
+                  onFocus={(e) => {
+                    setFocusedRowPath(f.filePath);
+                    dismissedPathRef.current = null;
+                    clearHoverTimers();
+                    const coords = computeHoverCoords(e.currentTarget);
+                    setHoverCardState({
+                      filePath: f.filePath,
+                      tooltipId: hoverCardId,
+                      coords,
+                    });
+                  }}
                   onBlur={(e) => {
                     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                       setFocusedRowPath((prev) =>
                         prev && normPath(prev) === normPath(f.filePath) ? null : prev
                       );
+                      const isStillHoveredSameRow = Boolean(
+                        hoveredRowRef.current &&
+                          normPath(hoveredRowRef.current.filePath) === normPath(f.filePath)
+                      );
+                      if (!isStillHoveredSameRow && !isCardHoveredRef.current) {
+                        clearHoverTimers();
+                        setHoverCardState((prev) =>
+                          prev && normPath(prev.filePath) === normPath(f.filePath)
+                            ? null
+                            : prev
+                        );
+                      }
                     }
                   }}
                   onClick={() => handleRowClick(f)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape" || e.key === "Esc") {
-                      if (isRowFocused) {
+                      if (isRowFocused || isHoverCardForRow) {
                         e.preventDefault();
                         e.stopPropagation();
+                        dismissedPathRef.current = f.filePath;
+                        clearHoverTimers();
+                        setHoverCardState(null);
                         setFocusedRowPath(null);
                       }
                       return;
@@ -877,6 +1048,8 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                       e.stopPropagation();
                       contextRestoreRef.current = e.currentTarget;
                       const rect = e.currentTarget.getBoundingClientRect?.();
+                      clearHoverTimers();
+                      setHoverCardState(null);
                       setFocusedRowPath(null);
                       setSelectedRowPath(f.filePath);
                       setRowContextMenu({
@@ -890,6 +1063,8 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     contextRestoreRef.current = e.currentTarget;
+                    clearHoverTimers();
+                    setHoverCardState(null);
                     setFocusedRowPath(null);
                     setSelectedRowPath(f.filePath);
                     setRowContextMenu({
@@ -898,99 +1073,26 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
                       file: f,
                     });
                   }}
-                  title={f.filePath}
                 >
-                  <td className="cell-name" title={f.filePath}>
+                  <td className="cell-name">
                     {getFileFormatIcon(f.fileName)}
-                    <HoverableCellCard
-                      className="bp4-popover-target"
-                      rowFocused={isRowFocused}
-                      tooltipId={hoverCardId}
-                      onDismiss={() =>
-                        setFocusedRowPath((prev) =>
-                          prev && normPath(prev) === normPath(f.filePath) ? null : prev
-                        )
-                      }
-                      card={
-                        <>
-                          <div className="file-hover-name">{f.fileName}</div>
-                          <div className="file-hover-row">
-                            <span className="file-hover-label">Full path:</span>
-                            <span
-                              className="file-hover-val"
-                              style={{ fontFamily: "monospace", fontSize: "11px" }}
-                              title={f.filePath}
-                            >
-                              {f.filePath}
-                            </span>
-                          </div>
-                          {f.fileSizeBytes != null && f.fileSizeBytes > 0 && (
-                            <div className="file-hover-row">
-                              <span className="file-hover-label">Original size:</span>
-                              <span className="file-hover-val">
-                                {formatFileBytes(f.fileSizeBytes)} ({(f.fileSizeBytes || 0).toLocaleString()} bytes)
-                              </span>
-                            </div>
-                          )}
-                          {f.rowCount != null && f.rowCount > 0 && (
-                            <div className="file-hover-row">
-                              <span className="file-hover-label">Total rows:</span>
-                              <span className="file-hover-val">{f.rowCount.toLocaleString()} rows</span>
-                            </div>
-                          )}
-                          <div className="file-hover-row">
-                            <span className="file-hover-label">Status:</span>
-                            <span
-                              className={`file-hover-val ${
-                                f.effectiveStatus === "READY"
-                                  ? "text-success"
-                                  : f.effectiveStatus === "MODIFIED"
-                                  ? "text-danger"
-                                  : ""
-                              }`}
-                            >
-                              {f.effectiveStatus === "PROCESSING"
-                                ? `Processing (${Math.round(f.loadingPercent || 0)}%)`
-                                : f.effectiveStatus}
-                            </span>
-                          </div>
-                        </>
-                      }
-                    >
+                    <div className="bp4-popover-target">
                       <div className="file-name-wrap" style={wrapStyle}>
-                        <span className="file-name-text" title={f.filePath}>
-                          {f.fileName}
-                        </span>
+                        <span className="file-name-text">{f.fileName}</span>
                       </div>
-                    </HoverableCellCard>
+                    </div>
                   </td>
-                  <td className="cell-dir" title={parentDir}>
-                    <HoverableCellCard
-                      className="bp4-popover-target"
-                      card={
-                        <div className="file-hover-row">
-                          <span className="file-hover-label">Directory path:</span>
-                          <span
-                            className="file-hover-val"
-                            style={{ fontFamily: "monospace", fontSize: "11px" }}
-                            title={parentDir}
-                          >
-                            {parentDir}
-                          </span>
-                        </div>
-                      }
-                    >
+                  <td className="cell-dir">
+                    <div className="bp4-popover-target">
                       <div className="file-dir-wrap" style={wrapStyle}>
-                        <span className="file-dir-text" title={parentDir}>
-                          {f.relDir}
-                        </span>
+                        <span className="file-dir-text">{f.relDir}</span>
                       </div>
-                    </HoverableCellCard>
+                    </div>
                   </td>
-                  <td className="cell-size" title={`${formatFileBytes(f.fileSizeBytes)} (${(f.fileSizeBytes || 0).toLocaleString()} bytes)`}>
+                  <td className="cell-size">
                     {formatFileBytes(f.fileSizeBytes)}
                   </td>
-                  <td className="cell-status" title={f.effectiveStatus === "PROCESSING" ? `Loading ${Math.round(f.loadingPercent || 0)}%` : f.effectiveStatus}>
+                  <td className="cell-status">
                     {renderStatus(f.effectiveStatus, f.loadingPercent)}
                   </td>
                 </tr>
@@ -999,6 +1101,73 @@ export const ProjectFilesTable: React.FC<ProjectFilesTableProps> = ({
           )}
         </tbody>
       </table>
+      {hoverCardState && activeHoverFile && (
+        <div
+          id={hoverCardState.tooltipId}
+          className="pulex-file-hover-card file-hover-card"
+          role="tooltip"
+          style={{
+            position: "fixed",
+            left: hoverCardState.coords.left,
+            top: hoverCardState.coords.top,
+            zIndex: 2800,
+          }}
+          onMouseEnter={() => {
+            isCardHoveredRef.current = true;
+            if (closeTimerRef.current !== null) {
+              clearTimeout(closeTimerRef.current);
+              closeTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            isCardHoveredRef.current = false;
+            if (!hoveredRowRef.current && !focusedRowPathRef.current) {
+              scheduleHoverClose();
+            }
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="file-hover-name">{activeHoverFile.fileName}</div>
+          <div className="file-hover-row">
+            <span className="file-hover-label">Full path:</span>
+            <span className="file-hover-val file-hover-val-path">
+              {activeHoverFile.filePath}
+            </span>
+          </div>
+          {activeHoverFile.fileSizeBytes != null && activeHoverFile.fileSizeBytes > 0 && (
+            <div className="file-hover-row">
+              <span className="file-hover-label">Original size:</span>
+              <span className="file-hover-val">
+                {formatFileBytes(activeHoverFile.fileSizeBytes)} ({(activeHoverFile.fileSizeBytes || 0).toLocaleString()} bytes)
+              </span>
+            </div>
+          )}
+          {activeHoverFile.rowCount != null && activeHoverFile.rowCount > 0 && (
+            <div className="file-hover-row">
+              <span className="file-hover-label">Total rows:</span>
+              <span className="file-hover-val">
+                {activeHoverFile.rowCount.toLocaleString()} rows
+              </span>
+            </div>
+          )}
+          <div className="file-hover-row">
+            <span className="file-hover-label">Status:</span>
+            <span
+              className={`file-hover-val ${
+                activeHoverFile.effectiveStatus === "READY"
+                  ? "text-success"
+                  : activeHoverFile.effectiveStatus === "MODIFIED"
+                  ? "text-danger"
+                  : ""
+              }`}
+            >
+              {activeHoverFile.effectiveStatus === "PROCESSING"
+                ? `Processing (${Math.round(activeHoverFile.loadingPercent || 0)}%)`
+                : activeHoverFile.effectiveStatus}
+            </span>
+          </div>
+        </div>
+      )}
       <TuiContextMenuShell
         isOpen={rowContextMenu !== null}
         x={rowContextMenu?.x ?? 0}

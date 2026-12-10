@@ -11,10 +11,11 @@ import {
   cycleFocusZone,
   handleTuiKeyDown,
   moveActiveTabRelative,
+  setFocusZone,
   TuiKeyCallbacks,
 } from "./keyboardNav";
 import { ProjectWorkspaceManager } from "./ProjectWorkspaceManager";
-import { AppStateWithTabs, TabEntry } from "./tabManager";
+import { AppStateWithTabs, isQuickStartTab, TabEntry } from "./tabManager";
 import { ViewParams } from "./ViewParams";
 
 export const PULEX_ISSUES_URL = "https://github.com/HelloKittyXamKinLung/pulex/issues";
@@ -184,6 +185,47 @@ export function subscribeAboutDialog(listener: AboutDialogListener): () => void 
   return () => {
     aboutDialogListeners.delete(listener);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Quick Start Guide Helpers
+// ---------------------------------------------------------------------------
+
+function resolveQuickStartAppState(
+  stateOrRef?: AppState | StateRef<AppState>
+): AppState | null {
+  if (!stateOrRef) return null;
+  if (stateOrRef instanceof AppState) {
+    return stateOrRef;
+  }
+  const raw = stateOrRef as unknown as Record<string, unknown>;
+  if (typeof raw.get === "function" || "tabs" in raw || "activeTabId" in raw) {
+    return stateOrRef as unknown as AppState;
+  }
+  try {
+    return mutableGet(stateOrRef as StateRef<AppState>);
+  } catch {
+    return null;
+  }
+}
+
+export function isQuickStartOpen(
+  stateOrRef?: AppState | StateRef<AppState>
+): boolean {
+  const st = resolveQuickStartAppState(stateOrRef);
+  if (!st) return false;
+  const activeTabId = readActiveTabIdFromState(st);
+  if (!activeTabId) return false;
+  const activeTab = readTabsFromState(st).find((t) => t.tabId === activeTabId);
+  return isQuickStartTab(activeTab);
+}
+
+export async function closeQuickStart(
+  stateRef?: StateRef<AppState>
+): Promise<void> {
+  if (stateRef && typeof tabActions.closeQuickStartTab === "function") {
+    await tabActions.closeQuickStartTab(stateRef);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +490,7 @@ export async function ingestAndOpenPaths(
           const ext = getLowerExtension(entry.path);
           if (WORKSPACE_EXTS.has(ext)) {
             workspaceFiles.push(entry.path);
-          } else if (SUPPORTED_DATA_EXTS.has(ext) || ext.length > 0) {
+          } else {
             dataFiles.push(entry.path);
           }
         }
@@ -548,6 +590,8 @@ export async function ingestAndOpenPaths(
 
 interface TabActionsBridge {
   openEmptyTab?: (stateRef: StateRef<AppState>) => Promise<string>;
+  openQuickStartTab?: (stateRef: StateRef<AppState>) => Promise<string>;
+  closeQuickStartTab?: (stateRef: StateRef<AppState>) => Promise<void>;
   duplicateTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<string | null>;
   closeTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<void>;
   switchTab?: (tabId: string, stateRef: StateRef<AppState>) => Promise<void>;
@@ -801,18 +845,14 @@ export async function openSampleDataset(
 }
 
 export async function openQuickStart(
-  stateRef: StateRef<AppState>
-): Promise<void> {
-  getAppToaster()?.show({
-    message:
-      "Quick Start: Drag & drop data files (CSV, Parquet, JSONL, EVTX, SQLite) or press Ctrl+O to add files, Ctrl+F to filter, and Ctrl+B to toggle the sidebar.",
-    intent: Intent.PRIMARY,
-    icon: "info-sign",
-    timeout: 8000,
-  });
-  if (!mutableGet(stateRef).viewState?.dsPath) {
-    await openSampleDataset(stateRef);
+  stateRef?: StateRef<AppState>
+): Promise<string | void> {
+  if (stateRef && typeof tabActions.openQuickStartTab === "function") {
+    const tabId = await tabActions.openQuickStartTab(stateRef);
+    setFocusZone("grid");
+    return tabId;
   }
+  setFocusZone("grid");
 }
 
 export async function openFeedback(): Promise<void> {

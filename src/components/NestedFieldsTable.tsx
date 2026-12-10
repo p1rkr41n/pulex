@@ -273,16 +273,40 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
   };
 
   return (
-    <div className="nested-fields-table-container" ref={tableContainerRef}>
-      {/* Toolbar: Search input, bulk actions, selection summary */}
-      <div className="nested-fields-toolbar">
-        <div className="nested-search-group">
+    <div className="nested-fields-table-container pulex-hig-section" ref={tableContainerRef}>
+      <div className="pulex-hig-section-header">
+        <div className="pulex-hig-section-title-group">
+          <span className="pulex-hig-section-title">
+            Discovered fields ({fields.length})
+          </span>
+          {fields.length > 0 && (
+            <span className="pulex-parse-selected-badge" role="status" aria-live="polite">
+              {enabledCount}/{fields.length} selected
+            </span>
+          )}
+        </div>
+        <div className="pulex-hig-section-actions">
+          <button
+            type="button"
+            className="bulk-btn"
+            id="btn-invert-selection"
+            onClick={onInvertSelection}
+            title="Invert current field selection"
+          >
+            Invert
+          </button>
+        </div>
+      </div>
+
+      {/* Unified Apple HIG Inset-Grouped Card */}
+      <div className="nested-table-scroll-wrap">
+        <div className="pulex-parse-card-search">
           <label htmlFor="nested-field-search" className="sr-only">
             Search nested JSON fields
           </label>
           <svg
             aria-hidden="true"
-            className="nested-search-icon"
+            className="pulex-parse-card-search-icon"
             width="12"
             height="12"
             viewBox="0 0 16 16"
@@ -293,7 +317,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           <input
             type="text"
             id="nested-field-search"
-            className="nested-search-input"
+            className="pulex-parse-card-search-input"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Filter fields, paths, values..."
@@ -302,7 +326,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           {searchQuery && (
             <button
               type="button"
-              className="nested-search-clear"
+              className="pulex-parse-search-clear-btn"
               onClick={() => onSearchChange("")}
               aria-label="Clear field search"
               title="Clear search"
@@ -312,273 +336,53 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           )}
         </div>
 
-        <div className="nested-bulk-actions">
-          <button
-            type="button"
-            className="bulk-btn"
-            id="btn-invert-selection"
-            onClick={onInvertSelection}
-            title="Invert current field selection"
-          >
-            Invert
-          </button>
-          <span className="nested-selected-counter" role="status" aria-live="polite">
-            <strong>{enabledCount}</strong>/{fields.length}
-          </span>
-        </div>
-      </div>
-
-      {/* Main Table */}
-      <div className="nested-table-scroll-wrap">
         <table className="nested-fields-table">
           <thead>
             <tr>
-              <th
-                className="col-check"
-                aria-sort={getAriaSort("enabled")}
-                style={{ width: "44px", minWidth: "44px" }}
-              >
-                <div style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
-                  <input
-                    type="checkbox"
-                    checked={fields.length > 0 && enabledCount === fields.length}
-                    onChange={(e) => onToggleAll(e.target.checked)}
-                    aria-label="Toggle all nested fields"
-                    title="Toggle all fields"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleHeaderSort("enabled")}
-                    aria-label="Sort by selection state"
-                    title="Sort by selection"
-                    style={{
-                      background: "none",
-                      border: "none",
-                      padding: "0 2px",
-                      cursor: "pointer",
-                      color: "inherit",
-                      fontSize: "10px",
-                    }}
-                  >
-                    {sortCol === "enabled" ? (sortAsc ? "▲" : "▼") : "⇅"}
-                  </button>
-                </div>
+              <th className="pulex-parse-th-check">
+                <input
+                  type="checkbox"
+                  id="pulex-nested-select-all"
+                  className="pulex-hig-checkbox"
+                  checked={fields.length > 0 && enabledCount === fields.length}
+                  onChange={(e) => onToggleAll(e.target.checked)}
+                  aria-label="Toggle all nested fields"
+                  title="Toggle all fields"
+                />
+                <label htmlFor="pulex-nested-select-all" style={{ cursor: "pointer", margin: 0 }}>
+                  Select all
+                </label>
               </th>
 
               <th
-                className="col-name"
-                aria-sort={getAriaSort("name")}
-                style={{
-                  width: `${colWidths.name}px`,
-                  minWidth: `${MIN_NESTED_COL_WIDTH}px`,
-                  position: "relative",
-                }}
+                className="pulex-parse-th-sort"
+                aria-sort={getAriaSort(sortCol)}
               >
+                <label htmlFor="pulex-nested-sort-select" className="pulex-hig-inline-label">
+                  Sort
+                </label>
+                <select
+                  id="pulex-nested-sort-select"
+                  className="pulex-parse-sort-select"
+                  aria-label="Sort nested fields by"
+                  value={sortCol}
+                  onChange={(e) => handleHeaderSort(e.target.value as SortColumn)}
+                >
+                  <option value="name">Name</option>
+                  <option value="fill">Fill</option>
+                  <option value="type">Type</option>
+                  <option value="sample">Sample</option>
+                  <option value="enabled">Selected</option>
+                </select>
                 <button
                   type="button"
-                  onClick={() => handleHeaderSort("name")}
-                  title="Sort by column name (drag edge to resize, double-click to auto-fit)"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: 0,
-                    font: "inherit",
-                    color: "inherit",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
+                  className="pulex-parse-sort-dir-btn"
+                  onClick={() => setSortAsc(!sortAsc)}
+                  aria-label={sortAsc ? "Sort ascending (click to reverse)" : "Sort descending (click to reverse)"}
+                  title={sortAsc ? "Ascending" : "Descending"}
                 >
-                  <span>Column / path</span>
-                  {sortCol === "name" && (
-                    <span className="sort-arrow" aria-hidden="true">
-                      {sortAsc ? "▲" : "▼"}
-                    </span>
-                  )}
+                  {sortAsc ? "↑" : "↓"}
                 </button>
-                <div
-                  className="col-resizer-handle"
-                  title="Drag to resize, double-click to auto-fit"
-                  onMouseDown={(e) => handleResizeMouseDown("name", e)}
-                  onDoubleClick={(e) => handleAutoFit("name", e)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                  }}
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: "6px",
-                    cursor: "col-resize",
-                    zIndex: 5,
-                    userSelect: "none",
-                  }}
-                />
-              </th>
-
-              <th
-                className="col-type"
-                aria-sort={getAriaSort("type")}
-                style={{
-                  width: `${colWidths.type}px`,
-                  minWidth: `${MIN_NESTED_COL_WIDTH}px`,
-                  position: "relative",
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleHeaderSort("type")}
-                  title="Sort by data type (drag edge to resize, double-click to auto-fit)"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: 0,
-                    font: "inherit",
-                    color: "inherit",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <span>Type</span>
-                  {sortCol === "type" && (
-                    <span className="sort-arrow" aria-hidden="true">
-                      {sortAsc ? "▲" : "▼"}
-                    </span>
-                  )}
-                </button>
-                <div
-                  className="col-resizer-handle"
-                  title="Drag to resize, double-click to auto-fit"
-                  onMouseDown={(e) => handleResizeMouseDown("type", e)}
-                  onDoubleClick={(e) => handleAutoFit("type", e)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                  }}
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: "6px",
-                    cursor: "col-resize",
-                    zIndex: 5,
-                    userSelect: "none",
-                  }}
-                />
-              </th>
-
-              <th
-                className="col-fill"
-                aria-sort={getAriaSort("fill")}
-                style={{
-                  width: `${colWidths.fill}px`,
-                  minWidth: `${MIN_NESTED_COL_WIDTH}px`,
-                  position: "relative",
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleHeaderSort("fill")}
-                  title="Sort by occurrence fill rate (drag edge to resize, double-click to auto-fit)"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: 0,
-                    font: "inherit",
-                    color: "inherit",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <span>Fill rate</span>
-                  {sortCol === "fill" && (
-                    <span className="sort-arrow" aria-hidden="true">
-                      {sortAsc ? "▲" : "▼"}
-                    </span>
-                  )}
-                </button>
-                <div
-                  className="col-resizer-handle"
-                  title="Drag to resize, double-click to auto-fit"
-                  onMouseDown={(e) => handleResizeMouseDown("fill", e)}
-                  onDoubleClick={(e) => handleAutoFit("fill", e)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                  }}
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: "6px",
-                    cursor: "col-resize",
-                    zIndex: 5,
-                    userSelect: "none",
-                  }}
-                />
-              </th>
-
-              <th
-                className="col-sample"
-                aria-sort={getAriaSort("sample")}
-                style={{
-                  width: `${colWidths.sample}px`,
-                  minWidth: `${MIN_NESTED_COL_WIDTH}px`,
-                  position: "relative",
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleHeaderSort("sample")}
-                  title="Sort by sample value (drag edge to resize, double-click to auto-fit)"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: 0,
-                    font: "inherit",
-                    color: "inherit",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <span>Sample value</span>
-                  {sortCol === "sample" && (
-                    <span className="sort-arrow" aria-hidden="true">
-                      {sortAsc ? "▲" : "▼"}
-                    </span>
-                  )}
-                </button>
-                <div
-                  className="col-resizer-handle"
-                  title="Drag to resize, double-click to auto-fit"
-                  onMouseDown={(e) => handleResizeMouseDown("sample", e)}
-                  onDoubleClick={(e) => handleAutoFit("sample", e)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                  }}
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: "6px",
-                    cursor: "col-resize",
-                    zIndex: 5,
-                    userSelect: "none",
-                  }}
-                />
               </th>
             </tr>
           </thead>
@@ -586,7 +390,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
           <tbody>
             {sortedFields.length === 0 ? (
               <tr>
-                <td colSpan={5} className="nested-empty-cell">
+                <td colSpan={4} className="nested-empty-cell">
                   {fields.length === 0
                     ? "No nested JSON fields discovered in sample."
                     : `No fields match filter "${searchQuery}".`}
@@ -598,6 +402,8 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                 const fillPct = Math.round(field.fillRate * 100);
                 const hasCustomName =
                   field.customColName && field.customColName !== field.dotPath;
+                const fillDotClass =
+                  field.fillRate >= 0.8 ? "is-ok" : field.fillRate >= 0.4 ? "is-warn" : "is-muted";
 
                 return (
                   <tr
@@ -605,9 +411,10 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                     className={`nested-row ${field.enabled ? "row-enabled" : "row-disabled"}`}
                   >
                     {/* Checkbox */}
-                    <td className="col-check" style={{ width: "44px" }}>
+                    <td className="col-check">
                       <input
                         type="checkbox"
+                        className="pulex-hig-checkbox"
                         checked={field.enabled}
                         onChange={(e) => onToggleField(field.dotPath, e.target.checked)}
                         aria-label={`Select field ${field.customColName || field.dotPath}`}
@@ -616,7 +423,7 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                     </td>
 
                     {/* Column Name / Dot Path */}
-                    <td className="col-name" style={{ width: `${colWidths.name}px` }}>
+                    <td className="col-name">
                       {isEditing ? (
                         <input
                           type="text"
@@ -634,12 +441,6 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                           className="nested-name-display"
                           onClick={() => handleStartRename(field)}
                           title="Click to rename output column"
-                          style={{
-                            background: "none",
-                            border: "none",
-                            padding: 0,
-                            textAlign: "left",
-                          }}
                         >
                           <span className="output-name">
                             {field.customColName || field.dotPath}
@@ -663,8 +464,8 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                       )}
                     </td>
 
-                    {/* Inferred Type Dropdown */}
-                    <td className="col-type" style={{ width: `${colWidths.type}px` }}>
+                    {/* Compact Type + Fill Meta Cluster */}
+                    <td className="col-meta">
                       <select
                         className="nested-type-select"
                         aria-label={`Inferred type for ${field.customColName || field.dotPath}`}
@@ -680,36 +481,14 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                           </option>
                         ))}
                       </select>
-                    </td>
-
-                    {/* Fill Rate */}
-                    <td className="col-fill" style={{ width: `${colWidths.fill}px` }}>
-                      <div className="fill-rate-cell">
-                        <div className="fill-meter-track" title={`Fill rate: ${fillPct}%`}>
-                          <div
-                            className={`fill-meter-value ${
-                              field.fillRate >= 0.8
-                                ? "fill-high"
-                                : field.fillRate >= 0.4
-                                ? "fill-med"
-                                : "fill-low"
-                            }`}
-                            style={{ width: `${fillPct}%` }}
-                          />
-                        </div>
-                        <span className="fill-meter-text">{fillPct}%</span>
-                      </div>
+                      <span className="pulex-field-fill-pill" title={`Fill rate: ${fillPct}%`}>
+                        <span className={`pulex-hig-status-dot ${fillDotClass}`} aria-hidden="true" />
+                        <span>{fillPct}%</span>
+                      </span>
                     </td>
 
                     {/* Sample Value with Dynamic Line Expansion via CellLineCalculator */}
-                    <td
-                      className="col-sample"
-                      style={{
-                        width: `${colWidths.sample}px`,
-                        minWidth: `${MIN_NESTED_COL_WIDTH}px`,
-                        verticalAlign: "top",
-                      }}
-                    >
+                    <td className="col-sample">
                       {(() => {
                         const isExpanded = expandedSamplePath === field.dotPath;
                         const rawText =
@@ -735,29 +514,15 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                               }`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setExpandedSamplePath(null); // Toggle collapse (Direction 1)
+                                setExpandedSamplePath(null);
                               }}
                               aria-expanded={true}
                               title="Collapse sample value"
                               style={{
-                                width: "100%",
-                                textAlign: "left",
                                 height: `${heightState.height}px`,
                                 maxHeight: `${heightState.height}px`,
                                 overflowY: heightState.overflowY,
-                                whiteSpace: "pre-wrap",
-                                wordBreak: "break-all",
-                                cursor: "pointer",
                                 lineHeight: "17px",
-                                padding: "4px 6px",
-                                boxSizing: "border-box",
-                                display: "block",
-                                borderRadius: "3px",
-                                border: "1px solid var(--pulex-group-transform, #d97706)",
-                                background:
-                                  "var(--md-sys-color-surface-container-high, #f1f5f9)",
-                                color: "var(--md-sys-color-on-surface, #0f172a)",
-                                boxShadow: "0 2px 6px rgba(0, 0, 0, 0.12)",
                               }}
                             >
                               {rawText}
@@ -773,28 +538,12 @@ export const NestedFieldsTable: React.FC<NestedFieldsTableProps> = ({
                             }`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              // Toggle or expand (Direction 2: switch cell)
                               setExpandedSamplePath(
                                 isExpanded ? null : field.dotPath
                               );
                             }}
                             aria-expanded={false}
                             title={field.sampleValue || "(null / empty)"}
-                            style={{
-                              width: "100%",
-                              textAlign: "left",
-                              background: "transparent",
-                              border: "none",
-                              cursor: "pointer",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              display: "block",
-                              lineHeight: "17px",
-                              boxSizing: "border-box",
-                              borderRadius: "2px",
-                              padding: "2px 4px",
-                            }}
                           >
                             {rawText}
                           </button>

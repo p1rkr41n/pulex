@@ -33,6 +33,9 @@ export interface GridPaneProps {
   initialScrollLeft?: number;
   initialActiveRow?: number | null;
   initialActiveCol?: number | null;
+  onFilterIn?: (colId: string, val: any) => void;
+  onFilterOut?: (colId: string, val: any) => void;
+  onApplyTimeBracket?: (colId: string, startStr: string, endStr: string) => void;
 }
 
 // GridPaneInternal the un-memoized GridPane component
@@ -53,6 +56,9 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
   initialScrollLeft,
   initialActiveRow,
   initialActiveCol,
+  onFilterIn: onFilterInProp,
+  onFilterOut: onFilterOutProp,
+  onApplyTimeBracket: onApplyTimeBracketProp,
 }) => {
   const viewStateRef = useRef<ViewState>(viewState);
 
@@ -205,16 +211,24 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
 
   const onFilterIn = React.useCallback(
     (colId: string, val: any) => {
-      actions.addFilterRuleWithOp(colId, "EQ", val, stateRef);
+      if (onFilterInProp) {
+        onFilterInProp(colId, val);
+      } else {
+        actions.addFilterRuleWithOp(colId, "EQ", val, stateRef);
+      }
     },
-    [stateRef]
+    [onFilterInProp, stateRef]
   );
 
   const onFilterOut = React.useCallback(
     (colId: string, val: any) => {
-      actions.addFilterRuleWithOp(colId, "NEQ", val, stateRef);
+      if (onFilterOutProp) {
+        onFilterOutProp(colId, val);
+      } else {
+        actions.addFilterRuleWithOp(colId, "NEQ", val, stateRef);
+      }
     },
-    [stateRef]
+    [onFilterOutProp, stateRef]
   );
 
   const formatToSqlTimestamp = (d: Date): string => {
@@ -244,10 +258,14 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
         const endStr = formatToSqlTimestamp(
           new Date(d.getTime() + minutes * 60000)
         );
-        actions.addTimeBracketFilter(colId, startStr, endStr, stateRef);
+        if (onApplyTimeBracketProp) {
+          onApplyTimeBracketProp(colId, startStr, endStr);
+        } else {
+          actions.addTimeBracketFilter(colId, startStr, endStr, stateRef);
+        }
       }
     },
-    [stateRef]
+    [onApplyTimeBracketProp, stateRef]
   );
 
   const onOpenParseDialog = React.useCallback(

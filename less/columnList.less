@@ -1,20 +1,26 @@
 .column-list {
-  border: 1px solid var(--md-sys-color-outline-variant, #c0c0c0);
-  background: var(--md-sys-color-surface-container-low, #ffffff);
-  color: var(--md-sys-color-on-surface, inherit);
-  margin-bottom: 5px;
+  border: 1px solid var(--hig-separator-opaque, var(--md-sys-color-outline-variant, #d1d1d6));
+  border-radius: var(--hig-radius-squircle-md, 10px);
+  background: var(--hig-bg-elevated, var(--md-sys-color-surface-container-low, #ffffff));
+  color: var(--hig-label, var(--md-sys-color-on-surface, #1c1c1e));
+  box-shadow: var(--hig-shadow-card, 0 1px 3px rgba(0, 0, 0, 0.06));
+  overflow: hidden;
+  margin-bottom: 6px;
 }
 
 .column-list-header {
-  border-bottom: 1px solid var(--md-sys-color-outline-variant, #c0c0c0);
-  background: var(--md-sys-color-surface-container, #f1f5f9);
+  border-bottom: 1px solid var(--hig-separator-opaque, var(--md-sys-color-outline-variant, #d1d1d6));
+  background: var(--hig-bg-chrome, var(--md-sys-color-surface-container, #f5f5f7));
+  color: var(--hig-label-secondary, var(--pulex-muted-text, #3c3c43));
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .column-list-body {
   height: 150px;
   overflow-y: auto;
   overflow-x: hidden;
-  background: var(--md-sys-color-surface-container-low, #ffffff);
+  background: var(--hig-bg-elevated, var(--md-sys-color-surface-container-low, #ffffff));
 }
 
 .column-list .col-colName {
@@ -25,10 +31,35 @@
 }
 
 .column-list td {
-  padding-top: 4px;
-  padding-bottom: 4px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--hig-separator, rgba(60, 60, 67, 0.16));
 }
 
 .column-list-th {
   text-align: left;
+}
+
+.bp4-dark,
+.toad-dark {
+  .column-list {
+    border-color: var(--hig-separator-opaque, #38383a);
+    background: var(--hig-bg-elevated, #2c2c2e);
+    color: var(--hig-label, #f5f5f7);
+    box-shadow: var(--hig-shadow-card, 0 1px 4px rgba(0, 0, 0, 0.32));
+  }
+
+  .column-list-header {
+    border-bottom-color: var(--hig-separator-opaque, #38383a);
+    background: var(--hig-bg-chrome, #25262c);
+    color: var(--hig-label-secondary, #d1d1d6);
+  }
+
+  .column-list-body {
+    background: var(--hig-bg-elevated, #2c2c2e);
+  }
+
+  .column-list td {
+    border-bottom-color: var(--hig-separator, rgba(255, 255, 255, 0.12));
+  }
 }

@@ -34,6 +34,8 @@ import {
 } from "../ProjectWorkspaceManager";
 import {
   ProjectFilesTable,
+  FILE_HOVER_OPEN_DELAY_MS,
+  FILE_HOVER_CLOSE_DELAY_MS,
   getRelativeParentDir,
   formatFileBytes,
   getFileFormatIcon,
@@ -211,7 +213,7 @@ export const FileTreeItemLabel: React.FC<{
       openTimerRef.current = null;
       updateHoverCoords();
       setHoverCardOpen(true);
-    }, 350);
+    }, FILE_HOVER_OPEN_DELAY_MS);
   };
 
   const scheduleHoverClose = () => {
@@ -225,7 +227,7 @@ export const FileTreeItemLabel: React.FC<{
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
       setHoverCardOpen(false);
-    }, 200);
+    }, FILE_HOVER_CLOSE_DELAY_MS);
   };
 
   useEffect(() => {
@@ -244,18 +246,6 @@ export const FileTreeItemLabel: React.FC<{
     window.addEventListener("keydown", handleEsc);
     return () => window.removeEventListener("keydown", handleEsc);
   }, [hoverCardOpen]);
-
-  const statusTitle = isProcessing
-    ? `${dsNode.displayName} - Loading ${Math.round(percent)}%`
-    : isModified
-      ? "Source file modified. Click to reload"
-      : isError
-        ? `Error: ${item?.error || "Failed to load file"}`
-        : isReady
-          ? `${dsNode.displayName} (Ready, Parquet cache hit)`
-          : isPending
-            ? `${dsNode.displayName} - Waiting for background ingest`
-            : `${dsNode.displayName} (Click to open)`;
 
   const hoverCard = (
     <div
@@ -279,14 +269,16 @@ export const FileTreeItemLabel: React.FC<{
       <div className="file-hover-name">{dsNode.displayName}</div>
       <div className="file-hover-row">
         <span className="file-hover-label">Full path:</span>
-        <span className="file-hover-val" title={canonicalPath}>
+        <span className="file-hover-val file-hover-val-path">
           {canonicalPath}
         </span>
       </div>
       {fileSizeBytes != null && fileSizeBytes > 0 && (
         <div className="file-hover-row">
           <span className="file-hover-label">Original size:</span>
-          <span className="file-hover-val">{formatFileBytes(fileSizeBytes)}</span>
+          <span className="file-hover-val">
+            {formatFileBytes(fileSizeBytes)} ({fileSizeBytes.toLocaleString()} bytes)
+          </span>
         </div>
       )}
       {rawRowCount != null && rawRowCount !== "" && !isNaN(Number(rawRowCount)) && (
@@ -314,7 +306,9 @@ export const FileTreeItemLabel: React.FC<{
               : isModified
                 ? "Modified (source changed)"
                 : isError
-                  ? "Error"
+                  ? item?.error
+                    ? `Error: ${item.error}`
+                    : "Error"
                   : isPending
                     ? "Pending"
                     : "Idle"}
@@ -357,7 +351,6 @@ export const FileTreeItemLabel: React.FC<{
                     ? "status-pending ds-status-pending"
                     : "status-idle ds-status-idle"
             }`}
-          title={statusTitle}
         >
           {dsNode.displayName}
         </span>
@@ -370,14 +363,14 @@ export const FileTreeItemLabel: React.FC<{
           ) : null}
 
           {isReady && (
-            <span className="status-dot status-dot-ready" title="Ready (cache hit)">
+            <span className="status-dot status-dot-ready" aria-label="Ready (cache hit)">
               ●
             </span>
           )}
           {isModified && (
             <span
               className="status-badge-modified ds-file-node-modified-badge"
-              title="Source file modified. Click to reload"
+              aria-label="Source file modified. Click to reload"
             >
               MODIFIED
             </span>
@@ -385,20 +378,20 @@ export const FileTreeItemLabel: React.FC<{
           {isProcessing && (
             <span
               className="status-spinner-wrapper ds-file-node-percent"
-              title={`Loading ${Math.round(percent)}%`}
+              aria-label={`Loading ${Math.round(percent)}%`}
             >
               <Spinner size={11} intent={Intent.PRIMARY} />
             </span>
           )}
           {isPending && (
-            <span className="status-dot status-dot-pending" title="Waiting for background ingest">
+            <span className="status-dot status-dot-pending" aria-label="Waiting for background ingest">
               ◌
             </span>
           )}
           {isError && (
             <span
               className="status-dot status-dot-error ds-file-node-error-badge"
-              title={item?.error || "Error loading file"}
+              aria-label={item?.error || "Error loading file"}
               style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <Icon icon="error" size={12} style={{ color: "var(--pulex-status-danger, #dc2626)" }} />
@@ -1477,7 +1470,6 @@ export const DataSourceSidebar: React.FC<DataSourceSidebarProps> = ({
         y={projectContextMenu?.y ?? 0}
         ariaLabel="Project actions"
         className="toad-project-context-menu"
-        header={projectContextMenu?.project.projectName}
         onClose={() => setProjectContextMenu(null)}
         items={projectMenuItems}
       />

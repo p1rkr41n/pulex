@@ -2,14 +2,25 @@
   margin-top: 8px;
   margin-left: 4px;
   font-size: 12px;
+  color: var(--hig-label, #1c1c1e);
 }
 
 .scs-select {
   width: 160px;
-  min-height: 24px;
+  min-height: 26px;
   margin-left: 8px;
-  border: 1px solid var(--pulex-control-border, #64748b);
-  border-radius: 3px;
+  padding: 2px 8px;
+  background-color: var(--hig-bg-elevated, #ffffff);
+  color: var(--hig-label, #1c1c1e);
+  border: 1px solid var(--hig-separator-opaque, var(--pulex-control-border, #d1d1d6));
+  border-radius: 6px;
+  transition: border-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+
+  &:focus {
+    outline: none;
+    box-shadow: none;
+  }
 
   &:focus-visible {
     outline: 2px solid var(--pulex-focus-ring-transform);
@@ -17,15 +28,16 @@
   }
 }
 
-.bp4-dark, .toad-dark {
+.bp4-dark,
+.toad-dark {
   .pivot-leaf-select {
-    color: var(--md-sys-color-on-surface, #e3e3e8);
+    color: var(--hig-label, var(--md-sys-color-on-surface, #f5f5f7));
 
     .scs-select {
-      background-color: var(--md-sys-color-surface-container, #25262c);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
-      border: 1px solid var(--pulex-control-border, #8b92a5);
-      border-radius: 3px;
+      background-color: var(--hig-bg-elevated, var(--md-sys-color-surface-container, #2c2c2e));
+      color: var(--hig-label, var(--md-sys-color-on-surface, #f5f5f7));
+      border: 1px solid var(--hig-separator-opaque, var(--pulex-control-border, #38383a));
+      border-radius: 6px;
     }
   }
 }

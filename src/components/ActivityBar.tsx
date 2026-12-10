@@ -51,6 +51,7 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
   );
 
   const isParseOpen = activity === "Parse" || Boolean(appState?.regexDialogOpen);
+  const isFilterActive = Boolean(filterOpen) || activity === "Query";
   const filterDisabled =
     appState !== undefined
       ? !Boolean(appState.viewState?.dataView) ||
@@ -189,7 +190,7 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
     >
       <div
         ref={toolbarRef}
-        className="activityBar"
+        className="activityBar pulex-hig-rail"
         role="toolbar"
         aria-orientation="vertical"
         aria-label="Workspace tools"
@@ -232,15 +233,15 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
         <Button
           icon="filter"
           minimal={true}
-          active={Boolean(filterOpen)}
+          active={isFilterActive}
           className={`filter-activity-btn pulex-activity-transform${
             filterDisabled ? " bp4-disabled" : ""
           }`}
           aria-label="Filter"
           aria-disabled={filterDisabled ? "true" : undefined}
           aria-describedby={filterDisabled ? filterHintId : undefined}
-          aria-pressed={Boolean(filterOpen)}
-          aria-controls="pulex-filter-drawer"
+          aria-pressed={isFilterActive}
+          aria-controls="pulex-sidebar-queries pulex-filter-drawer"
           aria-keyshortcuts="/ Ctrl+F"
           data-tool-id="filter"
           tabIndex={effectiveFocusedId === "filter" ? 0 : -1}

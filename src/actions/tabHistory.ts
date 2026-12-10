@@ -10,6 +10,7 @@ import {
   createDefaultTabUiState,
   createTabEntry,
   evictColdTabDataViews,
+  findQuickStartTab,
   MAX_CLOSED_TAB_HISTORY,
   MAX_HOT_TAB_DATAVIEWS,
   nextActivationTimestamp,
@@ -152,6 +153,36 @@ export async function reopenClosedTab(
   const targetSnapshot = snapshot;
 
   await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const updatedRecentlyClosed =
+      poppedFromAppStateHistory && nextAppHistory !== null
+        ? Immutable.List<ClosedTabSnapshot>(nextAppHistory)
+        : Immutable.List<ClosedTabSnapshot>(closedTabsHistory);
+
+    const snapshotKind = targetSnapshot.kind ?? "dataset";
+    if (snapshotKind === "quick-start") {
+      const existingQs = findQuickStartTab(st.tabs);
+      if (existingQs) {
+        const idx = st.tabs.findIndex((t) => t.tabId === existingQs.tabId);
+        const updatedQs = existingQs.set(
+          "lastActivatedAt",
+          nextActivationTimestamp(st.tabs)
+        ) as TabEntry;
+        let nextTabs = st.tabs.set(idx, updatedQs);
+        nextTabs = evictColdTabDataViews(
+          nextTabs,
+          existingQs.tabId,
+          MAX_HOT_TAB_DATAVIEWS
+        );
+        restoredTabId = existingQs.tabId;
+        needsDataLoad = false;
+        const nextState = st
+          .set("tabs", nextTabs)
+          .set("activeTabId", existingQs.tabId)
+          .set("recentlyClosedTabs", updatedRecentlyClosed) as AppState;
+        return syncActiveTabToAppState(nextState);
+      }
+    }
+
     const canReuseId =
       Boolean(targetSnapshot.tabId) &&
       !st.tabs.some((t) => t.tabId === targetSnapshot.tabId);
@@ -164,6 +195,7 @@ export async function reopenClosedTab(
 
     const restoredTab = createTabEntry({
       tabId: canReuseId ? targetSnapshot.tabId : undefined,
+      kind: snapshotKind,
       title: targetSnapshot.label || "New Tab",
       dsPath: targetSnapshot.dsPath ?? null,
       canonicalPath: targetSnapshot.canonicalPath ?? undefined,
@@ -179,7 +211,11 @@ export async function reopenClosedTab(
     });
 
     restoredTabId = restoredTab.tabId;
-    needsDataLoad = Boolean(restoredVs === null && targetSnapshot.dsPath);
+    needsDataLoad = Boolean(
+      snapshotKind !== "quick-start" &&
+        restoredVs === null &&
+        targetSnapshot.dsPath
+    );
 
     let nextTabs = st.tabs.push(restoredTab);
     nextTabs = evictColdTabDataViews(
@@ -187,10 +223,6 @@ export async function reopenClosedTab(
       restoredTab.tabId,
       MAX_HOT_TAB_DATAVIEWS
     );
-    const updatedRecentlyClosed =
-      poppedFromAppStateHistory && nextAppHistory !== null
-        ? Immutable.List<ClosedTabSnapshot>(nextAppHistory)
-        : Immutable.List<ClosedTabSnapshot>(closedTabsHistory);
     const nextState = st
       .set("tabs", nextTabs)
       .set("activeTabId", restoredTab.tabId)

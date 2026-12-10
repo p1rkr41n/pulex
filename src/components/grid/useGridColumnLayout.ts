@@ -45,22 +45,91 @@ export const groupCellFormatter = (
 
 // scan table data to make best effort at initial column widths
 export const MINCOLWIDTH = 60;
-export const MAXCOLWIDTH = 330;
+export const MAXCOLWIDTH = 360;
+export const HEADER_SORT_BTN_WIDTH = 20;
+export const HEADER_SORT_BTN_GAP = 6;
+export const HEADER_CHROME_PADDING = 22;
 
-const CHAR_WIDTH = 7.0; // max width of a character in the font used
+const HEADER_FONT =
+  "italic 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+const CELL_FONT =
+  "400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
-// TODO: use real font metrics:
-const measureStringWidth = (s: string): number => 8 + CHAR_WIDTH * s.length;
-const measureHeaderStringWidth = (s: string): number =>
-  24 + CHAR_WIDTH * s.length;
+const CHAR_WIDTH = 7.2; // fallback width for regular cell characters
+const HEADER_CHAR_WIDTH = 7.8; // fallback width for semibold italic header characters
+
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+const getMeasureContext = (): CanvasRenderingContext2D | null => {
+  if (cachedMeasureCtx !== undefined) {
+    return cachedMeasureCtx;
+  }
+  try {
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const canvas = document.createElement("canvas");
+      if (canvas && typeof canvas.getContext === "function") {
+        cachedMeasureCtx = canvas.getContext("2d");
+        return cachedMeasureCtx;
+      }
+    }
+  } catch {
+    // Headless or restricted DOM without canvas support
+  }
+  cachedMeasureCtx = null;
+  return null;
+};
+
+const measureTextWidth = (
+  text: string,
+  font: string,
+  fallbackCharWidth: number
+): number => {
+  if (!text) return 0;
+  const ctx = getMeasureContext();
+  if (ctx) {
+    try {
+      ctx.font = font;
+      const metrics = ctx.measureText(text);
+      if (metrics && Number.isFinite(metrics.width) && metrics.width > 0) {
+        return metrics.width;
+      }
+    } catch {
+      // Fall back to character-width approximation
+    }
+  }
+  return fallbackCharWidth * text.length;
+};
+
+export const measureStringWidth = (s: string): number =>
+  Math.ceil(16 + measureTextWidth(s || "", CELL_FONT, CHAR_WIDTH));
+
+export const measureHeaderStringWidth = (
+  s: string,
+  sortable: boolean = true
+): number =>
+  Math.ceil(
+    measureTextWidth(s || "", HEADER_FONT, HEADER_CHAR_WIDTH) +
+      HEADER_CHROME_PADDING +
+      (sortable ? HEADER_SORT_BTN_WIDTH + HEADER_SORT_BTN_GAP : 0)
+  );
 
 export type ColWidthMap = { [cid: string]: number };
+
+export interface TabColWidthState {
+  colWidthsMap: ColWidthMap;
+  hasSampledDataWidths: boolean;
+  userResizedCols: Set<string>;
+}
 
 export interface GridState {
   grid: any;
   colWidthsMap: ColWidthMap | null;
   slickColMap: any;
   containerId: string;
+  hasSampledDataWidths?: boolean;
+  userResizedCols?: Set<string>;
+  activeTabKey?: string;
+  colWidthsByTab?: Map<string, TabColWidthState>;
 }
 
 // get column width for specific column:
@@ -69,7 +138,7 @@ export const getColWidth = (
   dataView: PagedDataView,
   cnm: string
 ) => {
-  if (!dataView || typeof dataView.getLength !== "function" || !dataView.schema) {
+  if (!dataView || !dataView.schema) {
     return MINCOLWIDTH;
   }
   const { schema } = dataView;
@@ -87,10 +156,10 @@ export const getColWidth = (
     sf = (val: any) => (val != null ? val.toString() : "");
   }
   let colWidth = MINCOLWIDTH;
-  const nRows = dataView.getLength();
+  const nRows = typeof dataView.getLength === "function" ? dataView.getLength() : 0;
   const sampleLimit = Math.min(nRows, 100);
   for (let i = 0; i < sampleLimit; i++) {
-    const row = dataView.getItem(i);
+    const row = typeof dataView.getItem === "function" ? dataView.getItem(i) : null;
     if (!row) continue;
     const cellVal = row[cnm];
     let cellWidth = MINCOLWIDTH;
@@ -104,9 +173,10 @@ export const getColWidth = (
   }
   let displayName = cnm;
   try {
-    displayName = dataView.schema.displayName(cnm) || cnm;
+    displayName = schema.displayName(cnm) || cnm;
   } catch { }
-  const headerStrWidth = measureHeaderStringWidth(displayName);
+  const isSortable = cnm !== "_pivot" && cnm !== "_expand";
+  const headerStrWidth = measureHeaderStringWidth(displayName, isSortable);
   colWidth = Math.min(MAXCOLWIDTH, Math.max(colWidth, headerStrWidth));
   return colWidth;
 };
@@ -115,24 +185,29 @@ export function getInitialColWidthsMap(
   getColumnFormatter: (schema: reltab.Schema, cid: string) => CellFormatter,
   dataView: PagedDataView
 ): ColWidthMap {
-  // let's approximate the column width:
-  var colWidths: ColWidthMap = {};
-  if (!dataView || typeof dataView.getLength !== "function") {
+  const colWidths: ColWidthMap = {};
+  if (!dataView || !dataView.schema) {
     return {};
   }
-  var nRows = dataView.getLength();
-  if (nRows === 0) {
-    return {};
-  }
-  const initRow = dataView.getItem(0);
-  if (!initRow) {
-    return {};
-  }
-  for (let cnm in initRow) {
-    if (cnm.startsWith("_") && cnm !== "_pivot") {
+  const schemaCols = Array.isArray(dataView.schema.columns)
+    ? dataView.schema.columns
+    : [];
+  for (const cnm of schemaCols) {
+    if (!cnm || (cnm.startsWith("_") && cnm !== "_pivot")) {
       continue;
     }
     colWidths[cnm] = getColWidth(getColumnFormatter, dataView, cnm);
+  }
+  const nRows = typeof dataView.getLength === "function" ? dataView.getLength() : 0;
+  const initRow =
+    nRows > 0 && typeof dataView.getItem === "function" ? dataView.getItem(0) : null;
+  if (initRow) {
+    for (const cnm in initRow) {
+      if ((cnm.startsWith("_") && cnm !== "_pivot") || colWidths[cnm] !== undefined) {
+        continue;
+      }
+      colWidths[cnm] = getColWidth(getColumnFormatter, dataView, cnm);
+    }
   }
 
   return colWidths;
@@ -166,8 +241,8 @@ export const mkSlickColMap = (
   slickColMap["_expand"] = {
     id: "_expand",
     field: "_expand",
-    name: '<span class="bp4-icon bp4-icon-eye-open" style="font-size:11px;color:#8a9ba8;" title="Expand Event Details"></span>',
-    toolTip: "Expand / Collapse Event Details",
+    name: '<span class="expand-header-icon" title="Event details" aria-label="Event details"><svg class="expand-header-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4.25 6.5-4.25S14.5 8 14.5 8s-2.4 4.25-6.5 4.25S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="1.85"/></svg></span>',
+    toolTip: "Event details",
     width: 34,
     minWidth: 34,
     maxWidth: 34,
@@ -195,18 +270,18 @@ export const mkSlickColMap = (
         curExpanded !== undefined &&
         curExpanded !== null &&
         curExpanded === row;
-      const iconClass = isExpanded
-        ? "bp4-icon-chevron-down"
-        : "bp4-icon-chevron-right";
       const activeClass = isExpanded ? " active" : "";
       const title = isExpanded
-        ? "Collapse Event Details"
-        : "Expand Event Details";
-      return `<button type="button" class="btn-event-expand${activeClass}" title="${title}" data-row="${row}"><span class="bp4-icon ${iconClass}"></span></button>`;
+        ? "Close event details"
+        : "Inspect event details";
+      return `<button type="button" class="btn-event-expand${activeClass}" title="${title}" aria-label="${title}" aria-expanded="${isExpanded ? "true" : "false"}" data-row="${row}"><span class="btn-event-expand-pill" aria-hidden="true"><svg class="btn-event-expand-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg></span></button>`;
     },
   };
 
   for (let colId of schema.columns) {
+    if (colId === "__pulex_row_id") {
+      continue;
+    }
     let cmd = schema.columnMetadata[colId];
     if (!cmd) {
       console.error("could not find column metadata for ", colId, schema);
@@ -222,6 +297,7 @@ export const mkSlickColMap = (
       ci.cssClass = "pivot-column";
       ci.name = he.encode(pivotColumnDisplayName);
       ci.toolTip = he.encode(pivotColumnDisplayName);
+      ci.sortable = false;
       ci.formatter = groupCellFormatter;
     } else {
       var displayName = (cmd && cmd.displayName) || colId;
@@ -248,8 +324,7 @@ export const mkSlickColMap = (
 };
 
 /**
- * Auto-fit column width by measuring visible viewport rows (Stream 3).
- * Formula: w_fit = clamp(60, 500, round(maxLen * 7.5 + 24))
+ * Auto-fit column width by measuring visible viewport rows and header + sort button.
  */
 export const autoFitGridColumn = (
   grid: any,
@@ -304,7 +379,6 @@ export const autoFitGridColumn = (
         : "";
   }
 
-  let maxLen = 0;
   let displayName = colId;
   try {
     if (schema && typeof schema.displayName === "function") {
@@ -313,10 +387,15 @@ export const autoFitGridColumn = (
       displayName = cols[targetColIdx].name;
     }
   } catch { }
-  if (typeof displayName === "string") {
-    const cleanName = displayName.replace(/<[^>]*>?/gm, "").trim();
-    maxLen = Math.max(maxLen, cleanName.length);
-  }
+  const cleanName =
+    typeof displayName === "string"
+      ? displayName.replace(/<[^>]*>?/gm, "").trim()
+      : colId;
+  const isSortable =
+    cols[targetColIdx].sortable === true &&
+    colId !== "_pivot" &&
+    colId !== "_expand";
+  const headerWidth = measureHeaderStringWidth(cleanName, isSortable);
 
   const dataLength =
     typeof dataView.getLength === "function"
@@ -335,6 +414,7 @@ export const autoFitGridColumn = (
     Math.max(vp.bottom !== undefined ? vp.bottom : startRow + 50, startRow + 50)
   );
 
+  let maxCellWidth = 0;
   for (let i = startRow; i <= endRow; i++) {
     const item =
       typeof dataView.getItem === "function"
@@ -354,13 +434,17 @@ export const autoFitGridColumn = (
       if (typeof str === "string") {
         const lines = str.split("\n");
         for (const l of lines) {
-          if (l.length > maxLen) maxLen = l.length;
+          const w = measureStringWidth(l);
+          if (w > maxCellWidth) maxCellWidth = w;
         }
       }
     }
   }
 
-  const calculatedWidth = Math.min(500, Math.max(60, Math.round(maxLen * 7.5 + 24)));
+  const calculatedWidth = Math.min(
+    500,
+    Math.max(MINCOLWIDTH, Math.ceil(Math.max(headerWidth, maxCellWidth)))
+  );
   cols[targetColIdx] = { ...cols[targetColIdx], width: calculatedWidth };
 
   if (typeof grid.setColumns === "function") {
@@ -368,11 +452,23 @@ export const autoFitGridColumn = (
   }
 
   const tadProps = (grid as any)._tadProps;
-  if (tadProps?._gridState?.colWidthsMap) {
-    tadProps._gridState.colWidthsMap[colId] = calculatedWidth;
+  if (tadProps?._gridState) {
+    if (tadProps._gridState.colWidthsMap) {
+      tadProps._gridState.colWidthsMap[colId] = calculatedWidth;
+    }
+    if (!tadProps._gridState.userResizedCols) {
+      tadProps._gridState.userResizedCols = new Set<string>();
+    }
+    tadProps._gridState.userResizedCols.add(colId);
   }
-  if ((grid as any)._gridState?.colWidthsMap) {
-    (grid as any)._gridState.colWidthsMap[colId] = calculatedWidth;
+  if ((grid as any)._gridState) {
+    if ((grid as any)._gridState.colWidthsMap) {
+      (grid as any)._gridState.colWidthsMap[colId] = calculatedWidth;
+    }
+    if (!(grid as any)._gridState.userResizedCols) {
+      (grid as any)._gridState.userResizedCols = new Set<string>();
+    }
+    (grid as any)._gridState.userResizedCols.add(colId);
   }
   if (typeof grid.render === "function") {
     grid.render();
@@ -451,6 +547,127 @@ export const areColumnsEqual = (
   return true;
 };
 
+/**
+ * Resolve the SlickGrid column descriptor for a header DOM node without suffix collisions.
+ */
+export const resolveHeaderColumnDef = (
+  elem: HTMLElement | null,
+  cols: any[]
+): any | null => {
+  if (!elem || !Array.isArray(cols) || cols.length === 0) {
+    return null;
+  }
+  const datasetColId = elem.dataset?.colId;
+  if (datasetColId) {
+    const found = cols.find((c: any) => c && c.id === datasetColId);
+    if (found) return found;
+  }
+  const cached = (elem as any)._columnData;
+  if (cached && typeof cached === "object") {
+    return cached;
+  }
+  const dataId = elem.getAttribute?.("data-id");
+  if (dataId) {
+    const found = cols.find((c: any) => c && c.id === dataId);
+    if (found) return found;
+  }
+  if (elem.id) {
+    const exact = cols.find((c: any) => c && c.id === elem.id);
+    if (exact) return exact;
+    let bestMatch: any = null;
+    let bestLen = -1;
+    for (const c of cols) {
+      if (!c || typeof c.id !== "string" || !c.id) continue;
+      if (elem.id.endsWith(c.id) && c.id.length > bestLen) {
+        bestMatch = c;
+        bestLen = c.id.length;
+      }
+    }
+    if (bestMatch) return bestMatch;
+  }
+  return null;
+};
+
+/**
+ * Create or synchronize the 3-state sort button (`=`, `▲`, `▼`) inside a header cell.
+ */
+export const syncHeaderSortButtonElement = (
+  node: HTMLElement,
+  column: any,
+  sortDir: boolean | undefined
+): HTMLButtonElement | null => {
+  if (
+    !node ||
+    !column ||
+    column.sortable !== true ||
+    column.id === "_expand" ||
+    column.id === "_pivot"
+  ) {
+    const staleBtn = node?.querySelector?.(".toad-header-sort-btn");
+    if (staleBtn && staleBtn.parentElement === node) {
+      node.removeChild(staleBtn);
+    }
+    return null;
+  }
+
+  const colId = String(column.id);
+  const colLabel =
+    String(column.name || column.id || "column")
+      .replace(/<[^>]*>?/gm, "")
+      .trim() || colId;
+  if (node.dataset) {
+    node.dataset.colId = colId;
+  }
+
+  let btn = node.querySelector(".toad-header-sort-btn") as HTMLButtonElement | null;
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toad-header-sort-btn";
+    node.appendChild(btn);
+  }
+  if (btn.dataset) {
+    btn.dataset.colId = colId;
+  }
+
+  if (sortDir === true) {
+    btn.textContent = "▲";
+    if (btn.dataset) btn.dataset.sortState = "asc";
+    btn.title = "Sorted ascending (click for descending; Shift+Click for multi-sort)";
+    btn.setAttribute(
+      "aria-label",
+      `Sort by ${colLabel}, ascending. Click for descending.`
+    );
+    btn.setAttribute("aria-sort", "ascending");
+    node.setAttribute("aria-sort", "ascending");
+    node.classList.add("slick-header-column-sorted");
+  } else if (sortDir === false) {
+    btn.textContent = "▼";
+    if (btn.dataset) btn.dataset.sortState = "desc";
+    btn.title = "Sorted descending (click to clear sort; Shift+Click for multi-sort)";
+    btn.setAttribute(
+      "aria-label",
+      `Sort by ${colLabel}, descending. Click to clear sort.`
+    );
+    btn.setAttribute("aria-sort", "descending");
+    node.setAttribute("aria-sort", "descending");
+    node.classList.add("slick-header-column-sorted");
+  } else {
+    btn.textContent = "=";
+    if (btn.dataset) btn.dataset.sortState = "none";
+    btn.title = "Not sorted (click for ascending; Shift+Click for multi-sort)";
+    btn.setAttribute(
+      "aria-label",
+      `Sort by ${colLabel}, unsorted. Click for ascending.`
+    );
+    btn.setAttribute("aria-sort", "none");
+    node.setAttribute("aria-sort", "none");
+    node.classList.remove("slick-header-column-sorted");
+  }
+
+  return btn;
+};
+
 export const updateHeaderSortButtons = (containerId: string, grid: any) => {
   const container = document.getElementById(containerId);
   if (!container || !grid) return;
@@ -467,35 +684,11 @@ export const updateHeaderSortButtons = (containerId: string, grid: any) => {
     ".slick-header-column"
   );
   headerElems.forEach((elem) => {
-    const colData =
-      (elem as any)._columnData ||
-      cols.find((c: any) => elem.id && elem.id.endsWith(c.id));
-    if (!colData || colData.sortable === false || colData.id === "_expand") {
+    const colData = resolveHeaderColumnDef(elem, cols);
+    if (!colData) {
       return;
     }
-    const colId = colData.id;
-
-    let btn: any = elem.querySelector(".toad-header-sort-btn");
-    if (!btn) {
-      btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "toad-header-sort-btn";
-      btn.innerHTML = "&#8645;";
-      btn.title = "Click to sort";
-      elem.appendChild(btn);
-    }
-
-    if (sortMap.has(colId)) {
-      const isAsc = sortMap.get(colId);
-      btn.innerHTML = isAsc ? "▲" : "▼";
-      btn.title = isAsc
-        ? "Sorted Ascending (click to toggle)"
-        : "Sorted Descending (click to toggle)";
-      elem.classList.add("slick-header-column-sorted");
-    } else {
-      btn.innerHTML = "&#8645;";
-      btn.title = "Click to sort";
-      elem.classList.remove("slick-header-column-sorted");
-    }
+    const sortDir = sortMap.has(colData.id) ? sortMap.get(colData.id) : undefined;
+    syncHeaderSortButtonElement(elem, colData, sortDir);
   });
 };

@@ -18,8 +18,14 @@
  */
 
 import { SQLDialect } from "./dialect";
-import { ValExp, sqlEscapeString } from "./defs";
-import { deserializeValExp, valExpToSqlStr } from "./defs";
+import {
+  ValExp,
+  SqlSchemaHint,
+  resolveColRefSql,
+  sqlEscapeString,
+  deserializeValExp,
+  valExpToSqlStr,
+} from "./defs";
 import { ColumnType } from "./ColumnType";
 
 export type BinRelOp =
@@ -102,11 +108,20 @@ export const opDisplayName = (op: RelOp): string => {
   return ppOpMap[op];
 };
 
+const isLhsJsonExtracted = (
+  dialect: SQLDialect,
+  lhs: ValExp,
+  schema?: SqlSchemaHint | null
+): boolean =>
+  lhs.expType === "ColRef" &&
+  resolveColRefSql(dialect, lhs.colName, lhs.tblAlias, schema).isJsonExtracted;
+
 const textOpToSqlWhere = (
   dialect: SQLDialect,
   lhs: ValExp,
   op: BinRelOp,
-  rhs: ValExp
+  rhs: ValExp,
+  schema?: SqlSchemaHint | null
 ): string => {
   if (rhs.expType !== "ConstVal") {
     throw new Error(
@@ -115,10 +130,12 @@ const textOpToSqlWhere = (
   }
 
   const negStr = textNegOpsSet.has(op) ? "NOT " : "";
+  const lhsSql = valExpToSqlStr(dialect, lhs, schema);
+  const lhsIsJson = isLhsJsonExtracted(dialect, lhs, schema);
   let ret;
 
   if (op === "IN" || op === "NOTIN") {
-    const inVals: Array<string> = rhs.val as any;
+    const inVals: Array<any> = rhs.val as any;
     const hasSlashes = inVals && inVals.some((v) => /[\\\/]/.test(String(v)));
     if (hasSlashes && dialect.dialectName === "duckdb") {
       const inNorm = inVals
@@ -126,15 +143,22 @@ const textOpToSqlWhere = (
         .join(", ");
       ret =
         "REGEXP_REPLACE(" +
-        valExpToSqlStr(dialect, lhs) +
+        lhsSql +
         "::VARCHAR, '[\\\\/]+', '/', 'g') " +
         negStr +
         "IN (" +
         inNorm +
         ")";
     } else {
-      const inStr = inVals.map(sqlEscapeString).join(", ");
-      ret = valExpToSqlStr(dialect, lhs) + " " + negStr + "IN (" + inStr + ")";
+      const inStr = inVals
+        .map((v) => {
+          if (lhsIsJson && v != null && (typeof v === "number" || typeof v === "boolean")) {
+            return sqlEscapeString(String(v));
+          }
+          return sqlEscapeString(v);
+        })
+        .join(", ");
+      ret = lhsSql + " " + negStr + "IN (" + inStr + ")";
     }
   } else {
     const rhsStr = String(rhs.val ?? "");
@@ -166,7 +190,7 @@ const textOpToSqlWhere = (
 
       ret =
         "REGEXP_REPLACE(" +
-        valExpToSqlStr(dialect, lhs) +
+        lhsSql +
         "::VARCHAR, '[\\\\/]+', '/', 'g') " +
         negStr +
         "ILIKE " +
@@ -197,7 +221,7 @@ const textOpToSqlWhere = (
       }
 
       ret =
-        valExpToSqlStr(dialect, lhs) +
+        lhsSql +
         "::VARCHAR " +
         negStr +
         "ILIKE " +
@@ -220,7 +244,7 @@ export class OmniSearchRelExp {
     this.columns = columns;
   }
 
-  toSqlWhere(dialect: SQLDialect): string {
+  toSqlWhere(dialect: SQLDialect, _schema?: SqlSchemaHint | null): string {
     if (
       !this.searchTerm ||
       this.searchTerm.trim() === "" ||
@@ -270,10 +294,13 @@ export class BinRelExp {
     this.rhs = rhs;
   }
 
-  toSqlWhere(dialect: SQLDialect): string {
+  toSqlWhere(dialect: SQLDialect, schema?: SqlSchemaHint | null): string {
     if (opIsTextOnly(this.op)) {
-      return textOpToSqlWhere(dialect, this.lhs, this.op, this.rhs);
+      return textOpToSqlWhere(dialect, this.lhs, this.op, this.rhs, schema);
     }
+
+    const lhsSql = valExpToSqlStr(dialect, this.lhs, schema);
+    const lhsIsJson = isLhsJsonExtracted(dialect, this.lhs, schema);
 
     if (
       (this.op === "EQ" || this.op === "NEQ") &&
@@ -284,17 +311,40 @@ export class BinRelExp {
       if (rhsValStr && /[\\\/]/.test(rhsValStr)) {
         const normVal = rhsValStr.replace(/[\\\/]+/g, "/");
         const eqOp = this.op === "EQ" ? "=" : "<>";
-        return `REGEXP_REPLACE(${valExpToSqlStr(
-          dialect,
-          this.lhs
-        )}::VARCHAR, '[\\\\/]+', '/', 'g') ${eqOp} ${sqlEscapeString(normVal)}`;
+        return `REGEXP_REPLACE(${lhsSql}::VARCHAR, '[\\\\/]+', '/', 'g') ${eqOp} ${sqlEscapeString(normVal)}`;
+      }
+      if (
+        lhsIsJson &&
+        this.rhs.expType === "ConstVal" &&
+        this.rhs.val != null &&
+        (typeof this.rhs.val === "number" ||
+          typeof this.rhs.val === "boolean" ||
+          typeof this.rhs.val === "bigint")
+      ) {
+        return `${lhsSql}${ppOpMap[this.op]}${sqlEscapeString(String(this.rhs.val))}`;
       }
     }
 
+    if (
+      lhsIsJson &&
+      (this.op === "GT" ||
+        this.op === "GE" ||
+        this.op === "LT" ||
+        this.op === "LE") &&
+      this.rhs.expType === "ConstVal" &&
+      (typeof this.rhs.val === "number" || typeof this.rhs.val === "bigint")
+    ) {
+      return `TRY_CAST(${lhsSql} AS DOUBLE)${ppOpMap[this.op]}${valExpToSqlStr(
+        dialect,
+        this.rhs,
+        schema
+      )}`;
+    }
+
     return (
-      valExpToSqlStr(dialect, this.lhs) +
+      lhsSql +
       ppOpMap[this.op] +
-      valExpToSqlStr(dialect, this.rhs)
+      valExpToSqlStr(dialect, this.rhs, schema)
     );
   }
 
@@ -318,8 +368,8 @@ export class UnaryRelExp {
     this.arg = arg;
   }
 
-  toSqlWhere(dialect: SQLDialect): string {
-    return valExpToSqlStr(dialect, this.arg) + " " + ppOpMap[this.op];
+  toSqlWhere(dialect: SQLDialect, schema?: SqlSchemaHint | null): string {
+    return valExpToSqlStr(dialect, this.arg, schema) + " " + ppOpMap[this.op];
   }
 
   lhsCol(): string {
@@ -334,13 +384,21 @@ export class UnaryRelExp {
 export class RawSqlRelExp {
   expType: "RawSqlRelExp";
   sqlPredicate: string;
+  label?: string;
+  presetId?: string;
 
-  constructor(sqlPredicate: string) {
+  constructor(sqlPredicate: string, label?: string, presetId?: string) {
     this.expType = "RawSqlRelExp";
     this.sqlPredicate = sqlPredicate;
+    if (label !== undefined) {
+      this.label = label;
+    }
+    if (presetId !== undefined) {
+      this.presetId = presetId;
+    }
   }
 
-  toSqlWhere(dialect: SQLDialect): string {
+  toSqlWhere(_dialect: SQLDialect, _schema?: SqlSchemaHint | null): string {
     return this.sqlPredicate || "";
   }
 
@@ -351,7 +409,7 @@ export class RawSqlRelExp {
 
 export type RelExp = BinRelExp | UnaryRelExp | OmniSearchRelExp | RawSqlRelExp;
 export type SubExp = RelExp | FilterExp;
-export type BoolOp = "AND" | "OR";
+export type BoolOp = "AND" | "OR" | "NOT";
 
 const deserializeSubExp = (jsExp: any): SubExp => {
   if (jsExp.expType === "FilterExp") {
@@ -362,7 +420,7 @@ const deserializeSubExp = (jsExp: any): SubExp => {
   } else if (jsExp.expType === "OmniSearchRelExp") {
     return new OmniSearchRelExp(jsExp.searchTerm, jsExp.columns);
   } else if (jsExp.expType === "RawSqlRelExp") {
-    return new RawSqlRelExp(jsExp.sqlPredicate);
+    return new RawSqlRelExp(jsExp.sqlPredicate, jsExp.label, jsExp.presetId);
   } else {
     const lhs = deserializeValExp(jsExp.lhs);
     const rhs = deserializeValExp(jsExp.rhs);
@@ -435,45 +493,66 @@ export class FilterExp {
     return new FilterExp(this.op, extOpArgs);
   }
 
-  toSqlWhere(dialect: SQLDialect): string {
-    const strs = this.opArgs
-      .map((subExp: any) => {
-        if (!subExp) {
-          return "";
-        }
-        let effectiveSubExp = subExp;
-        if (typeof effectiveSubExp.toSqlWhere !== "function") {
-          try {
-            effectiveSubExp = deserializeSubExp(subExp);
-          } catch (err) {
-            console.warn(
-              "FilterExp.toSqlWhere: failed to deserialize subExp:",
-              subExp,
-              err
-            );
-            return "";
-          }
-        }
-        if (typeof effectiveSubExp.toSqlWhere !== "function") {
-          return "";
-        }
-        const subStr = effectiveSubExp.toSqlWhere(dialect);
-        if (!subStr || subStr.trim().length === 0) {
-          return "";
-        }
-        if (effectiveSubExp.expType === "FilterExp") {
-          return "(" + subStr + ")";
-        }
-        return subStr;
-      })
-      .filter((s) => s.length > 0);
+  toSqlWhere(dialect: SQLDialect, schema?: SqlSchemaHint | null): string {
+    const entries: Array<{
+      sql: string;
+      isRawSql: boolean;
+      isFilterExp: boolean;
+    }> = [];
 
-    if (strs.length === 0) {
+    for (const subExp of this.opArgs as any[]) {
+      if (!subExp) {
+        continue;
+      }
+      let effectiveSubExp = subExp;
+      if (typeof effectiveSubExp.toSqlWhere !== "function") {
+        try {
+          effectiveSubExp = deserializeSubExp(subExp);
+        } catch (err) {
+          console.warn(
+            "FilterExp.toSqlWhere: failed to deserialize subExp:",
+            subExp,
+            err
+          );
+          continue;
+        }
+      }
+      if (typeof effectiveSubExp.toSqlWhere !== "function") {
+        continue;
+      }
+      const subStr = effectiveSubExp.toSqlWhere(dialect, schema);
+      if (!subStr || subStr.trim().length === 0) {
+        continue;
+      }
+      entries.push({
+        sql: subStr,
+        isRawSql: effectiveSubExp.expType === "RawSqlRelExp",
+        isFilterExp: effectiveSubExp.expType === "FilterExp",
+      });
+    }
+
+    if (entries.length === 0) {
       return "";
     }
+    if (this.op === "NOT") {
+      const joined = entries
+        .map((entry) =>
+          entry.isFilterExp || entry.isRawSql ? "(" + entry.sql + ")" : entry.sql
+        )
+        .join(" AND ");
+      return "NOT (" + joined + ")";
+    }
+    if (entries.length === 1) {
+      return entries[0].isFilterExp ? "(" + entries[0].sql + ")" : entries[0].sql;
+    }
     const opStr = " " + this.op + " ";
-    return strs.join(opStr);
+    return entries
+      .map((entry) =>
+        entry.isFilterExp || entry.isRawSql ? "(" + entry.sql + ")" : entry.sql
+      )
+      .join(opStr);
   }
 }
 export const and = (): FilterExp => new FilterExp("AND");
 export const or = (): FilterExp => new FilterExp("OR");
+export const not = (): FilterExp => new FilterExp("NOT");

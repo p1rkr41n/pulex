@@ -5,6 +5,7 @@
 //! Binary Guard, Streaming Transcoder, Derived View Registry, and Arrow IPC streamer.
 
 use crate::engine::duckdb_pool::{execute_batch_ffi, query_arrow_batches_ffi};
+use crate::engine::fast_count::FastCounter;
 use crate::engine::forensic_decoder::{
     decode_by_type, scan_row_capabilities, ForensicDecodeRequest, ForensicScanBatchRequest,
     ForensicScanBatchResponse,
@@ -26,7 +27,7 @@ use crate::engine::stats_cache::{
 use crate::engine::view_builder::{create_derived_view_with_state, DerivedViewRequest};
 use crate::engine::view_planner::{
     fetch_full_row_with_state, fetch_view_page_with_state, open_table_view_with_state,
-    FetchFullRowRequest, FetchViewPageRequest, OpenTableViewRequest,
+    schema_dto_to_col_types, FetchFullRowRequest, FetchViewPageRequest, OpenTableViewRequest,
 };
 use crate::ingest::binary_guard::{inspect_file, FileFormatCategory};
 use crate::ingest::csv_streamer::{
@@ -55,6 +56,60 @@ use std::path::{Path, PathBuf};
 use tauri::ipc::Response;
 use tauri::{AppHandle, State};
 
+fn query_has_filter_or_extend(rep: &QueryRep) -> bool {
+    match rep {
+        QueryRep::Filter { .. } | QueryRep::Extend { .. } => true,
+        QueryRep::Project { from, .. }
+        | QueryRep::GroupBy { from, .. }
+        | QueryRep::Sort { from, .. }
+        | QueryRep::MapColumns { from, .. }
+        | QueryRep::MapColumnsByIndex { from, .. } => query_has_filter_or_extend(from),
+        QueryRep::Join { lhs, rhs, .. } => {
+            query_has_filter_or_extend(lhs) || query_has_filter_or_extend(rhs)
+        }
+        QueryRep::Concat { from, target } => {
+            query_has_filter_or_extend(from) || query_has_filter_or_extend(target)
+        }
+        QueryRep::Table { .. } | QueryRep::Sql { .. } => false,
+    }
+}
+
+fn find_innermost_base_target(rep: &QueryRep) -> Option<String> {
+    match rep {
+        QueryRep::Table { table_name } => Some(table_name.clone()),
+        QueryRep::Sql { .. } => QueryExpCompiler::compile(rep, None, Some(0)).ok(),
+        QueryRep::Project { from, .. }
+        | QueryRep::Filter { from, .. }
+        | QueryRep::GroupBy { from, .. }
+        | QueryRep::Sort { from, .. }
+        | QueryRep::Extend { from, .. }
+        | QueryRep::MapColumns { from, .. }
+        | QueryRep::MapColumnsByIndex { from, .. }
+        | QueryRep::Concat { from, .. } => find_innermost_base_target(from),
+        QueryRep::Join { lhs, .. } => find_innermost_base_target(lhs),
+    }
+}
+
+/// Resolve base column SQL types when `query_rep` contains a Filter or Extend so virtual
+/// dotted JSON sub-paths compile cleanly in DuckDB across direct IPC paths.
+pub async fn resolve_query_schema_col_types(
+    state: &AppState,
+    query_rep: &QueryRep,
+) -> Option<HashMap<String, String>> {
+    if !query_has_filter_or_extend(query_rep) {
+        return None;
+    }
+    let schema_target = find_innermost_base_target(query_rep)?;
+    let pool = state.get_duckdb_pool().await;
+    let schema_dto = pool.eval_schema(schema_target).await.ok()?;
+    let col_types = schema_dto_to_col_types(&schema_dto);
+    if col_types.is_empty() {
+        None
+    } else {
+        Some(col_types)
+    }
+}
+
 /// Evaluates a QueryExp AST and streams the results as an Apache Arrow IPC Stream (0xFFFFFFFF marker)
 pub async fn handle_eval_query(
     _app: AppHandle,
@@ -64,7 +119,8 @@ pub async fn handle_eval_query(
     let (query_rep, offset, limit) = extract_query_and_pagination(&payload)?;
     ensure_referenced_view_exists(state, &query_rep).await;
 
-    let sql = QueryExpCompiler::compile(&query_rep, offset, limit)
+    let schema_cols = resolve_query_schema_col_types(state, &query_rep).await;
+    let sql = QueryExpCompiler::compile_with_schema(&query_rep, schema_cols.as_ref(), offset, limit)
         .map_err(|e| format!("QueryExp AST compilation error: {}", e))?;
 
     tracing::debug!("Compiled DuckDB SQL: {}", sql);
@@ -201,7 +257,8 @@ pub async fn row_count_with_state(state: &AppState, payload: Value) -> Result<Va
         _ => None,
     };
 
-    let count_sql = QueryExpCompiler::compile_count(&query_rep)
+    let schema_cols = resolve_query_schema_col_types(state, &query_rep).await;
+    let count_sql = QueryExpCompiler::compile_count_with_schema(&query_rep, schema_cols.as_ref())
         .map_err(|e| format!("QueryExp count compilation error: {}", e))?;
 
     let pool = state.get_duckdb_pool().await;
@@ -670,25 +727,34 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
             .max(1);
         let evtx_threads = pool.resolve_worker_threads(active_workers);
 
-        if format_cat == FileFormatCategory::Evtx || ext == "evtx" {
-            let _permit = pool.acquire_worker_permit().await?;
-            let disp_bg = dispatcher.clone();
-            let add_raw_event = cfg.duckdb.add_raw_event;
-            let res = tokio::task::spawn_blocking(move || {
-                ingest_evtx_file_with_options(
-                    &fid,
-                    &src_buf,
-                    &dst_buf,
-                    evtx_threads,
-                    &ct,
-                    Some(&disp_bg),
-                    add_raw_event,
-                )
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            res?;
-            cached_parquet_path = Some(target_pq);
+        let fg_start = std::time::Instant::now();
+        sched.register_foreground_token(file_path, ct.clone()).await;
+
+        let fg_res: Result<PathBuf, String> = if format_cat == FileFormatCategory::Evtx || ext == "evtx" {
+            match pool.acquire_worker_permit().await {
+                Ok(_permit) => {
+                    let disp_bg = dispatcher.clone();
+                    let add_raw_event = cfg.duckdb.add_raw_event;
+                    match tokio::task::spawn_blocking(move || {
+                        ingest_evtx_file_with_options(
+                            &fid,
+                            &src_buf,
+                            &dst_buf,
+                            evtx_threads,
+                            &ct,
+                            Some(&disp_bg),
+                            add_raw_event,
+                        )
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => Ok(target_pq),
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                Err(e) => Err(e),
+            }
         } else if format_cat == FileFormatCategory::JsonText
             || matches!(ext.as_str(), "json" | "jsonl" | "ndjson")
         {
@@ -708,8 +774,8 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
                 )
                 .map(|_| ())
             })
-            .await?;
-            cached_parquet_path = Some(target_pq);
+            .await
+            .map(|_| target_pq)
         } else if ext == "log"
             && format_cat != FileFormatCategory::GzipText
             && format_cat != FileFormatCategory::Utf16Text
@@ -730,8 +796,8 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
                 )
                 .map(|_| ())
             })
-            .await?;
-            cached_parquet_path = Some(target_pq);
+            .await
+            .map(|_| target_pq)
         } else {
             // CSV / TSV / TXT / GzipText / Utf16Text -> Parallel-first 3-tier fallback + native .gz
             let disp_bg = dispatcher.clone();
@@ -748,9 +814,23 @@ pub async fn get_table_name_with_state(state: &AppState, payload: Value) -> Resu
                 )
                 .map(|_| ())
             })
-            .await?;
-            cached_parquet_path = Some(target_pq);
-        }
+            .await
+            .map(|_| target_pq)
+        };
+
+        sched.unregister_foreground_token(file_path).await;
+        let ready_pq = fg_res?;
+        let row_count = FastCounter::count_parquet_rows(&ready_pq).unwrap_or(0);
+        sched
+            .record_foreground_ready(
+                &active_pid,
+                file_path,
+                &ready_pq,
+                row_count,
+                fg_start.elapsed().as_millis() as i64,
+            )
+            .await;
+        cached_parquet_path = Some(ready_pq);
     }
 
     let sanitized_target = if let Some(ref pq) = cached_parquet_path {
@@ -1611,9 +1691,11 @@ pub async fn get_column_stats_map_with_state(
             })
             .filter(|cols| !cols.is_empty());
 
+        let schema_cols = resolve_query_schema_col_types(state, &query_rep).await;
         let base_cache_key = match &query_rep {
             QueryRep::Table { table_name } => table_name.clone(),
-            other => QueryExpCompiler::compile(other, None, None).unwrap_or_default(),
+            other => QueryExpCompiler::compile_with_schema(other, schema_cols.as_ref(), None, None)
+                .unwrap_or_default(),
         };
 
         if !base_cache_key.is_empty() {
@@ -1628,7 +1710,9 @@ pub async fn get_column_stats_map_with_state(
                 return serde_json::to_value(&stats).map_err(|e| e.to_string());
             }
 
-            if let Ok(base_sql) = QueryExpCompiler::compile(&query_rep, None, None) {
+            if let Ok(base_sql) =
+                QueryExpCompiler::compile_with_schema(&query_rep, schema_cols.as_ref(), None, None)
+            {
                 let schema_target = match &query_rep {
                     QueryRep::Table { table_name } => table_name.clone(),
                     _ => base_sql.clone(),
@@ -1869,9 +1953,11 @@ pub async fn get_column_histograms_with_state(
     let mut referenced_tables = Vec::new();
     collect_referenced_tables(&query_rep, &mut referenced_tables);
 
+    let schema_cols = resolve_query_schema_col_types(state, &query_rep).await;
     let base_cache_key = match &query_rep {
         QueryRep::Table { table_name } => table_name.clone(),
-        other => QueryExpCompiler::compile(other, None, None).unwrap_or_default(),
+        other => QueryExpCompiler::compile_with_schema(other, schema_cols.as_ref(), None, None)
+            .unwrap_or_default(),
     };
 
     let cache_key = if !base_cache_key.is_empty() {
@@ -1897,7 +1983,8 @@ pub async fn get_column_histograms_with_state(
     let mut stats_map: ColumnStatsMap = serde_json::from_value(stats_val)
         .map_err(|e| format!("Failed to parse column stats map: {}", e))?;
 
-    let base_sql = QueryExpCompiler::compile(&query_rep, None, None)?;
+    let base_sql =
+        QueryExpCompiler::compile_with_schema(&query_rep, schema_cols.as_ref(), None, None)?;
     let schema_target = match &query_rep {
         QueryRep::Table { table_name } => table_name.clone(),
         _ => base_sql.clone(),

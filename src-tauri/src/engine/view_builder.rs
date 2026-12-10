@@ -67,6 +67,8 @@ pub struct DerivedFieldMapping {
     pub enabled: bool,
     #[serde(default, alias = "token_index")]
     pub token_index: Option<usize>,
+    #[serde(default, alias = "json_path")]
+    pub json_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,6 +238,27 @@ fn wrap_try_cast(expr: String, col_type: &str) -> String {
         expr
     } else {
         format!("TRY_CAST({} AS {})", expr, col_type)
+    }
+}
+
+/// Guard JSON extraction against malformed/empty/null rows using `json_valid(CAST(... AS VARCHAR))`,
+/// while keeping native STRUCT/MAP/LIST/UNION columns wrapped in `to_json(...)`.
+fn wrap_safe_json_extract<F>(
+    target_col_expr: &str,
+    wrap_target_to_json: bool,
+    has_header: bool,
+    build_extract: F,
+) -> String
+where
+    F: FnOnce(&str) -> String,
+{
+    if wrap_target_to_json && !has_header {
+        let src = format!("to_json({})", target_col_expr);
+        build_extract(&src)
+    } else {
+        let src = format!("CAST({} AS VARCHAR)", target_col_expr);
+        let inner = build_extract(&src);
+        format!("CASE WHEN json_valid({src}) THEN {inner} ELSE NULL END")
     }
 }
 
@@ -439,30 +462,32 @@ fn build_extraction_plan(
             }
 
             let use_arrow = use_arrow_syntax.unwrap_or(false);
-            let nested_target_expr = if wrap_nested_target_to_json && !has_header {
-                format!("to_json({})", target_col_for_extract)
-            } else {
-                target_col_for_extract.clone()
-            };
             for f in active {
                 let out_name = f.output_col_name.trim().to_string();
                 let col_type = normalize_col_type(f.col_type.as_deref())?;
-                let raw_expr = if use_arrow {
-                    build_arrow_path_expr(&nested_target_expr, &f.path_segments)
-                } else {
-                    let path_expr = f
-                        .json_path_expr
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| build_safe_duckdb_json_path(&f.path_segments));
-                    format!(
-                        "json_extract_string({}, {})",
-                        nested_target_expr,
-                        escape_sql_str(&path_expr)
-                    )
-                };
+                let path_expr = f
+                    .json_path_expr
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| build_safe_duckdb_json_path(&f.path_segments));
+                let raw_expr = wrap_safe_json_extract(
+                    &target_col_for_extract,
+                    wrap_nested_target_to_json,
+                    has_header,
+                    |src| {
+                        if use_arrow {
+                            build_arrow_path_expr(&format!("({})", src), &f.path_segments)
+                        } else {
+                            format!(
+                                "json_extract_string({}, {})",
+                                src,
+                                escape_sql_str(&path_expr)
+                            )
+                        }
+                    },
+                );
                 let expr = wrap_try_cast(raw_expr, &col_type);
                 extract_clauses.push(format!("{} AS {}", expr, quote_ident(&out_name)));
                 push_new_col(out_name);
@@ -632,11 +657,50 @@ fn build_extraction_plan(
                             let key = value_to_source_string(&m.source_key_or_idx);
                             let out_name = m.output_col_name.trim().to_string();
                             let col_type = normalize_col_type(m.col_type.as_deref())?;
-                            let path = build_safe_duckdb_json_path(&[key]);
-                            let raw_expr = format!(
-                                "json_extract_string({}, {})",
-                                target_col_for_extract,
-                                escape_sql_str(&path)
+                            let explicit_json_path = m
+                                .json_path
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let raw_expr = wrap_safe_json_extract(
+                                &target_col_for_extract,
+                                wrap_nested_target_to_json,
+                                has_header,
+                                |src| {
+                                    if let Some(ref explicit_path) = explicit_json_path {
+                                        format!(
+                                            "json_extract_string({}, {})",
+                                            src,
+                                            escape_sql_str(explicit_path)
+                                        )
+                                    } else if key.starts_with('$') {
+                                        format!(
+                                            "json_extract_string({}, {})",
+                                            src,
+                                            escape_sql_str(&key)
+                                        )
+                                    } else if key.contains('.') {
+                                        let segments: Vec<String> =
+                                            key.split('.').map(str::to_string).collect();
+                                        let nested_path = build_safe_duckdb_json_path(&segments);
+                                        let flat_path =
+                                            build_safe_duckdb_json_path(&[key.clone()]);
+                                        format!(
+                                            "COALESCE(json_extract_string({src}, {pn}), json_extract_string({src}, {pf}))",
+                                            src = src,
+                                            pn = escape_sql_str(&nested_path),
+                                            pf = escape_sql_str(&flat_path),
+                                        )
+                                    } else {
+                                        let path = build_safe_duckdb_json_path(&[key.clone()]);
+                                        format!(
+                                            "json_extract_string({}, {})",
+                                            src,
+                                            escape_sql_str(&path)
+                                        )
+                                    }
+                                },
                             );
                             let expr = wrap_try_cast(raw_expr, &col_type);
                             extract_clauses.push(format!("{} AS {}", expr, quote_ident(&out_name)));
@@ -656,12 +720,15 @@ fn build_extraction_plan(
                                         .parse::<i64>()
                                         .ok()
                                 })
-                                .unwrap_or(0);
+                                .unwrap_or(0)
+                                .max(0);
                             let out_name = m.output_col_name.trim().to_string();
                             let col_type = normalize_col_type(m.col_type.as_deref())?;
-                            let raw_expr = format!(
-                                "json_extract_string({}, '$[{}]')",
-                                target_col_for_extract, idx
+                            let raw_expr = wrap_safe_json_extract(
+                                &target_col_for_extract,
+                                wrap_nested_target_to_json,
+                                has_header,
+                                |src| format!("json_extract_string({}, '$[{}]')", src, idx),
                             );
                             let expr = wrap_try_cast(raw_expr, &col_type);
                             extract_clauses.push(format!("{} AS {}", expr, quote_ident(&out_name)));
@@ -849,9 +916,17 @@ pub async fn create_derived_view_with_state(
     let base_schema = pool.eval_schema(req.base_table.clone()).await?;
     let base_cols = &base_schema.columns;
 
-    // For NestedJson, inspect native DuckDB SQL type via DESCRIBE so STRUCT/MAP/LIST/[] columns
-    // are wrapped with `to_json(...)` while VARCHAR and JSON columns are not double-encoded.
-    let needs_to_json = if matches!(req.mode, DerivedViewMode::NestedJson { .. }) {
+    // For JSON extraction modes, inspect native DuckDB SQL type via DESCRIBE so STRUCT/MAP/LIST/UNION/[]
+    // columns are wrapped with `to_json(...)` while VARCHAR and JSON columns are guarded with `json_valid(...)`.
+    let is_json_extract_mode = match &req.mode {
+        DerivedViewMode::NestedJson { .. } => true,
+        DerivedViewMode::Delimiter { format_type, .. } => {
+            let fmt = format_type.trim().to_ascii_lowercase();
+            fmt == "json" || fmt == "json_array" || fmt == "arr"
+        }
+        _ => false,
+    };
+    let needs_to_json = if is_json_extract_mode {
         let quoted_base = quote_ident(&req.base_table);
         let target_col = req.target_column.clone();
         let native_type: Option<String> = pool
@@ -878,6 +953,7 @@ pub async fn create_derived_view_with_state(
                 up.starts_with("STRUCT")
                     || up.starts_with("MAP")
                     || up.starts_with("LIST")
+                    || up.starts_with("UNION")
                     || up.ends_with("[]")
             })
             .unwrap_or(false)
@@ -947,7 +1023,17 @@ pub async fn create_derived_view_with_state(
             })
             .await;
 
-        let has_unmatched_rows = preflight_res.unwrap_or(true);
+        let has_unmatched_rows = match preflight_res {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(
+                    "Derived view preflight check failed for '{}': {}",
+                    view_name,
+                    err
+                );
+                true
+            }
+        };
         if has_unmatched_rows {
             has_unmatched_col = true;
             let mut exclude_with_unmatched = base_exclude_candidates.clone();
@@ -1144,6 +1230,7 @@ mod tests {
                             col_type: Some("BIGINT".to_string()),
                             enabled: true,
                             token_index: Some(1),
+                            json_path: None,
                         },
                         DerivedFieldMapping {
                             source_key_or_idx: json!("str002"),
@@ -1151,6 +1238,7 @@ mod tests {
                             col_type: Some("VARCHAR".to_string()),
                             enabled: true,
                             token_index: Some(2),
+                            json_path: None,
                         },
                     ],
                 },
@@ -1278,6 +1366,7 @@ mod tests {
                             col_type: Some("VARCHAR".to_string()),
                             enabled: true,
                             token_index: None,
+                            json_path: None,
                         },
                         DerivedFieldMapping {
                             source_key_or_idx: json!("src_ip"),
@@ -1285,6 +1374,7 @@ mod tests {
                             col_type: Some("VARCHAR".to_string()),
                             enabled: true,
                             token_index: None,
+                            json_path: None,
                         },
                     ],
                 },
@@ -1351,6 +1441,7 @@ mod tests {
                         col_type: Some("VARCHAR".to_string()),
                         enabled: true,
                         token_index: None,
+                        json_path: None,
                     }],
                 },
                 header: None,
@@ -1379,6 +1470,7 @@ mod tests {
                         col_type: None,
                         enabled: true,
                         token_index: None,
+                        json_path: None,
                     }],
                 },
                 header: None,
@@ -1457,6 +1549,7 @@ mod tests {
                 col_type: Some("VARCHAR".to_string()),
                 enabled: true,
                 token_index: Some(i),
+                json_path: None,
             })
             .collect();
 
@@ -1501,6 +1594,7 @@ mod tests {
                         col_type: Some("VARCHAR); DROP TABLE tbl_wide; --".to_string()),
                         enabled: true,
                         token_index: Some(1),
+                        json_path: None,
                     }],
                 },
                 header: None,
@@ -1821,6 +1915,7 @@ mod tests {
                         col_type: Some("VARCHAR".to_string()),
                         enabled: true,
                         token_index: None,
+                        json_path: None,
                     }],
                 },
                 header: Some(HeaderSplitSpec {
@@ -1872,6 +1967,518 @@ mod tests {
             .unwrap();
         assert_eq!(rows[0], ("new_h1".to_string(), "1".to_string(), None));
         assert_eq!(rows[1], ("new_h2".to_string(), "".to_string(), Some("other=2".to_string())));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_simple_json_malformed_rows_and_nested_dot_path_on_duckdb() {
+        let (dir, state) = make_state("simple_json_dirty_nested");
+        let pool = state.get_duckdb_pool().await;
+
+        let valid_ntfs = serde_json::json!({
+            "FullPath": "/$MFT",
+            "MFTID": 0,
+            "SI_Times": {
+                "AccessedTime": "2019-12-11T15:51:23.3842006Z"
+            },
+            "Hardlinks": ["$MFT"],
+            "OSPath": "\\\\.\\C:\\$MFT"
+        })
+        .to_string();
+
+        // ~370 byte truncated JSON string simulating mid-record truncation in CSV
+        let truncated_370 = format!(
+            "{{\"FullPath\":\"/Windows/System32/{}\",\"SI_Times\":{{\"AccessedTime\":\"2019-12-11T15:51",
+            "a".repeat(285)
+        );
+        assert!(truncated_370.len() >= 350);
+
+        pool.eval_ui_conn({
+            let valid_s = escape_sql_str(&valid_ntfs);
+            let trunc_s = escape_sql_str(&truncated_370);
+            move |conn| {
+                conn.execute_batch(&format!(
+                    "CREATE TABLE \"tbl_ntfs\" (\"row_id\" INTEGER, \"NtfsMetadata\" VARCHAR); \
+                     INSERT INTO \"tbl_ntfs\" VALUES \
+                       (1, {valid}), \
+                       (2, '{{/'), \
+                       (3, {trunc}), \
+                       (4, ''), \
+                       (5, NULL), \
+                       (6, 'not json'), \
+                       (7, '123');",
+                    valid = valid_s,
+                    trunc = trunc_s
+                ))
+                .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        .unwrap();
+
+        // 1a. Visual JSON extraction with explicit json_path AND nested dot-path fallback
+        let resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_ntfs".to_string(),
+                target_column: "NtfsMetadata".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "json".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!("FullPath"),
+                            output_col_name: "FullPath".to_string(),
+                            col_type: Some("VARCHAR".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: Some("$.FullPath".to_string()),
+                        },
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!("SI_Times.AccessedTime"),
+                            output_col_name: "SI_Times.AccessedTime".to_string(),
+                            col_type: Some("TIMESTAMP".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: Some("$.SI_Times.AccessedTime".to_string()),
+                        },
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!("SI_Times.AccessedTime"),
+                            output_col_name: "AccessedTime_Fallback".to_string(),
+                            col_type: Some("TIMESTAMP".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: None,
+                        },
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!("Hardlinks"),
+                            output_col_name: "Hardlinks".to_string(),
+                            col_type: Some("VARCHAR".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: None,
+                        },
+                    ],
+                },
+                header: None,
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(true),
+            },
+        )
+        .await
+        .expect("Simple JSON extraction with malformed rows must succeed");
+
+        assert!(resp.has_unmatched_col);
+        assert!(resp.sql_ddl.contains("json_valid"));
+
+        // Query ALL rows + filter + sort on extracted columns (must not throw Malformed JSON)
+        let rows: Vec<(i32, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = pool
+            .eval_ui_conn({
+                let v = resp.view_name.clone();
+                move |conn| {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "SELECT \"row_id\", \"FullPath\", CAST(\"SI_Times.AccessedTime\" AS VARCHAR), \
+                             CAST(\"AccessedTime_Fallback\" AS VARCHAR), \"Hardlinks\", \"unmatched_NtfsMetadata\" \
+                             FROM \"{}\" ORDER BY \"row_id\" ASC",
+                            v
+                        ))
+                        .map_err(|e| e.to_string())?;
+                    let mut q = stmt.query([]).map_err(|e| e.to_string())?;
+                    let mut out = Vec::new();
+                    while let Some(r) = q.next().map_err(|e| e.to_string())? {
+                        out.push((
+                            r.get(0).map_err(|e| e.to_string())?,
+                            r.get(1).ok(),
+                            r.get(2).ok(),
+                            r.get(3).ok(),
+                            r.get(4).ok(),
+                            r.get(5).ok(),
+                        ));
+                    }
+                    Ok(out)
+                }
+            })
+            .await
+            .expect("querying all rows of simple JSON view with dirty rows must succeed");
+
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[0].1.as_deref(), Some("/$MFT"));
+        assert!(rows[0].2.as_deref().unwrap_or("").starts_with("2019-12-11"));
+        assert!(rows[0].3.as_deref().unwrap_or("").starts_with("2019-12-11"));
+        assert_eq!(rows[0].4.as_deref(), Some("[\"$MFT\"]"));
+        assert_eq!(rows[0].5, None);
+
+        // Dirty rows (2..=7) must yield NULL for extracted fields and populate unmatched_NtfsMetadata
+        for idx in 1..=6 {
+            assert_eq!(rows[idx].1, None, "row {} FullPath must be NULL", idx + 1);
+            assert_eq!(rows[idx].2, None, "row {} AccessedTime must be NULL", idx + 1);
+            assert_eq!(rows[idx].3, None, "row {} fallback AccessedTime must be NULL", idx + 1);
+        }
+        assert_eq!(rows[1].5.as_deref(), Some("{/"));
+        assert_eq!(rows[5].5.as_deref(), Some("not json"));
+        assert_eq!(rows[6].5.as_deref(), Some("123"));
+
+        // Filtering & sorting on extracted columns must succeed without Malformed JSON error
+        let filtered_count: i64 = pool
+            .eval_ui_conn({
+                let v = resp.view_name.clone();
+                move |conn| {
+                    conn.query_row(
+                        &format!(
+                            "SELECT COUNT(*) FROM (SELECT * FROM \"{}\" WHERE \"FullPath\" = '/$MFT' ORDER BY \"SI_Times.AccessedTime\" DESC)",
+                            v
+                        ),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())
+                }
+            })
+            .await
+            .expect("filter + sort on extracted JSON columns must succeed");
+        assert_eq!(filtered_count, 1);
+
+        // 1b. 100% valid JSON table -> unmatched column must be auto-pruned
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"tbl_clean_json\" (\"meta\" VARCHAR); \
+                 INSERT INTO \"tbl_clean_json\" VALUES ('{\"a\":1}'), ('{\"a\":2}');",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+        let clean_resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_clean_json".to_string(),
+                target_column: "meta".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "json".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![DerivedFieldMapping {
+                        source_key_or_idx: json!("a"),
+                        output_col_name: "a".to_string(),
+                        col_type: Some("BIGINT".to_string()),
+                        enabled: true,
+                        token_index: None,
+                        json_path: None,
+                    }],
+                },
+                header: None,
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(true),
+            },
+        )
+        .await
+        .expect("100% valid JSON view must succeed");
+        assert!(!clean_resp.has_unmatched_col);
+
+        // 1c. has_header = true with malformed _body in Simple JSON mode
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"tbl_hdr_json\" (\"line\" VARCHAR); \
+                 INSERT INTO \"tbl_hdr_json\" VALUES ('ok: {\"k\":\"v1\"}'), ('bad: {/broken');",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+        let hdr_resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_hdr_json".to_string(),
+                target_column: "line".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "json".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![DerivedFieldMapping {
+                        source_key_or_idx: json!("k"),
+                        output_col_name: "k_val".to_string(),
+                        col_type: Some("VARCHAR".to_string()),
+                        enabled: true,
+                        token_index: None,
+                        json_path: None,
+                    }],
+                },
+                header: Some(HeaderSplitSpec {
+                    has_header: true,
+                    header_sep: Some(": ".to_string()),
+                    header_col_name: Some("hdr".to_string()),
+                }),
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(false),
+            },
+        )
+        .await
+        .expect("has_header JSON with malformed _body must succeed");
+        assert!(hdr_resp.has_unmatched_col);
+
+        let hdr_rows: Vec<(String, Option<String>, Option<String>)> = pool
+            .eval_ui_conn({
+                let v = hdr_resp.view_name.clone();
+                move |conn| {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "SELECT \"hdr\", \"k_val\", \"unmatched_line\" FROM \"{}\" ORDER BY \"hdr\" DESC",
+                            v
+                        ))
+                        .map_err(|e| e.to_string())?;
+                    let mut q = stmt.query([]).map_err(|e| e.to_string())?;
+                    let mut out = Vec::new();
+                    while let Some(r) = q.next().map_err(|e| e.to_string())? {
+                        out.push((r.get(0).map_err(|e| e.to_string())?, r.get(1).ok(), r.get(2).ok()));
+                    }
+                    Ok(out)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(hdr_rows[0], ("ok".to_string(), Some("v1".to_string()), None));
+        assert_eq!(hdr_rows[1], ("bad".to_string(), None, Some("{/broken".to_string())));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_json_array_nested_json_arrow_and_native_struct_list_dirty_rows() {
+        let (dir, state) = make_state("json_arr_arrow_struct");
+        let pool = state.get_duckdb_pool().await;
+
+        pool.eval_ui_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE \"tbl_arr_dirty\" (\"id\" INTEGER, \"arr_col\" VARCHAR); \
+                 INSERT INTO \"tbl_arr_dirty\" VALUES \
+                   (1, '[\"alpha\", 42]'), \
+                   (2, '[broken'), \
+                   (3, NULL); \
+                 CREATE TABLE \"tbl_nested_dirty\" (\"id\" INTEGER, \"raw_json\" VARCHAR); \
+                 INSERT INTO \"tbl_nested_dirty\" VALUES \
+                   (1, '{\"a\":{\"b\":\"hello\"}}'), \
+                   (2, '{/'), \
+                   (3, ''), \
+                   (4, NULL); \
+                 CREATE TABLE \"tbl_native_complex\" AS \
+                   SELECT {'host': 'web01', 'port': 443} AS \"meta_struct\", \
+                          ['first', 'second'] AS \"items_list\";",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+        // 1. Delimiter "arr" with malformed row
+        let arr_resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_arr_dirty".to_string(),
+                target_column: "arr_col".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "arr".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!(0),
+                            output_col_name: "item_0".to_string(),
+                            col_type: Some("VARCHAR".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: None,
+                        },
+                        DerivedFieldMapping {
+                            source_key_or_idx: json!(1),
+                            output_col_name: "item_1".to_string(),
+                            col_type: Some("BIGINT".to_string()),
+                            enabled: true,
+                            token_index: None,
+                            json_path: None,
+                        },
+                    ],
+                },
+                header: None,
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(true),
+            },
+        )
+        .await
+        .expect("arr extraction with malformed rows must succeed");
+        assert!(arr_resp.has_unmatched_col);
+
+        let arr_rows: Vec<(i32, Option<String>, Option<i64>, Option<String>)> = pool
+            .eval_ui_conn({
+                let v = arr_resp.view_name.clone();
+                move |conn| {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "SELECT \"id\", \"item_0\", \"item_1\", \"unmatched_arr_col\" FROM \"{}\" ORDER BY \"id\"",
+                            v
+                        ))
+                        .map_err(|e| e.to_string())?;
+                    let mut q = stmt.query([]).map_err(|e| e.to_string())?;
+                    let mut out = Vec::new();
+                    while let Some(r) = q.next().map_err(|e| e.to_string())? {
+                        out.push((r.get(0).map_err(|e| e.to_string())?, r.get(1).ok(), r.get(2).ok(), r.get(3).ok()));
+                    }
+                    Ok(out)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(arr_rows[0], (1, Some("alpha".to_string()), Some(42), None));
+        assert_eq!(arr_rows[1], (2, None, None, Some("[broken".to_string())));
+        assert_eq!(arr_rows[2], (3, None, None, None));
+
+        // 2. NestedJson with use_arrow_syntax = false AND true on dirty VARCHAR column
+        for use_arrow in [false, true] {
+            let nj_resp = create_derived_view_with_state(
+                &state,
+                DerivedViewRequest {
+                    base_table: "tbl_nested_dirty".to_string(),
+                    target_column: "raw_json".to_string(),
+                    view_name: None,
+                    mode: DerivedViewMode::NestedJson {
+                        fields: vec![NestedJsonFieldMapping {
+                            path_segments: vec!["a".to_string(), "b".to_string()],
+                            json_path_expr: None,
+                            output_col_name: "ab_val".to_string(),
+                            col_type: Some("VARCHAR".to_string()),
+                            enabled: true,
+                        }],
+                        use_arrow_syntax: Some(use_arrow),
+                    },
+                    header: None,
+                    first_row_is_header: None,
+                    first_row_header_prefix: None,
+                    show_record_count: Some(true),
+                },
+            )
+            .await
+            .expect("NestedJson with dirty rows must succeed");
+
+            let nj_rows: Vec<(i32, Option<String>)> = pool
+                .eval_ui_conn({
+                    let v = nj_resp.view_name.clone();
+                    move |conn| {
+                        let mut stmt = conn
+                            .prepare(&format!(
+                                "SELECT \"id\", \"ab_val\" FROM \"{}\" ORDER BY \"id\"",
+                                v
+                            ))
+                            .map_err(|e| e.to_string())?;
+                        let mut q = stmt.query([]).map_err(|e| e.to_string())?;
+                        let mut out = Vec::new();
+                        while let Some(r) = q.next().map_err(|e| e.to_string())? {
+                            out.push((r.get(0).map_err(|e| e.to_string())?, r.get(1).ok()));
+                        }
+                        Ok(out)
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(nj_rows[0], (1, Some("hello".to_string())));
+            assert_eq!(nj_rows[1], (2, None));
+            assert_eq!(nj_rows[2], (3, None));
+            assert_eq!(nj_rows[3], (4, None));
+        }
+
+        // 3. Delimiter "json" on native STRUCT column & "arr" on native LIST column
+        let struct_json_resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_native_complex".to_string(),
+                target_column: "meta_struct".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "json".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![DerivedFieldMapping {
+                        source_key_or_idx: json!("host"),
+                        output_col_name: "host_val".to_string(),
+                        col_type: Some("VARCHAR".to_string()),
+                        enabled: true,
+                        token_index: None,
+                        json_path: None,
+                    }],
+                },
+                header: None,
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(true),
+            },
+        )
+        .await
+        .expect("Simple JSON on native STRUCT must succeed");
+        assert!(struct_json_resp.sql_ddl.contains("to_json(\"meta_struct\")"));
+
+        let list_arr_resp = create_derived_view_with_state(
+            &state,
+            DerivedViewRequest {
+                base_table: "tbl_native_complex".to_string(),
+                target_column: "items_list".to_string(),
+                view_name: None,
+                mode: DerivedViewMode::Delimiter {
+                    format_type: "arr".to_string(),
+                    delimiter: None,
+                    trim: None,
+                    collapse_delimiters: None,
+                    mappings: vec![DerivedFieldMapping {
+                        source_key_or_idx: json!(0),
+                        output_col_name: "first_item".to_string(),
+                        col_type: Some("VARCHAR".to_string()),
+                        enabled: true,
+                        token_index: None,
+                        json_path: None,
+                    }],
+                },
+                header: None,
+                first_row_is_header: None,
+                first_row_header_prefix: None,
+                show_record_count: Some(true),
+            },
+        )
+        .await
+        .expect("Array extraction on native LIST must succeed");
+        assert!(list_arr_resp.sql_ddl.contains("to_json(\"items_list\")"));
+
+        let complex_vals: (String, String) = pool
+            .eval_ui_conn({
+                let vs = struct_json_resp.view_name.clone();
+                let vl = list_arr_resp.view_name.clone();
+                move |conn| {
+                    let h: String = conn
+                        .query_row(&format!("SELECT \"host_val\" FROM \"{}\" LIMIT 1", vs), [], |r| r.get(0))
+                        .map_err(|e| e.to_string())?;
+                    let f: String = conn
+                        .query_row(&format!("SELECT \"first_item\" FROM \"{}\" LIMIT 1", vl), [], |r| r.get(0))
+                        .map_err(|e| e.to_string())?;
+                    Ok((h, f))
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(complex_vals, ("web01".to_string(), "first".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

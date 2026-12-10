@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { PagedDataView } from "../../PagedDataView";
 import { SimpleClipboard } from "../SimpleClipboard";
 import type { DataGridProps } from "../DataGrid";
@@ -36,12 +36,12 @@ export function attachGridContextMenuHandler(
   props: DataGridProps
 ) {
   const handleGridContextMenu = (e: any) => {
-    e.preventDefault();
+    e?.preventDefault?.();
     const cell = grid.getCellFromEvent(e);
     if (!cell) return;
     const curProps = (grid as any)._tadProps || props;
     const columns = grid.getColumns();
-    const col = columns[cell.cell];
+    const col = columns?.[cell.cell];
     if (
       !col ||
       col.id === "_expand" ||
@@ -52,8 +52,27 @@ export function attachGridContextMenuHandler(
     }
     const item = grid.getDataItem(cell.row);
     if (!item) return;
+
+    // Stop propagation once a valid cell & item are resolved so the opening
+    // contextmenu event does not bubble to window and immediately dismiss the menu.
+    e?.stopPropagation?.();
+    e?.originalEvent?.stopPropagation?.();
+
+    const rawX =
+      typeof e?.clientX === "number" ? e.clientX : e?.originalEvent?.clientX;
+    const rawY =
+      typeof e?.clientY === "number" ? e.clientY : e?.originalEvent?.clientY;
+    const clientX = Number.isFinite(rawX) ? rawX : 0;
+    const clientY = Number.isFinite(rawY) ? rawY : 0;
+    const normalizedEvent =
+      e && typeof e.clientX === "number" && typeof e.clientY === "number"
+        ? e
+        : { ...(e || {}), clientX, clientY };
+
     const cellVal = item[col.id];
-    curProps.onCellContextMenu?.(e, cell.row, cell.cell, item, col.id, cellVal);
+    const handler =
+      (grid as any)._tadOnCellContextMenu || curProps?.onCellContextMenu;
+    handler?.(normalizedEvent, cell.row, cell.cell, item, col.id, cellVal);
   };
 
   grid.onContextMenu.subscribe(handleGridContextMenu);
@@ -62,7 +81,7 @@ export function attachGridContextMenuHandler(
 
 export function useGridContextMenu(
   gridState: GridState | null,
-  props: DataGridProps
+  _props: DataGridProps
 ) {
   const [contextMenu, setContextMenu] = useState<GridContextMenuState | null>(
     null
@@ -70,45 +89,44 @@ export function useGridContextMenu(
 
   const handleCellContextMenu = (
     e: any,
-    row: number,
-    cell: number,
-    item: any,
+    _row: number,
+    _cell: number,
+    _item: any,
     columnId: string,
     cellVal: any
   ) => {
+    const rawX =
+      typeof e?.clientX === "number" ? e.clientX : e?.originalEvent?.clientX;
+    const rawY =
+      typeof e?.clientY === "number" ? e.clientY : e?.originalEvent?.clientY;
     setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
+      x: Number.isFinite(rawX) ? rawX : 0,
+      y: Number.isFinite(rawY) ? rawY : 0,
       colId: columnId,
       val: cellVal,
     });
   };
 
-  useEffect(() => {
-    if (gridState?.grid) {
-      gridState.grid._tadProps = {
-        ...props,
-        onCellContextMenu: handleCellContextMenu,
-      };
-    }
-  });
+  const handlerRef = useRef(handleCellContextMenu);
+  handlerRef.current = handleCellContextMenu;
 
   useEffect(() => {
-    const handleCloseMenu = () => {
-      setContextMenu(null);
+    const grid = gridState?.grid;
+    if (!grid) return;
+    (grid as any)._tadOnCellContextMenu = (
+      e: any,
+      row: number,
+      cell: number,
+      item: any,
+      columnId: string,
+      cellVal: any
+    ) => handlerRef.current(e, row, cell, item, columnId, cellVal);
+    return () => {
+      if ((grid as any)._tadOnCellContextMenu) {
+        delete (grid as any)._tadOnCellContextMenu;
+      }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContextMenu(null);
-    };
-    if (contextMenu) {
-      window.addEventListener("click", handleCloseMenu);
-      window.addEventListener("keydown", handleKeyDown);
-      return () => {
-        window.removeEventListener("click", handleCloseMenu);
-        window.removeEventListener("keydown", handleKeyDown);
-      };
-    }
-  }, [contextMenu]);
+  }, [gridState]);
 
   // Keyboard Context Menu trigger: Shift+F10 or ContextMenu key on focused grid cell
   useEffect(() => {
@@ -302,15 +320,13 @@ export const GridContextMenu: React.FunctionComponent<GridContextMenuProps> = ({
       header={
         <div
           style={{
-            padding: "6px 10px",
-            fontSize: "11px",
-            color: "var(--md-sys-color-on-surface-variant, #5c7080)",
-            borderBottom:
-              "1px solid var(--md-sys-color-outline-variant, #ebf1f5)",
-            background: "var(--md-sys-color-surface-container-low, #f5f8fa)",
+            textTransform: "none",
+            letterSpacing: "normal",
+            fontWeight: 400,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
+            maxWidth: "240px",
           }}
         >
           <strong>{contextMenu.colId}</strong>:{" "}

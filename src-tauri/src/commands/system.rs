@@ -538,7 +538,8 @@ pub async fn handle_export_file_with_app<R: Runtime>(
         crate::engine::view_planner::compile_export_sql_from_view_request(state, vr).await?
     } else if let Some(qval) = payload.get("queryExp").or_else(|| payload.get("query")) {
         let qrep = QueryExpCompiler::parse_query_exp(qval)?;
-        QueryExpCompiler::compile(&qrep, None, None)?
+        let schema_cols = crate::commands::query::resolve_query_schema_col_types(&state, &qrep).await;
+        QueryExpCompiler::compile_with_schema(&qrep, schema_cols.as_ref(), None, None)?
     } else if let Some(sql) = payload.get("sql").and_then(|v| v.as_str()) {
         sql.trim().trim_end_matches(';').to_string()
     } else if let Some(tbl) = payload.get("tableName").and_then(|v| v.as_str()) {

@@ -35,6 +35,7 @@ pub const MAX_VISIBLE_DISPLAY_COLS: usize = 200;
 pub const AUTOSORT_MAX_CELL_BUDGET: i64 = 10_000_000;
 pub const ADAPTIVE_CELL_BUDGET: usize = 250_000;
 pub const DEFAULT_PAGE_SIZE: usize = 1000;
+pub const INTERNAL_ROW_ID_COL: &str = "__pulex_row_id";
 
 fn default_true() -> bool {
     true
@@ -92,6 +93,8 @@ pub struct FetchFullRowRequest {
     pub row_index: usize,
     #[serde(default, alias = "record_id")]
     pub record_id: Option<Value>,
+    #[serde(default, alias = "pulex_row_id")]
+    pub pulex_row_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -146,6 +149,7 @@ pub struct PulexViewMeta {
 pub struct CompiledViewPlan {
     pub filter_sql: String,
     pub page_sql: String,
+    pub page_sql_with_row_id: String,
     pub view_count_sql: Option<String>,
     pub effective_sort_key: Vec<(String, bool)>,
     pub projected_cols: Vec<String>,
@@ -469,15 +473,30 @@ fn escape_sql_literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+pub fn schema_dto_to_col_types(schema: &SchemaDto) -> HashMap<String, String> {
+    let mut map = HashMap::with_capacity(schema.columns.len());
+    for col in &schema.columns {
+        let sql_type = schema
+            .column_metadata
+            .get(col)
+            .map(|m| m.column_type.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "VARCHAR".to_string());
+        map.insert(col.clone(), sql_type);
+    }
+    map
+}
+
 fn build_effective_filter(
     filter_exp: Option<&FilterExp>,
     omni_search: Option<&str>,
     raw_columns: &[String],
+    raw_col_types: Option<&HashMap<String, String>>,
 ) -> Result<Option<FilterExp>, String> {
     let mut args: Vec<SubExp> = Vec::new();
 
     if let Some(fexp) = filter_exp {
-        let compiled = QueryExpCompiler::compile_filter(fexp)?;
+        let compiled = QueryExpCompiler::compile_filter_with_schema(fexp, raw_col_types)?;
         if !compiled.trim().is_empty() {
             match fexp {
                 FilterExp::Compound(comp) => {
@@ -519,7 +538,7 @@ fn build_effective_filter(
         op: "AND".to_string(),
         op_args: args,
     });
-    let sql = QueryExpCompiler::compile_filter(&combined)?;
+    let sql = QueryExpCompiler::compile_filter_with_schema(&combined, raw_col_types)?;
     if sql.trim().is_empty() {
         Ok(None)
     } else {
@@ -692,10 +711,12 @@ pub fn compile_view_plan(
     let pruned_schema = build_pruned_schema(&base_schema, &projected_cols);
 
     // Filter + OmniSearch MUST wrap base_query BEFORE Project so hidden-column filters succeed.
+    let raw_col_types = schema_dto_to_col_types(raw_schema);
     let effective_filter = build_effective_filter(
         req.filter_exp.as_ref(),
         req.omni_search.as_deref(),
         &raw_schema.columns,
+        Some(&raw_col_types),
     )?;
     let has_filter = effective_filter.is_some();
 
@@ -704,14 +725,15 @@ pub fn compile_view_plan(
             fexp,
             from: Box::new(base_query_rep.clone()),
         };
-        QueryExpCompiler::compile(&filter_rep, None, None)?
+        QueryExpCompiler::compile_with_schema(&filter_rep, Some(&raw_col_types), None, None)?
     } else {
-        QueryExpCompiler::compile(base_query_rep, None, None)?
+        QueryExpCompiler::compile_with_schema(base_query_rep, Some(&raw_col_types), None, None)?
     };
 
     let is_pivoted = !req.vpivots.is_empty() || req.show_root;
 
     if !is_pivoted {
+        let can_attach_row_id = !raw_schema.columns.iter().any(|c| c == INTERNAL_ROW_ID_COL);
         let select_clause = if projected_cols.is_empty() {
             "*".to_string()
         } else {
@@ -728,26 +750,84 @@ pub fn compile_view_plan(
                 .join(", ")
         };
 
-        let proj_sql = format!("SELECT {} FROM ({}) AS _proj_src", select_clause, filter_sql);
-        let page_sql = if effective_sort_key.is_empty() {
-            proj_sql
+        let outer_select_cols = if projected_cols.is_empty() {
+            if can_attach_row_id {
+                format!(
+                    "* EXCLUDE ({})",
+                    QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL)
+                )
+            } else {
+                "*".to_string()
+            }
         } else {
-            let order_by: Vec<String> = effective_sort_key
+            projected_cols
                 .iter()
-                .map(|(col, asc)| {
-                    let dir = if *asc {
-                        "ASC NULLS LAST"
-                    } else {
-                        "DESC NULLS LAST"
-                    };
-                    format!("{} {}", QueryExpCompiler::quote_ident(col), dir)
-                })
-                .collect();
-            format!(
-                "SELECT * FROM ({}) AS _srt_src ORDER BY {}",
-                proj_sql,
-                order_by.join(", ")
-            )
+                .map(|c| QueryExpCompiler::quote_ident(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
+        let (page_sql, page_sql_with_row_id) = if can_attach_row_id {
+            let proj_with_rn_sql = format!(
+                "SELECT {}, ROW_NUMBER() OVER () AS {} FROM ({}) AS _proj_src",
+                select_clause,
+                QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL),
+                filter_sql
+            );
+            if effective_sort_key.is_empty() {
+                let clean_sql =
+                    format!("SELECT {} FROM ({}) AS _proj_src", select_clause, filter_sql);
+                (clean_sql, proj_with_rn_sql)
+            } else {
+                let mut order_by: Vec<String> = effective_sort_key
+                    .iter()
+                    .map(|(col, asc)| {
+                        let dir = if *asc {
+                            "ASC NULLS LAST"
+                        } else {
+                            "DESC NULLS LAST"
+                        };
+                        format!("{} {}", QueryExpCompiler::quote_ident(col), dir)
+                    })
+                    .collect();
+                order_by.push(format!(
+                    "{} ASC",
+                    QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL)
+                ));
+                let order_clause = order_by.join(", ");
+                let with_rid_sql = format!(
+                    "SELECT * FROM ({}) AS _srt_src ORDER BY {}",
+                    proj_with_rn_sql, order_clause
+                );
+                let clean_sql = format!(
+                    "SELECT {} FROM ({}) AS _srt_src ORDER BY {}",
+                    outer_select_cols, proj_with_rn_sql, order_clause
+                );
+                (clean_sql, with_rid_sql)
+            }
+        } else {
+            let proj_sql = format!("SELECT {} FROM ({}) AS _proj_src", select_clause, filter_sql);
+            let sql = if effective_sort_key.is_empty() {
+                proj_sql
+            } else {
+                let order_by: Vec<String> = effective_sort_key
+                    .iter()
+                    .map(|(col, asc)| {
+                        let dir = if *asc {
+                            "ASC NULLS LAST"
+                        } else {
+                            "DESC NULLS LAST"
+                        };
+                        format!("{} {}", QueryExpCompiler::quote_ident(col), dir)
+                    })
+                    .collect();
+                format!(
+                    "SELECT * FROM ({}) AS _srt_src ORDER BY {}",
+                    proj_sql,
+                    order_by.join(", ")
+                )
+            };
+            (sql.clone(), sql)
         };
 
         return Ok((
@@ -755,6 +835,7 @@ pub fn compile_view_plan(
             CompiledViewPlan {
                 filter_sql,
                 page_sql,
+                page_sql_with_row_id,
                 view_count_sql: None,
                 effective_sort_key,
                 projected_cols,
@@ -948,7 +1029,8 @@ pub fn compile_view_plan(
         base_schema,
         CompiledViewPlan {
             filter_sql,
-            page_sql,
+            page_sql: page_sql.clone(),
+            page_sql_with_row_id: page_sql,
             view_count_sql: Some(view_count_sql),
             effective_sort_key,
             projected_cols,
@@ -1133,7 +1215,10 @@ async fn fetch_view_page_internal_with_meta(
         plan.projected_cols.len(),
     );
 
-    let paged_sql = format!("{} LIMIT {} OFFSET {}", plan.page_sql, win.limit, win.offset);
+    let paged_sql = format!(
+        "{} LIMIT {} OFFSET {}",
+        plan.page_sql_with_row_id, win.limit, win.offset
+    );
 
     let view_meta = PulexViewMeta {
         base_row_count,
@@ -1599,8 +1684,24 @@ pub async fn fetch_full_row_with_state(
     )?;
 
     let worker_sources = resolve_local_worker_view_sources(state, &ref_tables).await;
+    let can_attach_row_id = !raw_schema.columns.iter().any(|c| c == INTERNAL_ROW_ID_COL);
 
-    // Fast-path: direct record_id lookup when unpivoted and record_id column exists
+    // Priority 1: Direct deterministic __pulex_row_id lookup over unprojected filter_sql (no re-sort needed)
+    if !plan.is_pivoted && can_attach_row_id {
+        if let Some(pulex_row_id) = req.pulex_row_id.filter(|&id| id >= 1) {
+            let rid_sql = format!(
+                "SELECT * FROM (SELECT *, ROW_NUMBER() OVER () AS {} FROM ({}) AS _fr_rn) AS _fr WHERE {} = {} LIMIT 1",
+                QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL),
+                plan.filter_sql,
+                QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL),
+                pulex_row_id
+            );
+            let row_val = execute_single_row_json_isolated(state, worker_sources, rid_sql).await?;
+            return Ok(attach_forensic_caps(row_val));
+        }
+    }
+
+    // Priority 2: Direct record_id lookup when unpivoted and record_id column exists
     if !plan.is_pivoted {
         if let Some(ref rec_val) = req.record_id {
             if !rec_val.is_null() {
@@ -1634,14 +1735,14 @@ pub async fn fetch_full_row_with_state(
         }
     }
 
-    // Fallback: positional lookup over unprojected filtered+sorted stream
+    // Priority 3: Positional lookup over unprojected filtered+sorted stream (matching tie-breaker)
     let fallback_sql = if plan.effective_sort_key.is_empty() {
         format!(
             "SELECT * FROM ({}) AS _fr LIMIT 1 OFFSET {}",
             plan.filter_sql, req.row_index
         )
     } else {
-        let order_by: Vec<String> = plan
+        let mut order_by: Vec<String> = plan
             .effective_sort_key
             .iter()
             .map(|(col, asc)| {
@@ -1653,12 +1754,26 @@ pub async fn fetch_full_row_with_state(
                 format!("{} {}", QueryExpCompiler::quote_ident(col), dir)
             })
             .collect();
-        format!(
-            "SELECT * FROM ({}) AS _fr ORDER BY {} LIMIT 1 OFFSET {}",
-            plan.filter_sql,
-            order_by.join(", "),
-            req.row_index
-        )
+        if can_attach_row_id {
+            order_by.push(format!(
+                "{} ASC",
+                QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL)
+            ));
+            format!(
+                "SELECT * FROM (SELECT *, ROW_NUMBER() OVER () AS {} FROM ({}) AS _fr_rn) AS _fr ORDER BY {} LIMIT 1 OFFSET {}",
+                QueryExpCompiler::quote_ident(INTERNAL_ROW_ID_COL),
+                plan.filter_sql,
+                order_by.join(", "),
+                req.row_index
+            )
+        } else {
+            format!(
+                "SELECT * FROM ({}) AS _fr ORDER BY {} LIMIT 1 OFFSET {}",
+                plan.filter_sql,
+                order_by.join(", "),
+                req.row_index
+            )
+        }
     };
 
     let row_val = execute_single_row_json_isolated(state, worker_sources, fallback_sql).await?;
@@ -1950,7 +2065,10 @@ mod tests {
         assert!(!meta.is_partial_cache);
 
         let col_names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-        assert_eq!(col_names, vec!["id", "time_created", "msg", "Rec"]);
+        assert_eq!(
+            col_names,
+            vec!["id", "time_created", "msg", "Rec", "__pulex_row_id"]
+        );
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].num_rows(), 1);
         let id_col = batches[0].column(0).as_any().downcast_ref::<Int32Array>().unwrap();
@@ -2508,6 +2626,7 @@ mod tests {
                 view_request: base_view_req.clone(),
                 row_index: 99,
                 record_id: Some(json!(101)),
+                pulex_row_id: None,
             },
         )
         .await
@@ -2528,6 +2647,7 @@ mod tests {
                 view_request: base_view_req.clone(),
                 row_index: 1,
                 record_id: Some(json!(9999)),
+                pulex_row_id: None,
             },
         )
         .await
@@ -2544,6 +2664,7 @@ mod tests {
                 view_request: base_view_req,
                 row_index: 50,
                 record_id: None,
+                pulex_row_id: None,
             },
         )
         .await
@@ -2609,6 +2730,7 @@ mod tests {
                 view_request: base_view_req.clone(),
                 row_index: 99,
                 record_id: Some(json!(1)),
+                pulex_row_id: None,
             },
         )
         .await
@@ -2622,6 +2744,7 @@ mod tests {
                 view_request: base_view_req,
                 row_index: 1,
                 record_id: None,
+                pulex_row_id: None,
             },
         )
         .await
@@ -2872,7 +2995,7 @@ mod tests {
             "_pivot".to_string(),
         ];
 
-        let effective = build_effective_filter(None, Some("powershell"), &raw_cols)
+        let effective = build_effective_filter(None, Some("powershell"), &raw_cols, None)
             .expect("build_effective_filter")
             .expect("some filter");
 
@@ -2986,6 +3109,346 @@ mod tests {
             meta2.effective_sort_key,
             vec![("time_created".to_string(), false)]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_drag_drop_enqueue_pause_open_table_view_no_deadlock() {
+        use crate::ingest::scheduler::IngestPriority;
+
+        let (dir, state) = make_temp_state("drag_drop_no_deadlock");
+        let dump_txt = dir.join("dump.txt");
+        let report_md = dir.join("toad_vs_pulex_comparison_report.md");
+        std::fs::write(&dump_txt, "alpha line 1\nbeta line 2\ngamma line 3\n").expect("write txt");
+        std::fs::write(
+            &report_md,
+            "# Comparison\n| Tool | Status |\n| --- | --- |\n| Pulex | Ready |\n",
+        )
+        .expect("write md");
+
+        let sched = state.get_ingest_scheduler().await;
+
+        // Simulate exact drag-drop sequence:
+        // 1. Background enqueue (`toad:ingest_file`)
+        // 2. Frontend pauses scheduler (`toad:ingest_pause`) right before opening table view
+        // 3. `open_table_view_with_state` runs under pause without deadlocking!
+        for file_path in [&dump_txt, &report_md] {
+            let fp_str = file_path.to_string_lossy().to_string();
+            sched
+                .enqueue_file("default", &fp_str, IngestPriority::Normal)
+                .await
+                .expect("enqueue_file");
+            sched.pause();
+
+            let resp = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                open_table_view_with_state(
+                    &state,
+                    OpenTableViewRequest {
+                        ds_path: json!({
+                            "sourceId": { "providerName": "localfs", "resourceId": fp_str },
+                            "path": ["."]
+                        }),
+                        force_reopen: false,
+                        show_record_count: true,
+                        page_size: 100,
+                        display_columns: vec![],
+                        filter_exp: None,
+                        omni_search: None,
+                        sort_key: vec![],
+                        vpivots: vec![],
+                        pivot_leaf_column: None,
+                        show_root: false,
+                        open_paths: vec![],
+                        agg_map: HashMap::new(),
+                        auto_sort_max_rows: None,
+                    },
+                ),
+            )
+            .await
+            .expect("open_table_view must complete without deadlock while scheduler is paused")
+            .expect("open_table_view must succeed");
+
+            let (schema, batches) = decode_ipc_response(resp);
+            assert!(
+                schema.metadata().contains_key("pulexOpenMeta"),
+                "Expected pulexOpenMeta in Arrow IPC response"
+            );
+            let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+            assert!(total_rows > 0, "Expected non-empty rows for {:?}", file_path);
+
+            sched.resume();
+        }
+
+        let snap = sched.get_queue_snapshot().await;
+        assert!(!snap.is_paused);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compile_view_plan_filters_virtual_json_subkey_on_duckdb() {
+        use crate::engine::query_compiler::{BinRelExp, TypedValExp, ValExp};
+
+        let mut col_md = HashMap::new();
+        col_md.insert(
+            "RecordID".to_string(),
+            ColumnMetadataDto {
+                display_name: "RecordID".to_string(),
+                column_type: "BIGINT".to_string(),
+            },
+        );
+        col_md.insert(
+            "payload_json".to_string(),
+            ColumnMetadataDto {
+                display_name: "payload_json".to_string(),
+                column_type: "VARCHAR".to_string(),
+            },
+        );
+        let mut col_types = HashMap::new();
+        col_types.insert("RecordID".to_string(), "integer".to_string());
+        col_types.insert("payload_json".to_string(), "string".to_string());
+
+        let raw_schema = SchemaDto {
+            dialect: "duckdb".to_string(),
+            columns: vec!["RecordID".to_string(), "payload_json".to_string()],
+            column_metadata: col_md,
+            column_types: col_types,
+        };
+
+        let base_query_rep = QueryRep::Table {
+            table_name: "evtx_tbl".to_string(),
+        };
+        let req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "evtx_tbl" }),
+            display_columns: vec!["RecordID".to_string()],
+            filter_exp: Some(FilterExp::Single(SubExp::BinRel(BinRelExp {
+                exp_type: "BinRelExp".to_string(),
+                op: "EQ".to_string(),
+                lhs: ValExp::Typed(TypedValExp::ColRef {
+                    col_name: "payload_json.TargetUserSid".to_string(),
+                    tbl_alias: None,
+                }),
+                rhs: ValExp::Typed(TypedValExp::ConstVal {
+                    val: json!("S-1-0-0"),
+                }),
+            }))),
+            omni_search: None,
+            sort_key: vec![],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: true,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 100,
+            auto_sort_max_rows: None,
+            known_filter_row_count: None,
+        };
+
+        let (_base_schema, plan) =
+            compile_view_plan(&req, &base_query_rep, &raw_schema, 3, 500_000)
+                .expect("compile_view_plan must succeed for virtual JSON subkey");
+
+        let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+        conn.execute_batch(
+            "CREATE TABLE evtx_tbl (RecordID BIGINT, payload_json VARCHAR);
+             INSERT INTO evtx_tbl VALUES
+               (96917, '{\"TargetUserSid\":\"S-1-0-0\"}'),
+               (96918, ''),
+               (96919, '{\"TargetUserSid\":\"S-1-5-18\"}');",
+        )
+        .expect("seed table");
+
+        let flt_cnt_sql = format!(
+            "SELECT COUNT(*) AS \"rowCount\" FROM ({}) AS _flt_cnt",
+            plan.filter_sql
+        );
+        let flt_cnt: i64 = conn
+            .query_row(&flt_cnt_sql, [], |r| r.get(0))
+            .expect("filter count SQL must execute without Binder Error");
+        assert_eq!(flt_cnt, 1);
+
+        let rec_id: i64 = conn
+            .query_row(&plan.page_sql, [], |r| r.get(0))
+            .expect("page SQL must execute and return matched RecordID");
+        assert_eq!(rec_id, 96917);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_full_row_tied_timestamps_csv_parquet_parity() {
+        let (dir, state) = make_temp_state("tied_ts_parity");
+        let pq_path = dir.join("mft_tied.parquet");
+        let pq_str = pq_path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+        let pool = state.get_duckdb_pool().await;
+        pool.eval_ui_conn({
+            let pq = pq_str.clone();
+            move |conn| {
+                conn.execute_batch(&format!(
+                    "COPY (
+                        SELECT * FROM (VALUES
+                            (3,  '$Volume',       0::BIGINT,           '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Volume\"}}',       'note_0'),
+                            (1,  '$MFTMirr',      4096::BIGINT,        '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$MFTMirr\"}}',      'note_1'),
+                            (4,  '$AttrDef',      2560::BIGINT,        '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$AttrDef\"}}',      'note_2'),
+                            (7,  '$Boot',         8192::BIGINT,        '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Boot\"}}',         'note_3'),
+                            (0,  '$MFT',          14248837120::BIGINT, '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$MFT\"}}',          'note_4'),
+                            (8,  '$BadClus',      209715195904::BIGINT,'2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$BadClus\"}}',      'note_5'),
+                            (8,  '$BadClus:$Bad', 64::BIGINT,          '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$BadClus:$Bad\"}}', 'note_6'),
+                            (9,  '$Secure',       0::BIGINT,           '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Secure\"}}',       'note_7'),
+                            (10, '$UpCase',       131072::BIGINT,      '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$UpCase\"}}',       'note_8'),
+                            (2,  '$LogFile',      67108864::BIGINT,    '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$LogFile\"}}',      'note_9'),
+                            (6,  '$Bitmap',       43698304::BIGINT,    '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Bitmap\"}}',       'note_10'),
+                            (5,  '.',             0::BIGINT,           '2016-07-16T06:04:24.614482Z',  '{{\"FullPath\":\"/.\"}}',             'note_11'),
+                            (10, '$UpCase:$Info', 64::BIGINT,          '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$UpCase:$Info\"}}', 'note_12'),
+                            (11, '$Extend',       0::BIGINT,           '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Extend\"}}',       'note_13'),
+                            (12, '$ObjId',        0::BIGINT,           '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$ObjId\"}}',        'note_14'),
+                            (13, '$Quota',        0::BIGINT,           '2019-12-11T15:51:23.3842006Z', '{{\"FullPath\":\"/$Quota\"}}',        'note_15')
+                        ) AS t(\"EntryNumber\", \"FileName\", \"FileSize\", \"Created0x10\", \"NtfsMetadata\", \"HiddenNote\")
+                    ) TO '{}' (FORMAT PARQUET);
+                    CREATE OR REPLACE VIEW \"tbl_mft_tied\" AS SELECT * FROM read_parquet('{}');",
+                    pq, pq
+                ))
+                .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        .expect("seed mft_tied parquet");
+        state
+            .register_view_parquet_path("tbl_mft_tied".to_string(), pq_path)
+            .await;
+
+        let view_req = FetchViewPageRequest {
+            base_query: json!({ "operator": "table", "tableName": "tbl_mft_tied" }),
+            display_columns: vec![
+                "EntryNumber".into(),
+                "FileName".into(),
+                "FileSize".into(),
+                "Created0x10".into(),
+            ],
+            filter_exp: None,
+            omni_search: None,
+            sort_key: vec![SortKey::Tuple("Created0x10".into(), false)],
+            vpivots: vec![],
+            pivot_leaf_column: None,
+            show_root: false,
+            show_record_count: false,
+            open_paths: vec![],
+            agg_map: HashMap::new(),
+            current_page: 1,
+            page_size: 100,
+            auto_sort_max_rows: None,
+            known_filter_row_count: None,
+        };
+
+        let resp = fetch_view_page_with_state(&state, view_req.clone())
+            .await
+            .expect("fetch_view_page must succeed");
+        let (schema, batches) = decode_ipc_response(resp);
+        let meta: PulexViewMeta = serde_json::from_str(
+            schema.metadata().get("pulexViewMeta").expect("pulexViewMeta"),
+        )
+        .expect("parse pulexViewMeta");
+
+        // Export/projected metadata must NOT expose __pulex_row_id
+        assert!(!meta.projected_cols.iter().any(|c| c == INTERNAL_ROW_ID_COL));
+
+        // Export SQL must NOT emit __pulex_row_id column
+        let export_sql = compile_export_sql_from_view_request(&state, view_req.clone())
+            .await
+            .expect("compile export sql");
+        pool.eval_ui_conn({
+            let sql = export_sql.clone();
+            move |conn| {
+                let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+                let _ = stmt.query([]).map_err(|e| e.to_string())?;
+                let col_names = stmt.column_names();
+                assert!(
+                    !col_names.iter().any(|c| c == INTERNAL_ROW_ID_COL),
+                    "Export SQL must exclude internal row id column, got: {:?}",
+                    col_names
+                );
+                Ok(())
+            }
+        })
+        .await
+        .expect("export SQL check");
+
+        let batch = &batches[0];
+        let fn_idx = schema.index_of("FileName").expect("FileName col");
+        let fs_idx = schema.index_of("FileSize").expect("FileSize col");
+        let rid_idx = schema
+            .index_of(INTERNAL_ROW_ID_COL)
+            .expect("Arrow batch must include __pulex_row_id");
+
+        let fn_arr = batch
+            .column(fn_idx)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("FileName StringArray");
+        let fs_arr = batch
+            .column(fs_idx)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("FileSize Int64Array");
+        let rid_arr = batch
+            .column(rid_idx)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("__pulex_row_id Int64Array");
+
+        assert_eq!(batch.num_rows(), 16);
+        for row_idx in 0..batch.num_rows() {
+            let expected_name = fn_arr.value(row_idx);
+            let expected_size = fs_arr.value(row_idx);
+            let pulex_rid = rid_arr.value(row_idx);
+
+            // 1. Direct pulex_row_id lookup
+            let full_by_rid = fetch_full_row_with_state(
+                &state,
+                FetchFullRowRequest {
+                    view_request: view_req.clone(),
+                    row_index: row_idx,
+                    record_id: None,
+                    pulex_row_id: Some(pulex_rid),
+                },
+            )
+            .await
+            .expect("fetch_full_row by pulex_row_id");
+            assert_eq!(
+                full_by_rid["FileName"],
+                json!(expected_name),
+                "row {} FileName mismatch on pulex_row_id={}",
+                row_idx,
+                pulex_rid
+            );
+            assert_eq!(full_by_rid["FileSize"], json!(expected_size));
+            assert_eq!(
+                full_by_rid["NtfsMetadata"],
+                json!(format!("{{\"FullPath\":\"/{}\"}}", expected_name))
+            );
+
+            // 2. Fallback OFFSET lookup with tie-breaker
+            let full_by_offset = fetch_full_row_with_state(
+                &state,
+                FetchFullRowRequest {
+                    view_request: view_req.clone(),
+                    row_index: row_idx,
+                    record_id: None,
+                    pulex_row_id: None,
+                },
+            )
+            .await
+            .expect("fetch_full_row fallback OFFSET");
+            assert_eq!(
+                full_by_offset["FileName"],
+                json!(expected_name),
+                "row {} FileName mismatch on fallback OFFSET",
+                row_idx
+            );
+            assert_eq!(full_by_offset["FileSize"], json!(expected_size));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

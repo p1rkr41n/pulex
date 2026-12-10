@@ -1,11 +1,5 @@
 import * as React from "react";
 import { useState, useMemo, useEffect, useRef } from "react";
-import {
-  FormGroup,
-  InputGroup,
-  HTMLSelect,
-  Intent,
-} from "@blueprintjs/core";
 import { ExtractionRow, hasTauriIpc, scanParseSampleViaIpc } from "./types";
 
 export interface AdvancedRegexPanelProps {
@@ -174,282 +168,219 @@ export const AdvancedRegexPanel: React.FC<AdvancedRegexPanelProps> = ({
         } on active sample row.`
       : "Pattern is valid, but did not match the active sample row.";
 
+  const selectedRegexCount = advRows.filter((r) => r.enabled).length;
+
   return (
-    <>
-      <div style={{ display: "flex", gap: "8px", alignItems: "flex-end", marginBottom: "8px" }}>
-        <div style={{ flex: 1, minWidth: 0, maxWidth: "100%" }}>
-          <label
-            htmlFor="pulex-regex-source-select"
-            style={{
-              display: "block",
-              fontSize: "12px",
-              fontWeight: 600,
-              color: "var(--md-sys-color-on-surface, #182026)",
-              marginBottom: "4px",
-            }}
-          >
-            Source column:
-          </label>
-          <HTMLSelect
-            id="pulex-regex-source-select"
-            fill={true}
-            value={selectedCol}
-            onChange={(e) => onSelectCol(e.target.value)}
-            options={colOptions}
-          />
+    <div className="pulex-parse-regex-panel">
+      <div className="pulex-hig-section">
+        <div className="pulex-hig-card">
+          <div className="pulex-hig-row">
+            <label htmlFor="pulex-regex-source-select" className="pulex-hig-row-label">
+              Source
+            </label>
+            <div className="pulex-hig-row-control">
+              <select
+                id="pulex-regex-source-select"
+                className="pulex-hig-select"
+                value={selectedCol}
+                onChange={(e) => onSelectCol(e.target.value)}
+              >
+                {colOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="pulex-hig-icon-btn"
+                title="Reload sample pool"
+                onClick={onReloadSample}
+                aria-label="Reload sample"
+              >
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                  <path fillRule="evenodd" clipRule="evenodd" d="M12.83 8a4.83 4.83 0 1 1-1.42-3.42l-1.41 1.42H14V2l-1.58 1.58A6.83 6.83 0 1 0 14.83 8h-2z" />
+                </svg>
+              </button>
+            </div>
+          </div>
         </div>
-        <button
-          type="button"
-          className="bp4-button bp4-minimal"
-          title="Reload sample pool"
-          onClick={onReloadSample}
-          style={{
-            padding: "6px 9px",
-            minHeight: "30px",
-            minWidth: "30px",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            border: "1px solid var(--pulex-control-border, #64748b)",
-            borderRadius: "3px",
-            background: "var(--md-sys-color-surface-container, #ffffff)",
-            color: "var(--pulex-muted-text, #3f4f61)",
-            cursor: "pointer",
-          }}
-          aria-label="Reload sample"
-        >
-          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-            <path fillRule="evenodd" clipRule="evenodd" d="M12.83 8a4.83 4.83 0 1 1-1.42-3.42l-1.41 1.42H14V2l-1.58 1.58A6.83 6.83 0 1 0 14.83 8h-2z" />
-          </svg>
-        </button>
       </div>
 
       {sampleEditor}
 
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "8px",
-            marginBottom: "4px",
-          }}
-        >
-          <label
-            htmlFor="pulex-regex-pattern-input"
-            style={{
-              fontSize: "12px",
-              fontWeight: 600,
-              color: "var(--md-sys-color-on-surface, #182026)",
-              margin: 0,
-            }}
-          >
-            Regular expression:
-          </label>
-          <button
-            type="button"
-            className="bp4-button bp4-minimal bp4-small pulex-syntax-help-btn pulex-ghost-icon-btn"
-            aria-expanded={syntaxHelpOpen}
-            aria-controls="pulex-regex-syntax-help"
-            aria-label="Regular expression syntax help"
-            onClick={() => setSyntaxHelpOpen((v) => !v)}
-            title="Toggle regular expression syntax reference"
-          >
-            ?
-          </button>
-        </div>
-
-        {syntaxHelpOpen && (
-          <div
-            id="pulex-regex-syntax-help"
-            className="pulex-syntax-help-disclosure"
-            style={{ marginBottom: "8px" }}
-          >
-            <strong>Regex capture group guide:</strong>{" "}
-            <code>(\d+)</code> digits, <code>(\w+)</code> word characters,{" "}
-            <code>(\S+)</code> non-whitespace, <code>(.*?)</code> lazy match.
-            Parentheses <code>(...)</code> define extracted output columns.
-          </div>
-        )}
-
-        <FormGroup
-          labelFor="pulex-regex-pattern-input"
-          intent={regexValidationMessage ? Intent.DANGER : Intent.NONE}
-          style={{ marginBottom: "10px" }}
-        >
-          <InputGroup
-            id="pulex-regex-pattern-input"
-            fill={true}
-            value={regexPattern}
-            onChange={(e) => onRegexPatternChange(e.target.value)}
-            placeholder="e.g. (\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+(.*)"
-            aria-invalid={regexValidationMessage ? true : undefined}
-            aria-describedby={
-              regexValidationMessage ? "pulex-regex-validation-error" : "pulex-regex-match-status"
-            }
-            style={{
-              fontFamily: "JetBrains Mono, Consolas, monospace",
-              fontSize: "12px",
-              backgroundColor: "var(--md-sys-color-surface-container, #ffffff)",
-              color: "var(--md-sys-color-on-surface, #182026)",
-              border: "1px solid var(--pulex-control-border, #64748b)",
-            }}
-            intent={regexValidationMessage ? Intent.DANGER : Intent.NONE}
-          />
-          {regexValidationMessage ? (
-            <div
-              id="pulex-regex-validation-error"
-              className="pulex-inline-validation"
-              role="alert"
-            >
-              {regexValidationMessage}
+      <div className="pulex-parse-regex-body">
+        <div className="pulex-hig-section">
+          <div className="pulex-hig-section-header">
+            <label htmlFor="pulex-regex-pattern-input" className="pulex-hig-section-title">
+              Regular expression
+            </label>
+            <div className="pulex-hig-section-actions">
+              <button
+                type="button"
+                className="pulex-syntax-help-btn"
+                aria-expanded={syntaxHelpOpen}
+                aria-controls="pulex-regex-syntax-help"
+                aria-label="Regular expression syntax help"
+                onClick={() => setSyntaxHelpOpen((v) => !v)}
+                title="Toggle regular expression syntax reference"
+              >
+                ?
+              </button>
             </div>
-          ) : (
-            <span
-              id="pulex-regex-match-status"
-              role="status"
-              aria-live="polite"
-              style={{
-                display: "block",
-                marginTop: "4px",
-                fontSize: "11px",
-                color: advEval.matched
-                  ? "var(--pulex-status-ok-text, #065f46)"
-                  : "var(--pulex-muted-text, #3f4f61)",
-              }}
-            >
-              {regexStatusSummary}
-            </span>
-          )}
-        </FormGroup>
+          </div>
 
-        <div
-          style={{
-            fontSize: "12px",
-            fontWeight: 600,
-            color: "var(--md-sys-color-on-surface, #182026)",
-            marginBottom: "6px",
-          }}
-        >
-          Capture groups and column renaming:
+          {syntaxHelpOpen && (
+            <div
+              id="pulex-regex-syntax-help"
+              className="pulex-syntax-help-disclosure"
+              style={{ marginBottom: "8px", marginTop: 0 }}
+            >
+              <strong>Regex capture group guide:</strong>{" "}
+              <code>(\d+)</code> digits, <code>(\w+)</code> word characters,{" "}
+              <code>(\S+)</code> non-whitespace, <code>(.*?)</code> lazy match.
+              Parentheses <code>(...)</code> define extracted output columns.
+            </div>
+          )}
+
+          <div className="pulex-hig-card">
+            <input
+              id="pulex-regex-pattern-input"
+              type="text"
+              className="pulex-regex-pattern-input"
+              value={regexPattern}
+              onChange={(e) => onRegexPatternChange(e.target.value)}
+              placeholder="e.g. (\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+(.*)"
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              aria-invalid={regexValidationMessage ? true : undefined}
+              aria-describedby={
+                regexValidationMessage ? "pulex-regex-validation-error" : "pulex-regex-match-status"
+              }
+            />
+            {regexValidationMessage ? (
+              <div
+                id="pulex-regex-validation-error"
+                className="pulex-regex-status-bar is-error"
+                role="alert"
+              >
+                {regexValidationMessage}
+              </div>
+            ) : (
+              <div
+                id="pulex-regex-match-status"
+                role="status"
+                aria-live="polite"
+                className={`pulex-regex-status-bar${advEval.matched ? " is-matched" : ""}`}
+              >
+                {regexStatusSummary}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div
-          style={{
-            maxHeight: "200px",
-            overflowY: "auto",
-            overflowX: "auto",
-            border: "1px solid var(--pulex-control-border, #64748b)",
-            borderRadius: "6px",
-            background: "var(--md-sys-color-surface-container-low, #ffffff)",
-          }}
-        >
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-            <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "var(--md-sys-color-surface-container, #ebf1f5)" }}>
-              <tr style={{ background: "var(--md-sys-color-surface-container, #ebf1f5)", borderBottom: "1px solid var(--pulex-control-border, #64748b)" }}>
-                <th style={{ width: "30px", padding: "6px 8px" }}>
-                  <input
-                    type="checkbox"
-                    aria-label="Select all capture groups"
-                    checked={advRows.length > 0 && advRows.every((r) => r.enabled)}
-                    onChange={(e) => {
-                      const val = e.target.checked;
-                      onAdvRowsChange((rows) => rows.map((r) => ({ ...r, enabled: val })));
-                    }}
-                  />
-                </th>
-                <th style={{ width: "100px", padding: "6px 8px", color: "var(--pulex-muted-text, #3f4f61)" }} title="Regex capture group (1-based index)">
-                  Group
-                </th>
-                <th style={{ padding: "6px 8px", color: "var(--pulex-muted-text, #3f4f61)" }} title="Extracted sample value from current row">
-                  Sample
-                </th>
-                <th style={{ width: "220px", padding: "6px 8px", color: "var(--pulex-muted-text, #3f4f61)" }} title="Target column name in generated table">
-                  New name
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {advRows.length === 0 ? (
+        <div className="pulex-parse-regex-section pulex-hig-section">
+          <div className="pulex-hig-section-header">
+            <div className="pulex-hig-section-title-group">
+              <span className="pulex-hig-section-title">
+                Capture groups ({advRows.length})
+              </span>
+              {advRows.length > 0 && (
+                <span className="pulex-parse-selected-badge">
+                  {selectedRegexCount} selected
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="pulex-parse-regex-table-wrap">
+            <table className="pulex-parse-regex-table">
+              <thead>
                 <tr>
-                  <td
-                    colSpan={4}
-                    style={{
-                      padding: "16px 10px",
-                      textAlign: "center",
-                      fontSize: "11px",
-                      color: "var(--pulex-muted-text, #3f4f61)",
-                    }}
-                  >
-                    Enter a valid regular expression to preview extracted capture groups.
-                  </td>
+                  <th className="pulex-parse-th-check">
+                    <input
+                      type="checkbox"
+                      id="pulex-regex-select-all"
+                      className="pulex-hig-checkbox"
+                      aria-label="Select all capture groups"
+                      checked={advRows.length > 0 && advRows.every((r) => r.enabled)}
+                      onChange={(e) => {
+                        const val = e.target.checked;
+                        onAdvRowsChange((rows) => rows.map((r) => ({ ...r, enabled: val })));
+                      }}
+                    />
+                    <label htmlFor="pulex-regex-select-all" style={{ cursor: "pointer", margin: 0 }}>
+                      Select all
+                    </label>
+                  </th>
+                  <th>
+                    {selectedRegexCount} / {advRows.length} active
+                  </th>
                 </tr>
-              ) : (
-                advRows.map((row) => (
-                  <tr key={row.id} style={{ borderBottom: "1px solid var(--md-sys-color-outline-variant, #ebf1f5)", opacity: row.enabled ? 1 : 0.6 }}>
-                    <td style={{ padding: "5px 8px" }}>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select capture group ${row.sourceKeyOrIdx} (${row.outputColName})`}
-                        checked={row.enabled}
-                        onChange={(e) => {
-                          const val = e.target.checked;
-                          onAdvRowsChange((rows) =>
-                            rows.map((r) => (r.id === row.id ? { ...r, enabled: val } : r))
-                          );
-                        }}
-                      />
-                    </td>
-                    <td style={{ padding: "5px 8px" }}>
-                      <span
-                        style={{
-                          fontFamily: "JetBrains Mono, Consolas, monospace",
-                          fontSize: "11px",
-                          color: "var(--pulex-group-transform-text, #78350f)",
-                          background: "var(--pulex-group-transform-soft, rgba(217, 119, 6, 0.08))",
-                          border: "1px solid var(--pulex-group-transform, #d97706)",
-                          padding: "2px 6px",
-                          borderRadius: "2px",
-                          fontWeight: 600,
-                        }}
-                      >
-                        Group ({row.sourceKeyOrIdx})
-                      </span>
-                    </td>
-                    <td style={{ padding: "5px 8px", fontFamily: "JetBrains Mono, Consolas, monospace", fontSize: "11px", color: "var(--pulex-muted-text, #3f4f61)" }}>
-                      {row.sampleVal}
-                    </td>
-                    <td style={{ padding: "5px 8px" }}>
-                      <input
-                        type="text"
-                        aria-label={`Output column name for group ${row.sourceKeyOrIdx}`}
-                        value={row.outputColName}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          onAdvRowsChange((rows) =>
-                            rows.map((r) => (r.id === row.id ? { ...r, outputColName: val } : r))
-                          );
-                        }}
-                        style={{
-                          background: "var(--md-sys-color-surface-container-high, #ffffff)",
-                          border: "1px solid var(--pulex-control-border, #64748b)",
-                          borderRadius: "3px",
-                          color: "var(--md-sys-color-on-surface, #182026)",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          padding: "4px 8px",
-                          width: "100%",
-                        }}
-                      />
+              </thead>
+              <tbody>
+                {advRows.length === 0 ? (
+                  <tr className="pulex-parse-empty-row">
+                    <td colSpan={3} className="pulex-parse-empty-cell">
+                      Enter a valid regular expression to preview extracted capture groups.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  advRows.map((row) => (
+                    <tr
+                      key={row.id}
+                      className={`pulex-regex-field-row${row.enabled ? "" : " is-disabled"}`}
+                    >
+                      <td className="pulex-regex-cell-check">
+                        <input
+                          type="checkbox"
+                          className="pulex-hig-checkbox"
+                          aria-label={`Select capture group ${row.sourceKeyOrIdx} (${row.outputColName})`}
+                          checked={row.enabled}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            onAdvRowsChange((rows) =>
+                              rows.map((r) => (r.id === row.id ? { ...r, enabled: val } : r))
+                            );
+                          }}
+                        />
+                      </td>
+                      <td className="pulex-regex-cell-group">
+                        <span
+                          className="pulex-regex-group-pill"
+                          style={{ color: "var(--pulex-group-transform-text, #7a3b00)" }}
+                        >
+                          ${row.sourceKeyOrIdx}
+                        </span>
+                      </td>
+                      <td className="pulex-regex-cell-rename">
+                        <input
+                          type="text"
+                          className="pulex-regex-rename-input"
+                          aria-label={`Output column name for group ${row.sourceKeyOrIdx}`}
+                          value={row.outputColName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            onAdvRowsChange((rows) =>
+                              rows.map((r) => (r.id === row.id ? { ...r, outputColName: val } : r))
+                            );
+                          }}
+                        />
+                      </td>
+                      <td className="pulex-regex-cell-sample">
+                        <div className="pulex-field-sample-box" title={row.sampleVal}>
+                          {row.sampleVal}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
-    </>
+    </div>
   );
 };

@@ -128,6 +128,7 @@ pub struct IngestionSchedulerState {
     pub pending: Vec<IngestJob>,
     pub active: HashMap<String, ActiveJobHandle>, // Key: job_id
     pub completed: HashMap<String, IngestJob>,
+    pub foreground_tokens: HashMap<String, CancellationToken>, // Key: normalize_path(file_path)
     pub max_concurrent_files: usize,
     pub max_concurrent_bytes: u64,
     pub burst_lane_active: bool,
@@ -192,6 +193,7 @@ impl IngestionScheduler {
             pending: Vec::new(),
             active: HashMap::new(),
             completed: HashMap::new(),
+            foreground_tokens: HashMap::new(),
             max_concurrent_files: max_concurrent_files.max(1),
             max_concurrent_bytes: if max_concurrent_bytes == 0 {
                 1_073_741_824
@@ -273,6 +275,117 @@ impl IngestionScheduler {
     /// Returns whether the scheduler is currently paused.
     pub fn is_paused(&self) -> bool {
         self.paused.load(AtomicOrdering::SeqCst)
+    }
+
+    /// Register a cancellation token for a foreground table-open conversion keyed by normalized path.
+    pub async fn register_foreground_token(&self, file_path: &str, token: CancellationToken) {
+        let norm = normalize_path(file_path);
+        if norm.is_empty() {
+            return;
+        }
+        let mut st = self.state.write().await;
+        st.foreground_tokens.insert(norm, token);
+    }
+
+    /// Unregister a foreground conversion cancellation token once conversion finishes.
+    pub async fn unregister_foreground_token(&self, file_path: &str) {
+        let norm = normalize_path(file_path);
+        if norm.is_empty() {
+            return;
+        }
+        let mut st = self.state.write().await;
+        st.foreground_tokens.remove(&norm);
+    }
+
+    /// Commit a `READY` ledger WAL update for either a background worker or foreground conversion.
+    pub async fn record_foreground_ready(
+        &self,
+        project_id: &str,
+        file_path: &str,
+        parquet_path: &Path,
+        row_count: i64,
+        elapsed_ms: i64,
+    ) {
+        let Some(ref ledger_rw) = self.ledger else {
+            return;
+        };
+        let src_path = PathBuf::from(file_path);
+        let ext = effective_extension(&src_path);
+        let parquet_size = std::fs::metadata(parquet_path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
+        let file_size = std::fs::metadata(&src_path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
+        let src_mtime = std::fs::metadata(&src_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+
+        let norm = normalize_path(file_path);
+        let ledger = ledger_rw.read().await;
+        let (existing_id, existing_meta_json, existing_mtime, resolved_pid, resolved_size) = {
+            let st = ledger.state.read().await;
+            if let Some(ex) = st.files.get(&norm) {
+                let meta_str = if ex.folder_root.is_some() {
+                    serde_json::json!({
+                        "folderRoot": ex.folder_root,
+                        "folderName": ex.folder_name,
+                        "relPath": ex.rel_path
+                    })
+                    .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                (
+                    Some(ex.file_id.clone()),
+                    meta_str,
+                    Some(ex.source_mtime),
+                    if project_id.is_empty() {
+                        ex.project_id.clone()
+                    } else {
+                        project_id.to_string()
+                    },
+                    if file_size > 0 { file_size } else { ex.file_size },
+                )
+            } else {
+                (
+                    None,
+                    "{}".to_string(),
+                    None,
+                    project_id.to_string(),
+                    file_size,
+                )
+            }
+        };
+
+        let ev = LedgerEvent {
+            event_id: generate_uuid_v4(),
+            event_type: "FILE_MODIFIED".to_string(),
+            timestamp: now_ms,
+            project_id: resolved_pid,
+            project_name: None,
+            file_id: Some(existing_id.unwrap_or_else(generate_uuid_v4)),
+            file_path: Some(file_path.to_string()),
+            file_size: Some(resolved_size),
+            file_type: Some(ext),
+            source_mtime: src_mtime.or(existing_mtime),
+            parquet_path: Some(parquet_path.to_string_lossy().to_string()),
+            parquet_size: Some(parquet_size),
+            row_count: Some(row_count),
+            status: Some("READY".to_string()),
+            duration_ms: Some(elapsed_ms),
+            metadata_json: Some(existing_meta_json),
+        };
+
+        let _ = ledger.append_events(&[ev.clone()]).await;
+        let mut st = ledger.state.write().await;
+        crate::ledger::parquet_ledger::apply_events_to_state(&[ev], &mut st);
     }
 
     /// Spawns the background dispatcher worker loop if not already running
@@ -427,8 +540,40 @@ impl IngestionScheduler {
             duration_ms: None,
         };
 
+        let target_norm = normalize_path(file_path);
+        let mut notify_needed = false;
         {
             let mut st = self.state.write().await;
+            if let Some((_, handle)) = st
+                .active
+                .iter()
+                .find(|(_, h)| normalize_path(&h.job.file_path) == target_norm)
+            {
+                return Ok(handle.job.clone());
+            }
+            if let Some(pos) = st
+                .pending
+                .iter()
+                .position(|j| normalize_path(&j.file_path) == target_norm)
+            {
+                if priority == IngestPriority::Vip && st.pending[pos].priority != IngestPriority::Vip {
+                    st.pending[pos].priority = IngestPriority::Vip;
+                    st.burst_lane_active = true;
+                    st.pending.sort_by(|a, b| a.cmp_sjf(b));
+                    notify_needed = true;
+                }
+                let existing = st.pending.iter()
+                    .find(|j| normalize_path(&j.file_path) == target_norm)
+                    .cloned();
+                if let Some(existing_job) = existing {
+                    drop(st);
+                    if notify_needed {
+                        self.notify.notify_one();
+                    }
+                    return Ok(existing_job);
+                }
+            }
+
             if priority == IngestPriority::Vip {
                 st.burst_lane_active = true;
             }
@@ -473,15 +618,34 @@ impl IngestionScheduler {
         Err(format!("File '{}' not found in ingestion queue", file_id_or_path))
     }
 
-    /// Cancel an ingestion job. If running, triggers cooperative cancellation and purges `.tmp` files.
+    /// Cancel an ingestion job (pending, active, or foreground). If running, triggers cooperative cancellation and purges `.tmp` files.
     pub async fn cancel_job(&self, job_or_file_id: &str) -> Result<bool, String> {
         self.sync_limits_from_config().await;
+        let target_norm = normalize_path(job_or_file_id);
         let mut st = self.state.write().await;
 
+        let mut fg_cancelled = false;
+        if !target_norm.is_empty() {
+            if let Some(fg_tok) = st.foreground_tokens.remove(&target_norm) {
+                fg_tok.cancel();
+                fg_cancelled = true;
+            }
+        }
+
         // Check pending
-        if let Some(pos) = st.pending.iter().position(|j| j.job_id == job_or_file_id || j.file_id == job_or_file_id) {
+        if let Some(pos) = st.pending.iter().position(|j| {
+            j.job_id == job_or_file_id
+                || j.file_id == job_or_file_id
+                || (!target_norm.is_empty() && normalize_path(&j.file_path) == target_norm)
+        }) {
             let mut job = st.pending.remove(pos);
-            if job.priority == IngestPriority::Vip && !st.pending.iter().any(|j| j.priority == IngestPriority::Vip) {
+            let job_norm = normalize_path(&job.file_path);
+            if let Some(fg_tok) = st.foreground_tokens.remove(&job_norm) {
+                fg_tok.cancel();
+            }
+            if job.priority == IngestPriority::Vip
+                && !st.pending.iter().any(|j| j.priority == IngestPriority::Vip)
+            {
                 st.burst_lane_active = false;
             }
             job.status = IngestStatus::Cancelled;
@@ -493,7 +657,11 @@ impl IngestionScheduler {
         // Check active
         let mut target_job_id = None;
         for (jid, handle) in st.active.iter() {
-            if jid == job_or_file_id || handle.job.file_id == job_or_file_id {
+            if jid == job_or_file_id
+                || handle.job.file_id == job_or_file_id
+                || (!target_norm.is_empty()
+                    && normalize_path(&handle.job.file_path) == target_norm)
+            {
                 handle.cancellation_token.cancel();
                 target_job_id = Some(jid.clone());
                 break;
@@ -502,6 +670,10 @@ impl IngestionScheduler {
 
         if let Some(jid) = target_job_id {
             if let Some(mut handle) = st.active.remove(&jid) {
+                let job_norm = normalize_path(&handle.job.file_path);
+                if let Some(fg_tok) = st.foreground_tokens.remove(&job_norm) {
+                    fg_tok.cancel();
+                }
                 handle.job.status = IngestStatus::Cancelled;
                 let tmp_file = PathBuf::from(&handle.job.target_parquet_path).with_extension("parquet.tmp");
                 let _ = std::fs::remove_file(&tmp_file);
@@ -511,11 +683,18 @@ impl IngestionScheduler {
             }
         }
 
+        if fg_cancelled {
+            self.dispatcher.emit_cancelled(job_or_file_id, job_or_file_id, 0);
+            return Ok(true);
+        }
+
         Err(format!("Job '{}' not found in active or pending queue", job_or_file_id))
     }
 
     /// If `file_path` is currently pending or running in the scheduler, promote it to VIP
     /// and wait for completion instead of starting a duplicate conversion in `handle_get_table_name`.
+    /// When the scheduler is paused, un-queued pending entries for `file_path` are dequeued and
+    /// `Ok(None)` is returned immediately so foreground `open_table_view` never deadlocks.
     pub async fn wait_if_in_flight(&self, file_path: &str) -> Result<Option<PathBuf>, String> {
         let target_norm = normalize_path(file_path);
 
@@ -532,6 +711,11 @@ impl IngestionScheduler {
                 .iter()
                 .position(|j| normalize_path(&j.file_path) == target_norm)
             {
+                if self.is_paused() {
+                    st.pending.retain(|j| normalize_path(&j.file_path) != target_norm);
+                    st.burst_lane_active = st.pending.iter().any(|j| j.priority == IngestPriority::Vip);
+                    return Ok(None);
+                }
                 st.pending[pos].priority = IngestPriority::Vip;
                 let jid = st.pending[pos].job_id.clone();
                 st.pending.sort_by(|a, b| a.cmp_sjf(b));
@@ -549,7 +733,7 @@ impl IngestionScheduler {
         };
 
         loop {
-            {
+            let pending_while_paused = {
                 let st = self.state.read().await;
                 if let Some(done) = st.completed.get(&job_id) {
                     return match done.status {
@@ -569,13 +753,43 @@ impl IngestionScheduler {
                         _ => Ok(None),
                     };
                 }
-                let still_tracked = st.active.contains_key(&job_id)
-                    || st.pending.iter().any(|j| j.job_id == job_id);
-                if !still_tracked {
+                if st.active.contains_key(&job_id) {
+                    false
+                } else if st.pending.iter().any(|j| j.job_id == job_id) {
+                    self.is_paused()
+                } else {
+                    return Ok(None);
+                }
+            };
+
+            if pending_while_paused {
+                let mut st = self.state.write().await;
+                if let Some(done) = st.completed.get(&job_id) {
+                    return match done.status {
+                        IngestStatus::Ready => {
+                            let pq = PathBuf::from(&done.target_parquet_path);
+                            if pq.exists() {
+                                Ok(Some(pq))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        IngestStatus::Failed => Err(done
+                            .error_message
+                            .clone()
+                            .unwrap_or_else(|| "Background ingestion failed".to_string())),
+                        IngestStatus::Cancelled => Err("Ingestion cancelled by user".to_string()),
+                        _ => Ok(None),
+                    };
+                }
+                if !st.active.contains_key(&job_id) && self.is_paused() {
+                    st.pending.retain(|j| normalize_path(&j.file_path) != target_norm);
+                    st.burst_lane_active = st.pending.iter().any(|j| j.priority == IngestPriority::Vip);
                     return Ok(None);
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
 
@@ -727,6 +941,49 @@ impl IngestionScheduler {
         let src_path = PathBuf::from(&job.file_path);
         let dst_parquet = PathBuf::from(&job.target_parquet_path);
         let ext = effective_extension(&src_path);
+        let job_norm = normalize_path(&job.file_path);
+
+        let fg_active = {
+            let st = self.state.read().await;
+            st.foreground_tokens.contains_key(&job_norm)
+        };
+        if !cancellation_token.is_cancelled()
+            && !fg_active
+            && ext != "parquet"
+            && !matches!(ext.as_str(), "sqlite" | "sqlite3" | "db" | "duckdb")
+            && dst_parquet.exists()
+        {
+            if let Ok(rows) = FastCounter::count_parquet_rows(&dst_parquet) {
+                if rows >= 0 {
+                    let elapsed_ms = t0.elapsed().as_millis() as i64;
+                    self.dispatcher.emit_stage_ready(
+                        &job.file_id,
+                        &job.file_path,
+                        rows as u64,
+                        elapsed_ms.max(1) as u64,
+                    );
+                    job.status = IngestStatus::Ready;
+                    job.row_count = Some(rows);
+                    job.duration_ms = Some(elapsed_ms);
+                    job.error_message = None;
+                    self.record_foreground_ready(
+                        &job.project_id,
+                        &job.file_path,
+                        &dst_parquet,
+                        rows,
+                        elapsed_ms,
+                    )
+                    .await;
+                    {
+                        let mut st = self.state.write().await;
+                        st.active.remove(&job.job_id);
+                        st.completed.insert(job.job_id.clone(), job);
+                    }
+                    self.notify.notify_one();
+                    return;
+                }
+            }
+        }
 
         let active_count = {
             let st = self.state.read().await;
@@ -952,64 +1209,14 @@ impl IngestionScheduler {
 
         // If Ready, commit WAL Ledger event preserving existing folder metadata & mtime
         if final_status == IngestStatus::Ready {
-            if let Some(ref ledger_rw) = self.ledger {
-                let ledger = ledger_rw.read().await;
-                let parquet_size = std::fs::metadata(&dst_parquet)
-                    .map(|m| m.len() as i64)
-                    .unwrap_or(0);
-                let src_mtime = std::fs::metadata(&src_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as i64);
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64;
-
-                let norm = normalize_path(&job.file_path);
-                let (existing_id, existing_meta_json, existing_mtime) = {
-                    let st = ledger.state.read().await;
-                    if let Some(ex) = st.files.get(&norm) {
-                        let meta_str = if ex.folder_root.is_some() {
-                            serde_json::json!({
-                                "folderRoot": ex.folder_root,
-                                "folderName": ex.folder_name,
-                                "relPath": ex.rel_path
-                            })
-                            .to_string()
-                        } else {
-                            "{}".to_string()
-                        };
-                        (Some(ex.file_id.clone()), meta_str, Some(ex.source_mtime))
-                    } else {
-                        (None, "{}".to_string(), None)
-                    }
-                };
-
-                let ev = LedgerEvent {
-                    event_id: generate_uuid_v4(),
-                    event_type: "FILE_MODIFIED".to_string(),
-                    timestamp: now_ms,
-                    project_id: job.project_id.clone(),
-                    project_name: None,
-                    file_id: Some(existing_id.unwrap_or_else(|| job.file_id.clone())),
-                    file_path: Some(job.file_path.clone()),
-                    file_size: Some(job.file_size as i64),
-                    file_type: Some(ext),
-                    source_mtime: src_mtime.or(existing_mtime),
-                    parquet_path: Some(job.target_parquet_path.clone()),
-                    parquet_size: Some(parquet_size),
-                    row_count: Some(row_count),
-                    status: Some("READY".to_string()),
-                    duration_ms: Some(elapsed_ms),
-                    metadata_json: Some(existing_meta_json),
-                };
-
-                let _ = ledger.append_events(&[ev.clone()]).await;
-                let mut st = ledger.state.write().await;
-                crate::ledger::parquet_ledger::apply_events_to_state(&[ev], &mut st);
-            }
+            self.record_foreground_ready(
+                &job.project_id,
+                &job.file_path,
+                &dst_parquet,
+                row_count,
+                elapsed_ms,
+            )
+            .await;
         }
 
         // Update state: remove from active, insert into completed
@@ -1230,6 +1437,199 @@ mod tests {
         let snap_updated = scheduler.get_queue_snapshot().await;
         assert_eq!(snap_updated.max_concurrent_files, 3);
         assert!((snap_updated.max_concurrent_gb - 1.5).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_wait_if_in_flight_does_not_deadlock_when_scheduler_paused() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_wait_paused_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let dump_txt = tmp_dir.join("dump.txt");
+        std::fs::write(&dump_txt, "line1\nline2\nline3\n").expect("write txt");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            2,
+            1_073_741_824,
+        ));
+
+        scheduler.pause();
+        let _job = scheduler
+            .enqueue_file("proj_dd", &dump_txt.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue dump.txt");
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            scheduler.wait_if_in_flight(&dump_txt.to_string_lossy()),
+        )
+        .await
+        .expect("wait_if_in_flight must never deadlock while paused")
+        .expect("wait_if_in_flight should return Ok");
+
+        assert!(
+            res.is_none(),
+            "Pending job under paused scheduler must be dequeued and return Ok(None)"
+        );
+        let snap = scheduler.get_queue_snapshot().await;
+        assert_eq!(snap.pending_count, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_wait_if_in_flight_unblocks_when_paused_mid_wait() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_wait_mid_pause_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let other_txt = tmp_dir.join("other.txt");
+        let target_txt = tmp_dir.join("target.txt");
+        std::fs::write(&other_txt, "blocker\n").expect("write other");
+        std::fs::write(&target_txt, "target1\ntarget2\n").expect("write target");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            1,
+            1_073_741_824,
+        ));
+
+        // Enqueue target while paused after a brief delay to simulate race where pause hits mid-wait
+        scheduler.pause();
+        let _job = scheduler
+            .enqueue_file("proj_mid", &target_txt.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue target");
+        // Temporarily unpause briefly, wait in task, and immediately pause
+        scheduler.resume();
+        let sched_clone = scheduler.clone();
+        let target_str = target_txt.to_string_lossy().to_string();
+        let wait_fut = tokio::spawn(async move { sched_clone.wait_if_in_flight(&target_str).await });
+        scheduler.pause();
+
+        let join_res = tokio::time::timeout(std::time::Duration::from_secs(3), wait_fut)
+            .await
+            .expect("wait_if_in_flight task must finish without deadlock")
+            .expect("join ok")
+            .expect("wait ok");
+
+        // Either background worker already picked it up and completed, or paused unblock returned None
+        if let Some(pq) = join_res {
+            assert!(pq.exists());
+        } else {
+            let snap = scheduler.get_queue_snapshot().await;
+            assert_eq!(snap.pending_count, 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_cancel_job_matches_file_path_and_foreground_token() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_cancel_path_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let log_file = tmp_dir.join("cancel_me.txt");
+        std::fs::write(&log_file, "a\nb\n").expect("write");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            1,
+            1_073_741_824,
+        ));
+
+        scheduler.pause();
+        let _job = scheduler
+            .enqueue_file("proj_c", &log_file.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue");
+
+        // Cancel by raw filePath (with mixed slashes / case normalization)
+        let ok_pending = scheduler
+            .cancel_job(&log_file.to_string_lossy().replace('\\', "/"))
+            .await
+            .expect("cancel pending by path must succeed");
+        assert!(ok_pending);
+
+        // Foreground token cancel
+        let fg_path = tmp_dir.join("fg_only.log");
+        let fg_tok = CancellationToken::new();
+        scheduler
+            .register_foreground_token(&fg_path.to_string_lossy(), fg_tok.clone())
+            .await;
+        assert!(!fg_tok.is_cancelled());
+
+        let ok_fg = scheduler
+            .cancel_job(&fg_path.to_string_lossy())
+            .await
+            .expect("cancel foreground token by path must succeed");
+        assert!(ok_fg);
+        assert!(fg_tok.is_cancelled());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_enqueue_file_deduplicates_in_flight_path() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_scheduler_dedup_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let f_path = tmp_dir.join("dup.txt");
+        std::fs::write(&f_path, "x\ny\n").expect("write");
+
+        let scheduler = Arc::new(IngestionScheduler::new(
+            tmp_dir.join("temp"),
+            None,
+            None,
+            Arc::new(ProgressDispatcher::default()),
+            2,
+            1_073_741_824,
+        ));
+
+        scheduler.pause();
+        let j1 = scheduler
+            .enqueue_file("proj_dup", &f_path.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue 1");
+        let j2 = scheduler
+            .enqueue_file(
+                "proj_dup",
+                &f_path.to_string_lossy().replace('\\', "/"),
+                IngestPriority::Vip,
+            )
+            .await
+            .expect("enqueue 2");
+
+        assert_eq!(j1.job_id, j2.job_id, "Duplicate pending enqueue must reuse existing job_id");
+        assert_eq!(j2.priority, IngestPriority::Vip, "VIP re-enqueue must upgrade priority");
+        let snap = scheduler.get_queue_snapshot().await;
+        assert_eq!(snap.pending_count, 1, "Pending queue must not accumulate duplicate path entries");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -27,11 +27,20 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
   const idPrefix = useId();
   const colKindSelectId = `${idPrefix}-format-col-kind`;
   const columnSelectId = `${idPrefix}-format-col-select`;
-  const firstCol =
-    schema.columns && schema.columns.length > 0 ? schema.columns[0] : undefined;
+  const hasColumns = Boolean(schema.columns && schema.columns.length > 0);
+  const firstCol = hasColumns ? schema.columns[0] : undefined;
   const [formatKind, setFormatKind] = useState("default");
   const [colKind, setColKind] = useState("string" as ColumnKind);
   const [selectedColumn, setSelectedColumn] = useState(firstCol);
+
+  const effectiveSelectedColumn =
+    selectedColumn && hasColumns && schema.hasColumn(selectedColumn)
+      ? selectedColumn
+      : firstCol;
+  const effectiveFormatKind =
+    formatKind === "column" && effectiveSelectedColumn != null
+      ? "column"
+      : "default";
 
   const handleFormatKind = (event: any) => {
     setFormatKind(event.target.value);
@@ -58,8 +67,8 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
       id={columnSelectId}
       className="format-col-select"
       aria-label="Specific column"
-      disabled={formatKind !== "column"}
-      value={selectedColumn}
+      disabled={effectiveFormatKind !== "column" || !hasColumns}
+      value={effectiveSelectedColumn ?? ""}
       onChange={(event) => handleColumnSelect(event)}
     >
       {colOpts}
@@ -70,18 +79,18 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
   let currentOpts: FormatOptions;
   let changeHandler: any;
 
-  if (formatKind === "default") {
+  if (effectiveFormatKind === "column" && effectiveSelectedColumn != null) {
+    componentColKind = schema.columnType(effectiveSelectedColumn).kind;
+    currentOpts = viewParams.getColumnFormat(schema, effectiveSelectedColumn);
+
+    changeHandler = (fopts: any) =>
+      actions.setColumnFormatOptions(effectiveSelectedColumn, fopts, stateRef);
+  } else {
     componentColKind = colKind;
     currentOpts = viewParams.defaultFormats.get(colKind);
 
     changeHandler = (fopts: any) =>
       actions.setDefaultFormatOptions(colKind, fopts, stateRef);
-  } else {
-    componentColKind = schema.columnType(selectedColumn!).kind;
-    currentOpts = viewParams.getColumnFormat(schema, selectedColumn!);
-
-    changeHandler = (fopts: any) =>
-      actions.setColumnFormatOptions(selectedColumn!, fopts, stateRef);
   }
 
   let formatPanel: JSX.Element | null;
@@ -111,7 +120,7 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
     <select
       id={colKindSelectId}
       aria-label="Default column type"
-      disabled={formatKind !== "default"}
+      disabled={effectiveFormatKind !== "default"}
       value={colKind}
       onChange={(event) => handleTypeSelect(event)}
     >
@@ -131,13 +140,13 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
           Specific column
         </label>
         <RadioGroup
-          selectedValue={formatKind}
+          selectedValue={effectiveFormatKind}
           onChange={(event) => handleFormatKind(event)}
         >
           <Radio label="Default for columns of type " value="default">
             {colKindSelect}
           </Radio>
-          <Radio label="Specific column " value="column">
+          <Radio label="Specific column " value="column" disabled={!hasColumns}>
             {columnSelect}
           </Radio>
         </RadioGroup>

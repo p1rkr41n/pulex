@@ -1,7 +1,7 @@
 import * as React from "react";
 import * as Immutable from "immutable";
 import { useEffect, useMemo, useState } from "react";
-import { getDefaultDialect } from "reltab";
+import { FilterExp } from "reltab";
 import { Button, Spinner } from "@blueprintjs/core";
 import { mutableGet, StateRef } from "oneref";
 import { AppState } from "../AppState";
@@ -9,6 +9,7 @@ import * as actions from "../actions";
 import { AppStateWithTabs, TabEntry } from "../tabManager";
 import { ProjectWorkspaceManager } from "../ProjectWorkspaceManager";
 import { openCommandPalette } from "../appCommands";
+import { formatFilterSummary } from "../utils/filterSummary";
 import { KeyBadge } from "./KeyBadge";
 import {
   FocusZone,
@@ -126,15 +127,10 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
     ? String(viewParams.omniSearch).trim()
     : "";
 
-  const filterStr = useMemo(() => {
-    try {
-      return viewParams?.filterExp
-        ? viewParams.filterExp.toSqlWhere(getDefaultDialect())
-        : "";
-    } catch {
-      return "";
-    }
-  }, [viewParams?.filterExp]);
+  const filterSummary = useMemo(
+    () => formatFilterSummary(viewParams?.filterExp, viewState?.baseSchema),
+    [viewParams?.filterExp, viewState?.baseSchema]
+  );
 
   const activeTabLabel =
     activeTab?.title ||
@@ -160,6 +156,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
   if (queryView) {
     const { rowCount, baseRowCount, filterRowCount } = queryView;
     const totalPages = Math.max(1, Math.ceil(rowCount / pageSize));
+    const pageDigits = Math.max(2, String(totalPages).length);
     const pageStartRow = rowCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
     const pageEndRow = Math.min(rowCount, currentPage * pageSize);
 
@@ -177,6 +174,9 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
         actions.setPageSize(p, stateRef);
       }
     };
+
+    const standardPageSizes = [500, 1000, 2500, 5000, 10000];
+    const isCustomPageSize = !standardPageSizes.includes(pageSize);
 
     pagerBlock = (
       <div className="footer-pagination-block pulex-hints-group pulex-hints-group-pager">
@@ -204,6 +204,7 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
           min={1}
           max={totalPages}
           value={inputPage}
+          style={{ width: `calc(${pageDigits}ch + 12px)` }}
           onChange={(e) => setInputPage(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -226,6 +227,33 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
         >
           <KeyBadge keys="]" group="data" scope="landmark" />
         </Button>
+        <div
+          className="footer-pagesize-wrapper pulex-footer-pagesize-wrapper"
+          title="Number of rows loaded per page"
+        >
+          <label
+            htmlFor="pulex-hints-pagesize-select"
+            className="sr-only"
+          >
+            Rows per page
+          </label>
+          <select
+            id="pulex-hints-pagesize-select"
+            className="footer-pagesize-select"
+            aria-label="Rows per page"
+            value={pageSize}
+            onChange={(e) => handlePageSizeChange(e.target.value)}
+          >
+            <option value={500}>500/pg</option>
+            <option value={1000}>1,000/pg</option>
+            <option value={2500}>2,500/pg</option>
+            <option value={5000}>5,000/pg</option>
+            <option value={10000}>10,000/pg</option>
+            {isCustomPageSize && (
+              <option value={pageSize}>{numFmt(pageSize)}/pg</option>
+            )}
+          </select>
+        </div>
       </div>
     );
 
@@ -246,41 +274,12 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
       rcParts.push(" total)");
     }
     const rcStr = rcParts.join("");
-    const standardPageSizes = [500, 1000, 2500, 5000, 10000];
-    const isCustomPageSize = !standardPageSizes.includes(pageSize);
 
     statusBlock = (
       <div className="footer-block footer-row-count-block pulex-hints-group pulex-hints-group-rows">
         <span className="footer-value" role="status" aria-live="polite">
           {rcStr}
         </span>
-        <div
-          className="footer-pagesize-wrapper pulex-footer-pagesize-wrapper"
-          title="Number of rows loaded per page"
-        >
-          <label
-            htmlFor="pulex-hints-pagesize-select"
-            className="sr-only"
-          >
-            Rows per page
-          </label>
-          <select
-            id="pulex-hints-pagesize-select"
-            className="footer-pagesize-select"
-            aria-label="Rows per page"
-            value={pageSize}
-            onChange={(e) => handlePageSizeChange(e.target.value)}
-          >
-            <option value={500}>500 / pg</option>
-            <option value={1000}>1,000 / pg</option>
-            <option value={2500}>2,500 / pg</option>
-            <option value={5000}>5,000 / pg</option>
-            <option value={10000}>10,000 / pg</option>
-            {isCustomPageSize && (
-              <option value={pageSize}>{numFmt(pageSize)} / pg</option>
-            )}
-          </select>
-        </div>
       </div>
     );
   } else if (viewState?.queryError) {
@@ -314,25 +313,90 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
 
   return (
     <footer
-      className="pulex-bottom-hints-bar"
+      className="pulex-bottom-hints-bar pulex-hig-chrome-bar"
       data-zone="hints"
       data-pulex-zone="hints"
       role="contentinfo"
       aria-label="Status and navigation bar"
       style={{ minHeight: 32, height: "auto" }}
     >
-      {/* Group 1: Active Scope Chips */}
-      <div className="pulex-hints-group pulex-hints-group-scope">
-        <span
-          className="pulex-location-crumb"
-          title={`${activeProjectName} › ${activeTabLabel}`}
-        >
-          <span className="pulex-location-project">{activeProjectName}</span>
-          <span aria-hidden="true" className="pulex-location-sep">
-            {" › "}
-          </span>
-          <span className="pulex-location-tab">{activeTabLabel}</span>
-        </span>
+      {/* Left Cluster: Filter & Active Filter / Search Chips */}
+      <div className="pulex-hints-left pulex-hints-group pulex-hints-group-scope">
+        {(viewState?.dataView || viewState?.queryView) && (
+          <>
+            <Button
+              className={
+                "bp4-minimal filter-toggle-btn pulex-filter-summary-pill" +
+                (filterOpen ? " bp4-active" : "")
+              }
+              icon={filterOpen ? "chevron-down" : "chevron-up"}
+              aria-expanded={Boolean(filterOpen)}
+              title="Toggle filter drawer (/ or Ctrl+F)"
+              onClick={() => onToggleFilter?.()}
+            >
+              <span>Filter</span>
+              <KeyBadge keys="/" group="transform" scope="landmark" />
+            </Button>
+            {filterSummary && (
+              <span
+                className={`pulex-filter-chip${
+                  viewState?.queryError ? " is-error" : ""
+                }`}
+                title={filterSummary.tooltip}
+              >
+                <button
+                  type="button"
+                  className="pulex-filter-chip-body filter-summary"
+                  aria-label={`Edit active filter: ${filterSummary.plainText}`}
+                  onClick={() => onToggleFilter?.()}
+                >
+                  {filterSummary.isRawSql ? (
+                    <>
+                      <span className="pulex-filter-chip-op">SQL</span>
+                      <span className="pulex-filter-chip-val">
+                        {filterSummary.primary.valueLabel}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="pulex-filter-chip-field">
+                        {filterSummary.primary.fieldLabel}
+                      </span>
+                      <span className="pulex-filter-chip-op">
+                        {filterSummary.primary.opLabel}
+                      </span>
+                      {filterSummary.primary.valueLabel && (
+                        <span className="pulex-filter-chip-val">
+                          {filterSummary.primary.valueLabel}
+                        </span>
+                      )}
+                      {filterSummary.extraCount > 0 && (
+                        <span className="pulex-filter-chip-more">
+                          +{filterSummary.extraCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="pulex-filter-chip-clear"
+                  aria-label="Clear active filter"
+                  title="Clear active filter"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const st = mutableGet(stateRef);
+                    if (st) {
+                      actions.setFilter(new FilterExp(), stateRef);
+                    }
+                  }}
+                >
+                  &times;
+                </button>
+              </span>
+            )}
+          </>
+        )}
 
         {omniSearch && (
           <span className="pulex-omni-chip" title={`Omni-Search: ${omniSearch}`}>
@@ -355,99 +419,89 @@ export const BottomHintsBar: React.FC<BottomHintsBarProps> = ({
             </button>
           </span>
         )}
-
-        {(viewState?.dataView || viewState?.queryView) && (
-          <Button
-            className={
-              "bp4-minimal filter-toggle-btn pulex-filter-summary-pill" +
-              (filterOpen ? " bp4-active" : "")
-            }
-            icon={filterOpen ? "chevron-down" : "chevron-up"}
-            aria-expanded={Boolean(filterOpen)}
-            title="Toggle filter drawer (/ or Ctrl+F)"
-            onClick={() => onToggleFilter?.()}
-          >
-            <span>Filter</span>
-            <KeyBadge keys="/" group="transform" scope="landmark" />
-            {filterStr && (
-              <span className="filter-summary" title={filterStr}>
-                {filterStr}
-              </span>
-            )}
-          </Button>
-        )}
       </div>
 
-      {/* Group 2: Pager */}
-      {pagerBlock}
-
-      {/* Group 3: Row Count + Page Size */}
-      {statusBlock}
-
-      {/* Group 4: Active Zone Pill & Palette Trigger */}
-      <div className="pulex-hints-group pulex-hints-group-zone">
-        {rightSlot}
-        <button
-          type="button"
-          className="bp4-button bp4-minimal pulex-palette-trigger"
-          aria-label="Open command palette (Ctrl+K)"
-          title="Open command palette (Ctrl+K)"
-          onClick={(e) => {
-            e.stopPropagation();
-            openCommandPalette();
-          }}
+      {/* Right Cluster: Location Crumb, Row Telemetry, Compact Pagination & Zone Pill */}
+      <div className="pulex-hints-right">
+        <span
+          className="pulex-location-crumb"
+          title={`${activeProjectName} › ${activeTabLabel}`}
         >
-          Ctrl+K
-        </button>
-        {badgeMode !== "hidden" && (
-          <div
-            className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(
-              focusZone
-            )}`}
-            onMouseDown={(e) => e.stopPropagation()}
+          <span className="pulex-location-project">{activeProjectName}</span>
+          <span aria-hidden="true" className="pulex-location-sep">
+            {" › "}
+          </span>
+          <span className="pulex-location-tab">{activeTabLabel}</span>
+        </span>
+
+        {statusBlock}
+
+        {pagerBlock}
+
+        <div className="pulex-hints-group pulex-hints-group-zone">
+          {rightSlot}
+          <button
+            type="button"
+            className="bp4-button bp4-minimal pulex-palette-trigger"
+            aria-label="Open command palette (Ctrl+K)"
+            title="Open command palette (Ctrl+K)"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCommandPalette();
+            }}
           >
-            <span className="pulex-footer-zone-badge">
-              [{ZONE_LABELS[focusZone]}]
-            </span>
-            {pendingChord ? (
-              <span
-                className="pulex-footer-chord-badge"
-                title={`Pending chord: ${pendingChord}...`}
-              >
-                {pendingChord}…
-              </span>
-            ) : (
-              <span
-                className="pulex-footer-zone-hint"
-                title={ZONE_CONTEXT_HINTS[focusZone]}
-              >
-                {ZONE_CONTEXT_HINTS[focusZone]}
-              </span>
-            )}
-            <button
-              type="button"
-              className="pulex-footer-hint-trigger"
-              title="Spatial key hints (f / Alt+F)"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleHintOverlay();
-              }}
+            Ctrl+K
+          </button>
+          {badgeMode !== "hidden" && (
+            <div
+              className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(
+                focusZone
+              )}`}
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              f hints
-            </button>
-            <button
-              type="button"
-              className="pulex-footer-hint-trigger"
-              title="Keyboard shortcuts (? / Alt+?)"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleKeymapOverlay();
-              }}
-            >
-              ? keys
-            </button>
-          </div>
-        )}
+              <span className="pulex-footer-zone-badge">
+                [{ZONE_LABELS[focusZone]}]
+              </span>
+              {pendingChord ? (
+                <span
+                  className="pulex-footer-chord-badge"
+                  title={`Pending chord: ${pendingChord}...`}
+                >
+                  {pendingChord}…
+                </span>
+              ) : (
+                <span
+                  className="pulex-footer-zone-hint"
+                  title={ZONE_CONTEXT_HINTS[focusZone]}
+                >
+                  {ZONE_CONTEXT_HINTS[focusZone]}
+                </span>
+              )}
+              <button
+                type="button"
+                className="pulex-footer-hint-trigger"
+                title="Spatial key hints (f / Alt+F)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleHintOverlay();
+                }}
+              >
+                f hints
+              </button>
+              <button
+                type="button"
+                className="pulex-footer-hint-trigger"
+                title="Keyboard shortcuts (? / Alt+?)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleKeymapOverlay();
+                }}
+              >
+                ? keys
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </footer>
   );

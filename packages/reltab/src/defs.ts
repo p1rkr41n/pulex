@@ -194,7 +194,87 @@ export const sqlEscapeString = (inStr: string): string => {
   return ["'", outStr, "'"].join("");
 };
 
-export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
+export interface SqlSchemaHint {
+  columns?: ReadonlyArray<string>;
+  columnMetadata?: Record<string, { columnType?: string }>;
+}
+
+const escapeJsonPathSeg = (seg: string): string =>
+  seg.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+const buildSafeDuckDbJsonPath = (segments: ReadonlyArray<string>): string => {
+  if (segments.length === 0) return "$";
+  return "$" + segments.map((s) => `."${escapeJsonPathSeg(s)}"`).join("");
+};
+
+export const resolveColRefSql = (
+  dialect: SQLDialect,
+  colName: string,
+  tblAlias?: string,
+  schema?: SqlSchemaHint | null
+): { sql: string; isJsonExtracted: boolean } => {
+  const qualify = (ident: string): string => {
+    const qCol = dialect.quoteCol(ident);
+    return tblAlias ? `${tblAlias}.${qCol}` : qCol;
+  };
+
+  if (
+    !schema ||
+    !Array.isArray(schema.columns) ||
+    dialect.dialectName !== "duckdb" ||
+    schema.columns.includes(colName)
+  ) {
+    return { sql: qualify(colName), isJsonExtracted: false };
+  }
+
+  let baseCol = "";
+  let remainder = "";
+  for (let idx = colName.lastIndexOf("."); idx > 0; idx = colName.lastIndexOf(".", idx - 1)) {
+    const prefix = colName.slice(0, idx);
+    const rem = colName.slice(idx + 1);
+    if (rem.length > 0 && schema.columns.includes(prefix)) {
+      baseCol = prefix;
+      remainder = rem;
+      break;
+    }
+  }
+
+  if (!baseCol || !remainder) {
+    return { sql: qualify(colName), isJsonExtracted: false };
+  }
+
+  const qBase = qualify(baseCol);
+  const colType = (schema.columnMetadata?.[baseCol]?.columnType || "")
+    .trim()
+    .toUpperCase();
+  const isStructLike =
+    colType.startsWith("STRUCT") ||
+    colType.startsWith("MAP") ||
+    colType.startsWith("UNION");
+  const jsonSrc = isStructLike ? `to_json(${qBase})` : `CAST(${qBase} AS VARCHAR)`;
+
+  let expr: string;
+  if (!remainder.includes(".")) {
+    const p = buildSafeDuckDbJsonPath([remainder]).replace(/'/g, "''");
+    expr = isStructLike
+      ? `(json_extract_string(${jsonSrc}, '${p}'))`
+      : `(CASE WHEN json_valid(${jsonSrc}) THEN json_extract_string(${jsonSrc}, '${p}') ELSE NULL END)`;
+  } else {
+    const pn = buildSafeDuckDbJsonPath(remainder.split(".")).replace(/'/g, "''");
+    const pf = buildSafeDuckDbJsonPath([remainder]).replace(/'/g, "''");
+    expr = isStructLike
+      ? `(COALESCE(json_extract_string(${jsonSrc}, '${pn}'), json_extract_string(${jsonSrc}, '${pf}')))`
+      : `(CASE WHEN json_valid(${jsonSrc}) THEN COALESCE(json_extract_string(${jsonSrc}, '${pn}'), json_extract_string(${jsonSrc}, '${pf}')) ELSE NULL END)`;
+  }
+
+  return { sql: expr, isJsonExtracted: true };
+};
+
+export const valExpToSqlStr = (
+  dialect: SQLDialect,
+  vexp: ValExp,
+  schema?: SqlSchemaHint | null
+): string => {
   let ret: string;
   switch (vexp.expType) {
     case "ConstVal":
@@ -206,8 +286,7 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
           : vexp.val.toString();
       break;
     case "ColRef":
-      const qCol = dialect.quoteCol(vexp.colName);
-      ret = vexp.tblAlias ? `${vexp.tblAlias}.${qCol}` : qCol;
+      ret = resolveColRefSql(dialect, vexp.colName, vexp.tblAlias, schema).sql;
       break;
     case "WindowExp":
       ret = `${vexp.fn}() OVER ()`;
@@ -219,7 +298,7 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
       ret = vexp.toSqlStr(dialect);
       break;
     case "CastExp":
-      ret = `CAST(${valExpToSqlStr(dialect, vexp.subExp)} AS ${
+      ret = `CAST(${valExpToSqlStr(dialect, vexp.subExp, schema)} AS ${
         vexp.asType.sqlTypeName
       })`;
       break;

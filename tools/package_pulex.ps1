@@ -19,7 +19,11 @@ param (
     [string]$Publisher = "HelloKittyXamKinLung",
     [string]$Toolchain = "stable-x86_64-pc-windows-msvc",
     [switch]$SkipFrontendBuild = $false,
-    [switch]$SkipBackendBuild = $false
+    [switch]$SkipBackendBuild = $false,
+    [string]$OwnerId = $(if ($env:ANTIGRAVITY_CONVERSATION_ID) { $env:ANTIGRAVITY_CONVERSATION_ID } else { "$env:COMPUTERNAME-$PID" }),
+    [switch]$FastBuild = $false,
+    [switch]$ForceLock = $false,
+    [string]$LockFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,11 +40,66 @@ $srcTauriDir = "$projectRoot\src-tauri"
 $targetReleaseDir = "$srcTauriDir\target\release"
 $releasesDir = "$projectRoot\releases"
 
+$coordScript = Join-Path $PSScriptRoot "packager_coord.ps1"
+$effectiveLockFile = if ([string]::IsNullOrWhiteSpace($LockFile)) {
+    Join-Path $projectRoot ".cache\packager.lock.json"
+} else {
+    $LockFile
+}
+$effectiveLockDir = Split-Path $effectiveLockFile -Parent
+if (-not [string]::IsNullOrWhiteSpace($effectiveLockDir) -and -not (Test-Path $effectiveLockDir)) {
+    New-Item -ItemType Directory -Path $effectiveLockDir -Force | Out-Null
+}
+
+# 0. Single-Packager Coordination Guard (blocks duplicate/worker packaging)
+Write-Output "[STEP 0/6] Checking Single-Packager Coordination Lock..."
+$claimArgs = @(
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-File", $coordScript,
+    "-Action", "claim",
+    "-Owner", $OwnerId,
+    "-Status", "packaging",
+    "-Notes", "Running package_pulex.ps1 v$Version",
+    "-LockFile", $effectiveLockFile
+)
+if ($ForceLock) {
+    $claimArgs += "-Force"
+}
+
+$prevCoordEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$claimOut = & powershell.exe @claimArgs 2>&1
+$claimExit = $LASTEXITCODE
+$ErrorActionPreference = $prevCoordEAP
+$claimOut | ForEach-Object { Write-Output $_ }
+
+if ($claimExit -ne 0) {
+    Write-Output "SINGLE-PACKAGER GUARD: Another active packager owns packaging. Deferring packaging instead of running duplicate build."
+    exit 2
+}
+
+$runLockPath = "$effectiveLockFile.running"
+$runLockStream = $null
+try {
+    $runLockStream = [System.IO.File]::Open(
+        $runLockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+    )
+} catch [System.IO.IOException] {
+    Write-Output "SINGLE-PACKAGER GUARD: Another package_pulex.ps1 process is actively running ($runLockPath). Exiting without duplicate build."
+    exit 2
+}
+
 Write-Output "======================================================================"
 Write-Output "  PULEX TAURI v2 PRODUCTION PACKAGING PIPELINE"
 Write-Output "  App: $AppName | Version: $Version | Publisher: $Publisher | Toolchain: $Toolchain"
+Write-Output "  Packager Owner: $OwnerId"
 Write-Output "======================================================================"
 
+try {
 # 1. Build Vite Frontend Production Bundle
 Set-Location $projectRoot
 if (-not $SkipFrontendBuild) {
@@ -67,7 +126,14 @@ Write-Output "           Frontend bundle verified in dist/"
 # 2. Compile Native Rust Backend
 Set-Location $srcTauriDir
 if (-not $SkipBackendBuild) {
-    Write-Output "[STEP 2/6] Compiling Native Rust Core with cargo +$Toolchain build --release --locked..."
+    if ($FastBuild) {
+        $env:CARGO_PROFILE_RELEASE_LTO = "false"
+        $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+        Write-Output "[STEP 2/6] Compiling Native Rust Core (Fast Local/Test Profile: lto=false, codegen-units=16; omit -FastBuild for release tags)..."
+    }
+    else {
+        Write-Output "[STEP 2/6] Compiling Native Rust Core with cargo +$Toolchain build --release --locked..."
+    }
     $env:VCToolsTelemetryEnabled = "0"
     $proc = Start-Process -FilePath "$cargoPath\cargo.exe" -ArgumentList @("+$Toolchain", "build", "--release", "--locked") -WorkingDirectory $srcTauriDir -NoNewWindow -PassThru
     $null = $proc.Handle
@@ -137,7 +203,7 @@ Get-ChildItem -Path $releasesDir -Directory -ErrorAction SilentlyContinue | ForE
 
 # 5. Package Canonical Pulex Release Artifacts
 Write-Output "[STEP 5/6] Packaging Canonical Pulex Release Artifacts..."
-$sDir = Join-Path $env:TEMP "Pulex_package_stage_$Version"
+$sDir = Join-Path $env:TEMP "Pulex_package_stage_${Version}_$PID"
 if (Test-Path $sDir) { Remove-Item -Recurse -Force $sDir }
 New-Item -ItemType Directory -Path $sDir | Out-Null
 
@@ -216,4 +282,46 @@ Write-Output "  Portable ZIP:     $zPulex ($zipSizeMB MB)"
 Write-Output "  Winget Manifest:  $wPulex"
 Write-Output "  SHA256SUMS:       $sumsPath"
 Write-Output "======================================================================"
-Set-Location $projectRoot
+
+$completeArgs = @(
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-File", $coordScript,
+    "-Action", "complete",
+    "-Owner", $OwnerId,
+    "-Notes", "Packaged Pulex $Version (EXE=$exeHash, ZIP=$zipHash)",
+    "-LockFile", $effectiveLockFile
+)
+if ($ForceLock) {
+    $completeArgs += "-Force"
+}
+& powershell.exe @completeArgs | ForEach-Object { Write-Output $_ }
+}
+catch {
+    $errMsg = $_.Exception.Message
+    try {
+        $failArgs = @(
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", $coordScript,
+            "-Action", "heartbeat",
+            "-Owner", $OwnerId,
+            "-Status", "failed",
+            "-Notes", "Packaging failed: $errMsg",
+            "-LockFile", $effectiveLockFile
+        )
+        if ($ForceLock) {
+            $failArgs += "-Force"
+        }
+        $null = & powershell.exe @failArgs 2>$null
+    } catch {
+    }
+    throw
+}
+finally {
+    if ($null -ne $runLockStream) {
+        $runLockStream.Dispose()
+    }
+    Remove-Item -Path $runLockPath -Force -ErrorAction SilentlyContinue
+    Set-Location $projectRoot
+}

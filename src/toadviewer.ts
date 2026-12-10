@@ -17,6 +17,7 @@ import "../less/singleColumnSelect.less";
 import "../less/modal.less";
 import "../less/footer.less";
 import "../less/filterEditor.less";
+import "../less/savedQuerySidebar.less";
 import "../less/delayedCalcFooter.less";
 import "../less/eventDetailSidebar.less";
 import "../less/nested-dialog.less";

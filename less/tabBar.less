@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Pulex Browser-Style Multi-Tab Bar (Reflow-Safe Min-Height 32px)
+   Pulex Apple HIG Safari-Inspired Multi-Tab Bar (Reflow-Safe Min-Height 32px)
    Standalone LESS (no ~ imports), Light & Dark Theme, AAA Focus Rings
    ========================================================================== */
 
@@ -11,9 +11,9 @@
   flex: 0 0 auto;
   width: 100%;
   box-sizing: border-box;
-  background-color: var(--md-sys-color-surface-container, #f1f5f9);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
-  color: var(--pulex-muted-text, #3f4f61);
+  background-color: var(--hig-bg-chrome, #f5f5f7);
+  border-bottom: 1px solid var(--hig-separator-opaque, #d1d1d6);
+  color: var(--pulex-muted-text, #3c3c43);
   user-select: none;
   overflow: visible;
 }
@@ -24,7 +24,8 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 38px;
-  padding-block: 3px;
+  padding: 4px 6px;
+  gap: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -38,7 +39,7 @@
   }
 
   &::-webkit-scrollbar-thumb {
-    background: var(--toad-scrollbar-thumb, #cbd5e1);
+    background: var(--toad-scrollbar-thumb, #c7c7cc);
     border-radius: 2px;
   }
 }
@@ -52,11 +53,25 @@
   max-width: 240px;
   min-height: 32px;
   box-sizing: border-box;
-  border-right: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
-  transition: background-color 0.12s ease, color 0.12s ease;
+  border-radius: var(--hig-radius-squircle-sm, 8px);
+  border-right: none;
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    box-shadow var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
+
+  &:not(.is-active):not(:hover):not(:last-child):not(.is-drop-before):not(.is-drop-after)::after {
+    content: "";
+    position: absolute;
+    right: -2px;
+    top: 7px;
+    bottom: 7px;
+    width: 1px;
+    background-color: var(--hig-separator, rgba(60, 60, 67, 0.16));
+    pointer-events: none;
+  }
 
   &:hover {
-    background-color: var(--md-sys-color-surface-container-low, #f8fafc);
+    background-color: rgba(60, 60, 67, 0.06);
 
     .pulex-tab-close-btn {
       opacity: 1;
@@ -64,16 +79,19 @@
   }
 
   &.is-active {
-    background-color: var(--md-sys-color-surface, #ffffff);
+    background-color: var(--hig-bg-elevated, #ffffff);
+    box-shadow: var(--hig-shadow-card, 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04));
 
     &::before {
       content: "";
       position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
+      top: auto;
+      bottom: 0;
+      left: 10px;
+      right: 10px;
       height: 2px;
-      background-color: var(--pulex-group-data, #0284c7);
+      border-radius: var(--hig-radius-pill, 999px);
+      background-color: var(--pulex-group-data, #007aff);
       pointer-events: none;
     }
 
@@ -93,7 +111,8 @@
     bottom: 3px;
     left: 0;
     width: 2px;
-    background-color: var(--pulex-group-data, #0284c7);
+    border-radius: 999px;
+    background-color: var(--pulex-group-data, #007aff);
     pointer-events: none;
     z-index: 2;
   }
@@ -105,7 +124,8 @@
     bottom: 3px;
     right: 0;
     width: 2px;
-    background-color: var(--pulex-group-data, #0284c7);
+    border-radius: 999px;
+    background-color: var(--pulex-group-data, #007aff);
     pointer-events: none;
     z-index: 2;
   }
@@ -121,22 +141,24 @@
   min-height: 32px;
   padding: 4px 6px 4px 10px;
   border: none;
+  border-radius: var(--hig-radius-squircle-sm, 8px);
   background-color: transparent;
   box-sizing: border-box;
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   text-align: left;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
 
   &:hover {
-    color: var(--md-sys-color-on-surface, #1f1f1f);
+    color: var(--hig-label, #1c1c1e);
   }
 
   &.is-active,
   &[aria-selected="true"] {
-    color: var(--md-sys-color-on-surface, #1f1f1f);
+    color: var(--hig-label, #1c1c1e);
     font-weight: 600;
   }
 }
@@ -160,11 +182,15 @@
 }
 
 .pulex-tab-error-icon {
-  color: var(--pulex-status-danger-text, #991b1b);
+  color: var(--pulex-status-danger-text, #9b111e);
 }
 
 .pulex-tab-empty-icon {
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
+}
+
+.pulex-tab-guide-icon {
+  color: var(--pulex-group-data-text, #004494);
 }
 
 .pulex-tab-title {
@@ -180,7 +206,7 @@
   flex-shrink: 0;
   font-size: 13px;
   line-height: 1;
-  color: var(--pulex-group-transform-text, #78350f);
+  color: var(--pulex-group-transform-text, #7a3b00);
 }
 
 .pulex-tab-key-badge {
@@ -200,11 +226,12 @@
   margin-right: 4px;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
 
   &::after {
     content: "";
@@ -215,8 +242,8 @@
   }
 
   &:hover {
-    background-color: var(--pulex-group-system-soft, rgba(71, 85, 105, 0.08));
-    color: var(--md-sys-color-on-surface, #1f1f1f);
+    background-color: var(--pulex-group-system-soft, rgba(110, 110, 115, 0.08));
+    color: var(--hig-label, #1c1c1e);
   }
 }
 
@@ -241,86 +268,98 @@ html.pulex-density-comfortable .pulex-tab-close-btn {
   flex: 0 0 auto;
   min-width: 32px;
   min-height: 32px;
+  margin: 4px 6px 4px 2px;
   padding: 0 8px;
   border: none;
-  border-left: 1px solid var(--md-sys-color-outline-variant, #c4c7c5);
+  border-left: none;
+  border-radius: var(--hig-radius-squircle-sm, 8px);
   background: transparent;
-  color: var(--pulex-muted-text, #3f4f61);
+  color: var(--pulex-muted-text, #3c3c43);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease),
+    color var(--hig-duration-fast, 150ms) var(--hig-ease-spring, ease);
 
   &:hover {
-    background-color: var(--md-sys-color-surface-container-low, #f8fafc);
-    color: var(--md-sys-color-on-surface, #1f1f1f);
+    background-color: rgba(60, 60, 67, 0.08);
+    color: var(--hig-label, #1c1c1e);
   }
 }
 
 .pulex-tab-context-menu {
-  border-radius: 6px;
+  border-radius: var(--hig-radius-squircle-md, 10px);
 }
 
 /* Dark theme support (.bp4-dark & .toad-dark) */
 .bp4-dark .pulex-tab-bar,
 .toad-dark .pulex-tab-bar {
-  background-color: var(--md-sys-color-surface-container, #25262c);
-  border-bottom-color: var(--md-sys-color-outline-variant, #3c3e47);
-  color: var(--pulex-muted-text, #c4c8d4);
+  background-color: var(--hig-bg-chrome, #25262c);
+  border-bottom-color: var(--hig-separator-opaque, #38383a);
+  color: var(--pulex-muted-text, #d1d1d6);
 
   .pulex-tab-wrapper {
-    border-right-color: var(--md-sys-color-outline-variant, #3c3e47);
+    border-right: none;
+
+    &:not(.is-active):not(:hover):not(:last-child):not(.is-drop-before):not(.is-drop-after)::after {
+      background-color: var(--hig-separator, rgba(255, 255, 255, 0.12));
+    }
 
     &:hover {
-      background-color: var(--md-sys-color-surface-container-low, #1b1c21);
+      background-color: rgba(255, 255, 255, 0.06);
     }
 
     &.is-active {
-      background-color: var(--md-sys-color-surface, #1e1f24);
+      background-color: var(--hig-bg-elevated, #2c2c2e);
+      box-shadow: var(--hig-shadow-card, 0 1px 4px rgba(0, 0, 0, 0.32));
 
       &::before {
-        background-color: var(--pulex-group-data, #38bdf8);
+        background-color: var(--pulex-group-data, #66b8ff);
       }
     }
 
     &.is-drop-before::after,
     &.is-drop-after::after {
-      background-color: var(--pulex-group-data, #38bdf8);
+      background-color: var(--pulex-group-data, #66b8ff);
     }
   }
 
   .pulex-tab-item {
-    color: var(--pulex-muted-text, #c4c8d4);
+    color: var(--pulex-muted-text, #d1d1d6);
 
     &:hover,
     &.is-active,
     &[aria-selected="true"] {
-      color: var(--md-sys-color-on-surface, #e3e3e8);
+      color: var(--hig-label, #f5f5f7);
     }
   }
 
   .pulex-tab-empty-icon {
-    color: var(--pulex-muted-text, #c4c8d4);
+    color: var(--pulex-muted-text, #d1d1d6);
+  }
+
+  .pulex-tab-guide-icon {
+    color: var(--pulex-group-data-text, #99d5ff);
   }
 
   .pulex-tab-dirty-dot {
-    color: var(--pulex-group-transform-text, #fbbf24);
+    color: var(--pulex-group-transform-text, #ffd452);
   }
 
   .pulex-tab-close-btn {
-    color: var(--pulex-muted-text, #c4c8d4);
+    color: var(--pulex-muted-text, #d1d1d6);
 
     &:hover {
-      background-color: rgba(255, 255, 255, 0.1);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
+      background-color: rgba(255, 255, 255, 0.10);
+      color: var(--hig-label, #f5f5f7);
     }
   }
 
   .pulex-tab-new-btn {
-    border-left-color: var(--md-sys-color-outline-variant, #3c3e47);
-    color: var(--pulex-muted-text, #c4c8d4);
+    border-left: none;
+    color: var(--pulex-muted-text, #d1d1d6);
 
     &:hover {
-      background-color: var(--md-sys-color-surface-container-low, #1b1c21);
-      color: var(--md-sys-color-on-surface, #e3e3e8);
+      background-color: rgba(255, 255, 255, 0.08);
+      color: var(--hig-label, #f5f5f7);
     }
   }
 }

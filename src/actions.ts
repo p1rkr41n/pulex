@@ -46,6 +46,7 @@ import {
   AppliedExtraction,
   ClosedTabSnapshot,
   MAX_HOT_TAB_DATAVIEWS,
+  QUICK_START_TAB_TITLE,
   TabEntry,
   TabUiState,
   createClosedTabSnapshot,
@@ -54,6 +55,7 @@ import {
   computeTabDirty,
   nextActivationTimestamp,
   createTabEntry,
+  findQuickStartTab,
   findTabByCanonicalPath,
   moveTab as moveTabInState,
   syncActiveTabToAppState,
@@ -1067,8 +1069,10 @@ async function openDataSourcePathInternal(
     document.body.style.cursor = "wait";
   }
 
+  let didPause = false;
   try {
-    manager.pause();
+    didPause = true;
+    void manager.pause();
     if (!ramCache) {
       await startAppLoadingTimer(stateRef);
     }
@@ -1151,7 +1155,9 @@ async function openDataSourcePathInternal(
     if (!curLoading?.error) {
       setActiveLoadingFile(null, stateRef, targetTabId);
     }
-    manager.resume();
+    if (didPause) {
+      void manager.resume();
+    }
   }
 }
 
@@ -1173,6 +1179,61 @@ export const openEmptyTab = async (
     return syncActiveTabToAppState(nextState);
   });
   return createdTabId;
+};
+
+export const openQuickStartTab = async (
+  stateRef: StateRef<AppState>
+): Promise<string> => {
+  captureActiveGridState();
+  let targetTabId = "";
+  await awaitableUpdate_(stateRef, (st: AppState): AppState => {
+    const existing = findQuickStartTab(st.tabs);
+    const nowTs = nextActivationTimestamp(st.tabs);
+    if (existing) {
+      targetTabId = existing.tabId;
+      const idx = st.tabs.findIndex((t) => t.tabId === existing.tabId);
+      const updatedTab = existing.set("lastActivatedAt", nowTs) as TabEntry;
+      let nextTabs = st.tabs.set(idx, updatedTab);
+      if (st.activeTabId !== existing.tabId) {
+        nextTabs = evictColdTabDataViews(
+          nextTabs,
+          existing.tabId,
+          MAX_HOT_TAB_DATAVIEWS
+        );
+      }
+      const nextState = st
+        .set("tabs", nextTabs)
+        .set("activeTabId", existing.tabId) as AppState;
+      return syncActiveTabToAppState(nextState);
+    }
+
+    const newTab = createTabEntry({
+      kind: "quick-start",
+      title: QUICK_START_TAB_TITLE,
+      lastActivatedAt: nowTs,
+    });
+    targetTabId = newTab.tabId;
+    let nextTabs = st.tabs.push(newTab);
+    nextTabs = evictColdTabDataViews(
+      nextTabs,
+      newTab.tabId,
+      MAX_HOT_TAB_DATAVIEWS
+    );
+    const nextState = st
+      .set("tabs", nextTabs)
+      .set("activeTabId", newTab.tabId) as AppState;
+    return syncActiveTabToAppState(nextState);
+  });
+  return targetTabId;
+};
+
+export const closeQuickStartTab = async (
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const existing = findQuickStartTab(mutableGet(stateRef).tabs);
+  if (existing) {
+    await closeTab(existing.tabId, stateRef);
+  }
 };
 
 export const openTabForDataSource = async (
@@ -1227,6 +1288,7 @@ export const openTabForDataSource = async (
     if (
       !options?.forceDuplicate &&
       activeTab &&
+      activeTab.kind !== "quick-start" &&
       activeTab.dsPath === null &&
       activeTab.viewState === null &&
       !activeTab.loadingState?.isLoading
@@ -1665,6 +1727,9 @@ export const duplicateTab = async (
       return st;
     }
     const sourceTab = st.tabs.get(idx)!;
+    if (sourceTab.kind === "quick-start") {
+      return st;
+    }
     let clonedVs: ViewState | null = null;
     if (sourceTab.viewState) {
       const sv = sourceTab.viewState;
@@ -2039,6 +2104,16 @@ export const togglePivot = (
   update(
     stateRef,
     vpUpdate((viewParams) => viewParams.togglePivot(cid))
+  );
+};
+export const cycleSort = (
+  cid: string,
+  stateRef: StateRef<AppState>,
+  multi: boolean = true
+): void => {
+  update(
+    stateRef,
+    vpUpdate((viewParams) => viewParams.cycleSort(cid, multi))
   );
 };
 export const toggleSort = (cid: string, stateRef: StateRef<AppState>): void => {
@@ -2615,6 +2690,12 @@ export const appendFilterRuleWithOpToExp = (
     } else if (typeof expVal === "bigint") {
       const num = Number(expVal);
       expVal = Number.isSafeInteger(num) ? num : expVal.toString();
+    } else if (typeof expVal === "object" && expVal !== null) {
+      try {
+        expVal = JSON.stringify(expVal);
+      } catch {
+        expVal = String(expVal);
+      }
     }
     const binOp: reltab.BinRelOp =
       opStr === "<>" || opStr === "NEQ"
@@ -2632,6 +2713,32 @@ export const appendFilterRuleWithOpToExp = (
   if (!prevFE || !prevFE.opArgs || prevFE.opArgs.length === 0) {
     return new reltab.FilterExp("AND", [newRelExp]);
   } else if (prevFE.op === "AND") {
+    const isDuplicate = prevFE.opArgs.some((arg) => {
+      if (!arg) return false;
+      if (newRelExp.expType === "BinRelExp" && arg.expType === "BinRelExp") {
+        return (
+          arg.op === newRelExp.op &&
+          arg.lhs.expType === "ColRef" &&
+          newRelExp.lhs.expType === "ColRef" &&
+          arg.lhs.colName === newRelExp.lhs.colName &&
+          arg.rhs.expType === "ConstVal" &&
+          newRelExp.rhs.expType === "ConstVal" &&
+          Object.is(arg.rhs.val, newRelExp.rhs.val)
+        );
+      }
+      if (newRelExp.expType === "UnaryRelExp" && arg.expType === "UnaryRelExp") {
+        return (
+          arg.op === newRelExp.op &&
+          arg.arg.expType === "ColRef" &&
+          newRelExp.arg.expType === "ColRef" &&
+          arg.arg.colName === newRelExp.arg.colName
+        );
+      }
+      return false;
+    });
+    if (isDuplicate) {
+      return prevFE;
+    }
     return new reltab.FilterExp("AND", prevFE.opArgs.concat(newRelExp));
   } else {
     return new reltab.FilterExp("AND", [prevFE, newRelExp]);
@@ -2859,6 +2966,7 @@ export interface ExtractionFieldMapping {
   colType?: string;
   enabled: boolean;
   tokenIndex?: number;
+  jsonPath?: string;
 }
 
 export interface ColumnExtractionParams {
@@ -2997,6 +3105,7 @@ export const applyColumnExtraction = async (
           colType: m.colType || "VARCHAR",
           enabled: true,
           tokenIndex: m.tokenIndex,
+          jsonPath: m.jsonPath,
         })),
       };
     } else {
@@ -3012,6 +3121,7 @@ export const applyColumnExtraction = async (
           colType: m.colType || "VARCHAR",
           enabled: true,
           tokenIndex: m.tokenIndex,
+          jsonPath: m.jsonPath,
         })),
       };
     }
@@ -3063,7 +3173,8 @@ export const applyColumnExtraction = async (
     .set("viewParams", nextViewParams)
     .set("initialViewParams", nextViewParams)
     .set("queryView", null)
-    .set("dataView", null);
+    .set("dataView", null)
+    .set("queryError", null);
 
   const newRule: AppliedExtraction = {
     id: `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,

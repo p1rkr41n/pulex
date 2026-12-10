@@ -11,6 +11,9 @@ import { update } from "oneref";
 export const MAX_HOT_TAB_DATAVIEWS = 4;
 export const MAX_CLOSED_TAB_HISTORY = 15;
 
+export type TabKind = "dataset" | "quick-start";
+export const QUICK_START_TAB_TITLE = "Quick start guide";
+
 export interface AppliedExtraction {
   id: string;
   kind: string;
@@ -27,6 +30,7 @@ export type AppliedExtractionRule = AppliedExtraction;
 
 export interface ClosedTabSnapshot {
   tabId?: string;
+  kind?: TabKind;
   dsPath: DataSourcePath | null;
   canonicalPath?: string | null;
   label: string;
@@ -59,6 +63,7 @@ export interface TabUiState {
 
 export interface TabEntryProps {
   tabId: string;
+  kind: TabKind;
   title: string;
   dsPath: DataSourcePath | null;
   canonicalPath: string | null;
@@ -101,6 +106,7 @@ export function createDefaultTabUiState(
 
 const defaultTabEntryProps: TabEntryProps = {
   tabId: "",
+  kind: "dataset",
   title: "New Tab",
   dsPath: null,
   canonicalPath: null,
@@ -117,6 +123,7 @@ export class TabEntry
   implements TabEntryProps
 {
   public readonly declare tabId: string;
+  public readonly declare kind: TabKind;
   public readonly declare title: string;
   public readonly declare dsPath: DataSourcePath | null;
   public readonly declare canonicalPath: string | null;
@@ -130,6 +137,7 @@ export class TabEntry
 
 export interface CreateTabEntryParams {
   tabId?: string;
+  kind?: TabKind;
   title?: string;
   dsPath?: DataSourcePath | null;
   canonicalPath?: string | null;
@@ -219,29 +227,49 @@ export function nextActivationTimestamp(
   return Math.max(Date.now(), maxTs + 1);
 }
 
+export function isQuickStartTab(tab: TabEntry | null | undefined): boolean {
+  return Boolean(tab && tab.kind === "quick-start");
+}
+
+export function findQuickStartTab(
+  tabs: Immutable.List<TabEntry>
+): TabEntry | undefined {
+  return tabs.find((t) => t.kind === "quick-start");
+}
+
 export function createTabEntry(params?: CreateTabEntryParams): TabEntry {
   const now = Date.now();
-  const dsPath = params?.dsPath ?? null;
-  const viewState = params?.viewState ?? null;
+  const kind: TabKind = params?.kind ?? "dataset";
+  const dsPath = kind === "quick-start" ? null : (params?.dsPath ?? null);
+  const viewState = kind === "quick-start" ? null : (params?.viewState ?? null);
   const tabId = params?.tabId ?? `tab_${++tabSeq}_${now.toString(36)}`;
   const canonicalPath =
-    params?.canonicalPath !== undefined
-      ? params.canonicalPath
-      : dsPath
-        ? getCanonicalPathFromDSPath(dsPath)
-        : null;
+    kind === "quick-start"
+      ? null
+      : params?.canonicalPath !== undefined
+        ? params.canonicalPath
+        : dsPath
+          ? getCanonicalPathFromDSPath(dsPath)
+          : null;
   const title =
-    params?.title !== undefined ? params.title : getTabTitleFromDSPath(dsPath);
+    params?.title !== undefined
+      ? params.title
+      : kind === "quick-start"
+        ? QUICK_START_TAB_TITLE
+        : getTabTitleFromDSPath(dsPath);
+  const loadingState =
+    kind === "quick-start" ? null : (params?.loadingState ?? null);
 
   return new TabEntry({
     tabId,
+    kind,
     title,
     dsPath,
     canonicalPath,
     viewState,
     uiState: createDefaultTabUiState(params?.uiState),
-    loadingState: params?.loadingState ?? null,
-    isDirty: computeTabDirty(viewState),
+    loadingState,
+    isDirty: kind === "quick-start" ? false : computeTabDirty(viewState),
     lastActivatedAt: params?.lastActivatedAt ?? now,
     createdAt: params?.createdAt ?? now,
   });
@@ -457,6 +485,7 @@ export function createClosedTabSnapshot(tab: TabEntry): ClosedTabSnapshot {
     : [];
   return {
     tabId: tab.tabId,
+    kind: tab.kind ?? "dataset",
     dsPath: tab.dsPath ?? tab.viewState?.dsPath ?? null,
     canonicalPath: tab.canonicalPath ?? null,
     label: tab.title || getTabTitleFromDSPath(tab.dsPath ?? null),

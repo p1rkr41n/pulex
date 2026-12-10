@@ -10,6 +10,8 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { ViewState } from "../ViewState";
 import { defaultEvalQueryOptions } from "reltab";
 import { getOrLoadDistinctValues } from "../distinctCache";
+import { parseVirtualJsonCol, formatFilterFieldLabel } from "../utils/filterSummary";
+import { checkPresetSchemaCompatibility } from "../utils/filterPresets";
 type Option = { value: string; label: string };
 type OptionsRet = Option[];
 type OptionsLoader = (input: string) => Promise<OptionsRet>;
@@ -193,13 +195,16 @@ export interface FilterEditorRowProps {
   stateRef: StateRef<AppState>;
   schema: reltab.Schema;
   relExp: reltab.RelExp | null;
-  onDeleteRow: () => void;
+  onDeleteRow: (opts?: { fromKeyboard?: boolean }) => void;
   onUpdate: (fe: reltab.RelExp | null) => void;
   rowId: string;
   isSelected?: boolean;
   onSelectRow?: () => void;
+  onCollapseRow?: () => void;
+  onOpenContextMenu?: (x: number, y: number) => void;
   isDragging?: boolean;
   dropPosition?: "above" | "below" | null;
+  onStartPointerDrag?: (e: React.MouseEvent, fromHandle: boolean) => void;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: (e: React.DragEvent) => void;
   onDragOver?: (e: React.DragEvent) => void;
@@ -244,6 +249,8 @@ export interface MultiTagPillInputProps {
   placeholder?: string;
   disabled?: boolean;
   distinctSuggestions?: string[];
+  inputRef?: React.Ref<HTMLInputElement>;
+  onBackspaceEmpty?: () => void;
   onFocus?: () => void;
   onOpen?: () => void;
   onChange: (nextValue: Option[]) => void;
@@ -254,13 +261,26 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
   placeholder = "+ Type or paste list...",
   disabled = false,
   distinctSuggestions = [],
+  inputRef: externalInputRef,
+  onBackspaceEmpty,
   onFocus,
   onOpen,
   onChange,
 }) => {
   const [inputText, setInputText] = useState("");
   const [showMenu, setShowMenu] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const localInputRef = useRef<HTMLInputElement | null>(null);
+  const setMergedInputRef = useCallback(
+    (el: HTMLInputElement | null) => {
+      localInputRef.current = el;
+      if (typeof externalInputRef === "function") {
+        externalInputRef(el);
+      } else if (externalInputRef && "current" in externalInputRef) {
+        (externalInputRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
+      }
+    },
+    [externalInputRef]
+  );
   const pillInputId = React.useId();
 
   const pills: Option[] = useMemo(() => {
@@ -292,10 +312,24 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
         setInputText("");
         setShowMenu(false);
       }
-    } else if (e.key === "Backspace" && inputText === "" && pills.length > 0) {
+    } else if (e.key === "Backspace" && inputText === "") {
+      if (pills.length > 0) {
+        e.preventDefault();
+        onChange(pills.slice(0, pills.length - 1));
+      } else {
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+          e.preventDefault();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setShowMenu(false);
+        onBackspaceEmpty?.();
+      }
+    } else if (e.key === "Escape" && showMenu) {
       e.preventDefault();
-      onChange(pills.slice(0, pills.length - 1));
-    } else if (e.key === "Escape") {
+      e.stopPropagation();
+      e.nativeEvent?.stopPropagation?.();
       setShowMenu(false);
     }
   };
@@ -344,14 +378,14 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
     addPillTokens([s]);
     setInputText("");
     setShowMenu(false);
-    inputRef.current?.focus();
+    localInputRef.current?.focus();
   };
 
   return (
     <div className="filter-val-wrapper">
       <div
         className="filter-pill-container"
-        onClick={() => inputRef.current?.focus()}
+        onClick={() => localInputRef.current?.focus()}
       >
         {pills.map((p, idx) => (
           <span key={`${p.value}-${idx}`} className="filter-pill-tag">
@@ -375,7 +409,7 @@ export const MultiTagPillInput: React.FC<MultiTagPillInputProps> = ({
         </label>
         <input
           id={pillInputId}
-          ref={inputRef}
+          ref={setMergedInputRef}
           type="text"
           className="filter-pill-inline-input"
           aria-label="Filter list values"
@@ -429,6 +463,8 @@ export interface SingleValueSuggestInputProps {
   placeholder?: string;
   disabled?: boolean;
   distinctSuggestions?: string[];
+  inputRef?: React.Ref<HTMLInputElement>;
+  onBackspaceEmpty?: () => void;
   onFocus?: () => void;
   onOpen?: () => void;
   onChange: (val: string) => void;
@@ -439,6 +475,8 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
   placeholder = "Value",
   disabled = false,
   distinctSuggestions = [],
+  inputRef,
+  onBackspaceEmpty,
   onFocus,
   onOpen,
   onChange,
@@ -473,6 +511,7 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
       </label>
       <input
         id={singleInputId}
+        ref={inputRef}
         className="bp4-input filter-editor-value"
         type="text"
         aria-label="Filter value"
@@ -484,6 +523,26 @@ export const SingleValueSuggestInput: React.FC<SingleValueSuggestInputProps> = (
           setInputText(v);
           onChange(v);
           setShowMenu(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Backspace") {
+            const curVal = e.currentTarget.value;
+            if (curVal === "") {
+              if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+                e.preventDefault();
+                return;
+              }
+              e.preventDefault();
+              e.stopPropagation();
+              setShowMenu(false);
+              onBackspaceEmpty?.();
+            }
+          } else if (e.key === "Escape" && showMenu) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.nativeEvent?.stopPropagation?.();
+            setShowMenu(false);
+          }
         }}
         onFocus={() => {
           setShowMenu(true);
@@ -519,6 +578,13 @@ interface ColumnSelectOption {
   value: string;
   label: string;
   colType: string;
+  parentPath?: string;
+  isJsonField?: boolean;
+}
+
+interface OperatorSelectOption {
+  value: reltab.RelOp;
+  label: string;
 }
 
 const MENU_VIRTUALIZE_THRESHOLD = 80;
@@ -616,8 +682,11 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   rowId,
   isSelected,
   onSelectRow,
+  onCollapseRow,
+  onOpenContextMenu,
   isDragging,
   dropPosition,
+  onStartPointerDrag,
   onDragStart,
   onDragEnd,
   onDragOver,
@@ -650,11 +719,37 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   const [value, setValue] = useState(
     relExp && "op" in relExp ? getExpVal(relExp as any) : null
   );
+  const [editingBlockSql, setEditingBlockSql] = useState<boolean>(false);
+  const [blockSqlDraft, setBlockSqlDraft] = useState<string>(() =>
+    relExp && (relExp as any).expType === "RawSqlRelExp"
+      ? String((relExp as any).sqlPredicate || "")
+      : ""
+  );
+
+  // Track the last relExp emitted by this row so emitting `null` for an incomplete
+  // draft (e.g. after deleting the last value character) does not reset columnId/op.
+  const lastEmittedRelExpRef = useRef<reltab.RelExp | null | undefined>(relExp);
+  const colSelectRef = useRef<any>(null);
+  const opSelectRef = useRef<any>(null);
+  const valueInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingFocusRef = useRef<"col" | "op" | "val" | null>(null);
+  const [colMenuOpen, setColMenuOpen] = useState<boolean>(false);
+  const [opMenuOpen, setOpMenuOpen] = useState<boolean>(false);
+  const [colInputText, setColInputText] = useState<string>("");
+  const [opInputText, setOpInputText] = useState<string>("");
 
   useEffect(() => {
+    if (relExp === lastEmittedRelExpRef.current) {
+      return;
+    }
+    lastEmittedRelExpRef.current = relExp;
     setColumnId(getColFromRelExp(relExp));
     setOp(getOpFromRelExp(relExp));
     setValue(relExp && "op" in relExp ? getExpVal(relExp as any) : null);
+    if (relExp && (relExp as any).expType === "RawSqlRelExp") {
+      setBlockSqlDraft(String((relExp as any).sqlPredicate || ""));
+      setEditingBlockSql(false);
+    }
   }, [relExp]);
 
   const [distinctSuggestions, setDistinctSuggestions] = useState<string[]>([]);
@@ -764,38 +859,14 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   ) => {
     if (onUpdate) {
       if (validRow(nextColumnId, nextOp, nextValue, schema)) {
-        const relExp = mkRelExp(nextColumnId!, nextOp!, nextValue!, schema);
-        onUpdate(relExp);
+        const nextRelExp = mkRelExp(nextColumnId!, nextOp!, nextValue!, schema);
+        lastEmittedRelExpRef.current = nextRelExp;
+        onUpdate(nextRelExp);
       } else {
+        lastEmittedRelExpRef.current = null;
         onUpdate(null);
       }
     }
-  };
-
-  const handleColumnSelect = (event: any) => {
-    const sval = event.target.value;
-    const nextColumnId = sval === "" ? null : sval;
-    setColumnId(sval === "" ? null : sval);
-    setOp(null);
-    setValue(null);
-    handleUpdate(nextColumnId, null, null);
-  };
-
-  const handleOpSelect = (event: any) => {
-    const sval = event.target.value;
-    const nextOp = sval === "" ? null : sval;
-    setOp(nextOp);
-    let nextVal = value;
-    if ((nextOp === "IN" || nextOp === "NOTIN") && nextVal != null) {
-      if (!Array.isArray(nextVal)) {
-        nextVal = [{ value: nextVal, label: String(nextVal) }];
-        setValue(nextVal);
-      }
-    } else if (nextOp !== "IN" && nextOp !== "NOTIN" && Array.isArray(nextVal)) {
-      nextVal = nextVal.length > 0 ? (nextVal[0]?.value ?? null) : null;
-      setValue(nextVal);
-    }
-    handleUpdate(columnId, nextOp, nextVal);
   };
 
   // TODO: nextValue can have a tighter type; look up API
@@ -825,10 +896,37 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     handleUpdate(columnId, op, val);
   };
 
-  const handleDeleteRow = () => {
+  const handleDeleteRow = (opts?: { fromKeyboard?: boolean }) => {
     if (onDeleteRow) {
-      onDeleteRow();
+      onDeleteRow(opts);
     }
+  };
+
+  const handleStepBackFromValue = () => {
+    setOp(null);
+    setValue(null);
+    setOpInputText("");
+    setOpMenuOpen(true);
+    pendingFocusRef.current = "op";
+    handleUpdate(columnId, null, null);
+  };
+
+  const handleStepBackFromOperator = () => {
+    setOpMenuOpen(false);
+    setOpInputText("");
+    setColumnId(null);
+    setOp(null);
+    setValue(null);
+    setColInputText("");
+    setColMenuOpen(true);
+    pendingFocusRef.current = "col";
+    handleUpdate(null, null, null);
+  };
+
+  const handleStepBackFromColumn = () => {
+    setColMenuOpen(false);
+    setColInputText("");
+    handleDeleteRow({ fromKeyboard: true });
   };
 
   const colOptions: ColumnSelectOption[] = useMemo(() => {
@@ -849,44 +947,165 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     });
   }, [schema]);
 
-  const selectedColOpt = useMemo(
-    () =>
+  const selectedColOpt: ColumnSelectOption | null = useMemo(() => {
+    const exact =
       colOptions.find((opt) => opt.value === columnId) ||
       colOptions.find(
         (opt) =>
           columnId && opt.value.toLowerCase() === columnId.toLowerCase()
-      ) ||
-      null,
-    [colOptions, columnId]
-  );
+      );
+    if (exact) return exact;
+    if (!columnId) return null;
+    const parsedJson = parseVirtualJsonCol(columnId, schema);
+    if (parsedJson) {
+      return {
+        value: columnId,
+        label: parsedJson.leafName,
+        colType: "JSON",
+        parentPath: parsedJson.baseCol,
+        isJsonField: true,
+      };
+    }
+    return {
+      value: columnId,
+      label: columnId,
+      colType: "FIELD",
+    };
+  }, [colOptions, columnId, schema]);
+
+  const effectiveColOptions = useMemo(() => {
+    if (
+      selectedColOpt &&
+      !colOptions.some((opt) => opt.value === selectedColOpt.value)
+    ) {
+      return [selectedColOpt, ...colOptions];
+    }
+    return colOptions;
+  }, [colOptions, selectedColOpt]);
 
   const handleColSelectChange = (selected: ColumnSelectOption | null) => {
     const nextColId = selected ? selected.value : null;
     setColumnId(nextColId);
     setOp(null);
     setValue(null);
+    setColMenuOpen(false);
+    setColInputText("");
+    if (nextColId != null) {
+      setOpInputText("");
+      setOpMenuOpen(true);
+      pendingFocusRef.current = "op";
+    }
     handleUpdate(nextColId, null, null);
   };
 
+  const handleOpSelectChange = (selected: OperatorSelectOption | null) => {
+    const nextOp = selected ? selected.value : null;
+    setOp(nextOp);
+    setOpMenuOpen(false);
+    setOpInputText("");
+    let nextVal = value;
+    if ((nextOp === "IN" || nextOp === "NOTIN") && nextVal != null) {
+      if (!Array.isArray(nextVal)) {
+        nextVal = [{ value: nextVal, label: String(nextVal) }];
+        setValue(nextVal);
+      }
+    } else if (nextOp !== "IN" && nextOp !== "NOTIN" && Array.isArray(nextVal)) {
+      nextVal = nextVal.length > 0 ? (nextVal[0]?.value ?? null) : null;
+      setValue(nextVal);
+    }
+    if (nextOp != null && reltab.opIsBinary(nextOp)) {
+      pendingFocusRef.current = "val";
+    }
+    handleUpdate(columnId, nextOp, nextVal);
+  };
+
+  const handleColKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape" && colMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent?.stopPropagation?.();
+      setColMenuOpen(false);
+      return;
+    }
+    if (e.key === "Backspace") {
+      const targetVal =
+        typeof (e.target as HTMLInputElement | null)?.value === "string"
+          ? (e.target as HTMLInputElement).value
+          : "";
+      if (targetVal.length > 0 || colInputText.length > 0) {
+        return;
+      }
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (columnId !== null) {
+        setColumnId(null);
+        setOp(null);
+        setValue(null);
+        setColMenuOpen(true);
+        pendingFocusRef.current = "col";
+        handleUpdate(null, null, null);
+      } else {
+        handleStepBackFromColumn();
+      }
+    }
+  };
+
+  const handleOpKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape" && opMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent?.stopPropagation?.();
+      setOpMenuOpen(false);
+      return;
+    }
+    if (e.key === "Backspace") {
+      const targetVal =
+        typeof (e.target as HTMLInputElement | null)?.value === "string"
+          ? (e.target as HTMLInputElement).value
+          : "";
+      if (targetVal.length > 0 || opInputText.length > 0) {
+        return;
+      }
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (op !== null) {
+        setOp(null);
+        setValue(null);
+        setOpMenuOpen(true);
+        pendingFocusRef.current = "op";
+        handleUpdate(columnId, null, null);
+      } else {
+        handleStepBackFromOperator();
+      }
+    }
+  };
+
   const colSelectStyles = {
-    control: (provided: any, state: any) => ({
+    control: (provided: any) => ({
       ...provided,
-      background: "var(--md-sys-color-surface-container-low, #fff)",
-      borderColor: state.isFocused
-        ? "var(--md-sys-color-outline, #64748b)"
-        : "var(--md-sys-color-outline-variant, #ced9e0)",
-      minHeight: "28px",
-      height: "28px",
+      background: "transparent",
+      border: "none",
+      minHeight: "24px",
+      height: "24px",
       fontSize: "12px",
       boxShadow: "none",
+      cursor: "pointer",
       "&:hover": {
-        borderColor: "var(--md-sys-color-outline, #64748b)",
+        background: "var(--hig-fill-quaternary, rgba(116, 116, 128, 0.08))",
       },
     }),
     valueContainer: (provided: any) => ({
       ...provided,
-      minHeight: "28px",
-      height: "28px",
+      minHeight: "24px",
+      height: "24px",
       padding: "0 6px",
     }),
     input: (provided: any) => ({
@@ -894,45 +1113,50 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
       margin: "0px",
       padding: "0px",
       fontSize: "12px",
-      color: "var(--md-sys-color-on-surface, inherit)",
+      color: "var(--hig-label, var(--md-sys-color-on-surface, inherit))",
     }),
     singleValue: (provided: any) => ({
       ...provided,
       fontSize: "12px",
-      color: "var(--md-sys-color-on-surface, #182026)",
+      fontWeight: 600,
+      color: "var(--hig-label, var(--md-sys-color-on-surface, #1c1c1e))",
     }),
     placeholder: (provided: any) => ({
       ...provided,
       fontSize: "12px",
-      color: "var(--md-sys-color-on-surface-variant, #8a9ba8)",
+      color: "var(--hig-label-secondary, var(--md-sys-color-on-surface-variant, #3c3c43))",
     }),
     indicatorSeparator: () => ({
       display: "none",
     }),
     indicatorsContainer: (provided: any) => ({
       ...provided,
-      height: "28px",
+      height: "24px",
     }),
     menu: (provided: any) => ({
       ...provided,
       zIndex: 9999,
       fontSize: "12px",
       minWidth: "220px",
-      backgroundColor: "var(--md-sys-color-surface-container, #fff)",
+      borderRadius: "var(--hig-radius-squircle-md, 10px)",
+      backgroundColor: "var(--hig-bg-elevated-high, #ffffff)",
+      border: "1px solid var(--hig-separator-opaque, #d1d1d6)",
       boxShadow:
-        "0 0 0 1px var(--md-sys-color-outline-variant, rgba(16, 22, 26, 0.1)), 0 4px 8px rgba(0, 0, 0, 0.2)",
+        "var(--hig-shadow-menu, 0 10px 28px rgba(15, 23, 42, 0.18))",
     }),
     option: (provided: any, state: any) => ({
       ...provided,
       padding: "5px 8px",
+      borderRadius: "6px",
       backgroundColor: state.isSelected
-        ? "var(--md-sys-color-primary, #137cbd)"
+        ? "var(--pulex-group-data-soft, rgba(0, 122, 255, 0.10))"
         : state.isFocused
-          ? "var(--md-sys-color-surface-container-high, #ebf1f5)"
+          ? "var(--hig-fill-quaternary, rgba(116, 116, 128, 0.08))"
           : "transparent",
       color: state.isSelected
-        ? "var(--md-sys-color-on-primary, #fff)"
-        : "var(--md-sys-color-on-surface, #182026)",
+        ? "var(--pulex-group-data-text, #004494)"
+        : "var(--hig-label, #1c1c1e)",
+      fontWeight: state.isSelected ? 600 : 400,
       cursor: "pointer",
     }),
   };
@@ -940,6 +1164,110 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   const colSelectId = `pulex-filter-col-${rowId}`;
   const opSelectId = `pulex-filter-op-${rowId}`;
   const validationId = `pulex-filter-val-${rowId}`;
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target === "col") {
+      if (
+        colSelectRef.current &&
+        typeof colSelectRef.current.focus === "function"
+      ) {
+        colSelectRef.current.focus();
+      } else if (typeof document !== "undefined") {
+        (document.getElementById(colSelectId) as HTMLElement | null)?.focus?.();
+      }
+    } else if (target === "op") {
+      if (
+        opSelectRef.current &&
+        typeof opSelectRef.current.focus === "function"
+      ) {
+        opSelectRef.current.focus();
+      } else if (typeof document !== "undefined") {
+        (document.getElementById(opSelectId) as HTMLElement | null)?.focus?.();
+      }
+    } else if (target === "val") {
+      valueInputRef.current?.focus?.();
+    }
+  }, [columnId, op, colMenuOpen, opMenuOpen, colSelectId, opSelectId]);
+
+  const opSelectStyles = {
+    control: (provided: any, state: any) => ({
+      ...provided,
+      background: "transparent",
+      border: "none",
+      minHeight: "24px",
+      height: "24px",
+      fontSize: "12px",
+      boxShadow: "none",
+      opacity: state.isDisabled ? 0.55 : 1,
+      cursor: state.isDisabled ? "not-allowed" : "pointer",
+      "&:hover": {
+        background: state.isDisabled
+          ? "transparent"
+          : "var(--hig-fill-quaternary, rgba(116, 116, 128, 0.08))",
+      },
+    }),
+    valueContainer: (provided: any) => ({
+      ...provided,
+      minHeight: "24px",
+      height: "24px",
+      padding: "0 6px",
+    }),
+    input: (provided: any) => ({
+      ...provided,
+      margin: "0px",
+      padding: "0px",
+      fontSize: "12px",
+      color: "var(--hig-label, inherit)",
+    }),
+    singleValue: (provided: any) => ({
+      ...provided,
+      fontSize: "12px",
+      fontWeight: 600,
+      color: "var(--pulex-group-data-text, #004494)",
+    }),
+    placeholder: (provided: any) => ({
+      ...provided,
+      fontSize: "12px",
+      color: "var(--hig-label-secondary, #3c3c43)",
+    }),
+    indicatorSeparator: () => ({
+      display: "none",
+    }),
+    indicatorsContainer: (provided: any) => ({
+      ...provided,
+      height: "24px",
+    }),
+    menu: (provided: any) => ({
+      ...provided,
+      zIndex: 9999,
+      fontSize: "12px",
+      minWidth: "175px",
+      borderRadius: "var(--hig-radius-squircle-md, 10px)",
+      backgroundColor: "var(--hig-bg-elevated-high, #ffffff)",
+      border: "1px solid var(--hig-separator-opaque, #d1d1d6)",
+      boxShadow:
+        "var(--hig-shadow-menu, 0 10px 28px rgba(15, 23, 42, 0.18))",
+    }),
+    option: (provided: any, state: any) => ({
+      ...provided,
+      padding: "5px 8px",
+      borderRadius: "6px",
+      backgroundColor: state.isSelected
+        ? "var(--pulex-group-transform-soft, rgba(201, 106, 0, 0.12))"
+        : state.isFocused
+          ? "var(--hig-fill-quaternary, rgba(116, 116, 128, 0.08))"
+          : "transparent",
+      color: state.isSelected
+        ? "var(--pulex-group-transform-text, #7a3b00)"
+        : "var(--hig-label, #1c1c1e)",
+      fontWeight: state.isSelected ? 600 : 400,
+      cursor: "pointer",
+    }),
+  };
+
   const rowValidationMsg =
     columnId != null &&
     op != null &&
@@ -959,15 +1287,36 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
         Filter column
       </label>
       <Select<ColumnSelectOption>
+        ref={colSelectRef}
         inputId={colSelectId}
+        aria-label="Filter column"
         className="filter-col-search-select"
         classNamePrefix="filter-col-search"
         value={selectedColOpt}
         onChange={handleColSelectChange}
-        options={colOptions}
+        options={effectiveColOptions}
         placeholder="Search column..."
         isClearable={false}
         isSearchable={true}
+        backspaceRemovesValue={false}
+        menuPlacement="auto"
+        menuIsOpen={colMenuOpen}
+        onMenuOpen={() => setColMenuOpen(true)}
+        onMenuClose={() => setColMenuOpen(false)}
+        inputValue={colInputText}
+        onInputChange={(val, meta) => {
+          if (meta.action === "input-change") {
+            setColInputText(val);
+            setColMenuOpen(true);
+          } else if (
+            meta.action === "menu-close" ||
+            meta.action === "input-blur" ||
+            meta.action === "set-value"
+          ) {
+            setColInputText("");
+          }
+        }}
+        onKeyDown={handleColKeyDown}
         filterOption={createFilter({ ignoreCase: true, matchFrom: "any" })}
         formatOptionLabel={(opt) => (
           <div
@@ -976,7 +1325,9 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
               justifyContent: "space-between",
               alignItems: "center",
               width: "100%",
+              gap: "6px",
             }}
+            title={opt.parentPath ? `${opt.parentPath}.${opt.label}` : opt.label}
           >
             <span
               style={{
@@ -984,16 +1335,40 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                minWidth: 0,
               }}
             >
-              {opt.label}
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {opt.label}
+              </span>
+              {opt.parentPath && (
+                <span
+                  style={{
+                    fontSize: "10px",
+                    opacity: 0.72,
+                    fontWeight: 400,
+                    flexShrink: 0,
+                  }}
+                >
+                  ({opt.parentPath})
+                </span>
+              )}
             </span>
             {opt.colType && (
               <span
                 style={{
                   fontSize: "10px",
                   color: "#8a9ba8",
-                  marginLeft: "8px",
+                  marginLeft: "4px",
                   textTransform: "uppercase",
                   flexShrink: 0,
                 }}
@@ -1009,9 +1384,9 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
     </div>
   );
 
-  let opChoices: JSX.Element[] = [];
-  let opDisabled = false;
-  if (columnId != null) {
+  const opDisabled = columnId == null;
+  const opOptions: OperatorSelectOption[] = useMemo(() => {
+    if (columnId == null) return [];
     const colType = schema.columnType(columnId);
     let ops = reltab.columnTypeOps(colType);
     const isNumOrTime =
@@ -1037,30 +1412,59 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
           opc !== "NOTENDS"
       );
     }
-    opChoices = ops.map((opc, idx) => (
-      <option key={"relop-" + idx} value={opc}>
-        {reltab.opDisplayName(opc)}
-      </option>
-    ));
-  } else {
-    opDisabled = true;
-  }
-  const opVal = op === null ? "" : op;
+    return ops.map((opc) => ({
+      value: opc,
+      label: reltab.opDisplayName(opc),
+    }));
+  }, [columnId, schema]);
+
+  const selectedOpOpt = useMemo(
+    () => opOptions.find((o) => o.value === op) || null,
+    [opOptions, op]
+  );
+
   const opSelect = (
-    <div className="bp4-select filter-row-op-select">
+    <div className="filter-row-op-select">
       <label htmlFor={opSelectId} className="sr-only">
         Filter operator
       </label>
-      <select
-        id={opSelectId}
+      <Select<OperatorSelectOption>
+        ref={opSelectRef}
+        inputId={opSelectId}
         aria-label="Filter operator"
-        value={opVal}
-        disabled={opDisabled}
-        onChange={(event) => handleOpSelect(event)}
-      >
-        <option value="">Operator...</option>
-        {opChoices}
-      </select>
+        className="filter-op-search-select"
+        classNamePrefix="filter-op-search"
+        value={selectedOpOpt}
+        onChange={handleOpSelectChange}
+        options={opOptions}
+        placeholder="Operator..."
+        isDisabled={opDisabled}
+        isClearable={false}
+        isSearchable={true}
+        backspaceRemovesValue={false}
+        menuPlacement="auto"
+        menuIsOpen={opMenuOpen && !opDisabled}
+        onMenuOpen={() => {
+          if (!opDisabled) setOpMenuOpen(true);
+        }}
+        onMenuClose={() => setOpMenuOpen(false)}
+        inputValue={opInputText}
+        onInputChange={(val, meta) => {
+          if (meta.action === "input-change") {
+            setOpInputText(val);
+            if (!opDisabled) setOpMenuOpen(true);
+          } else if (
+            meta.action === "menu-close" ||
+            meta.action === "input-blur" ||
+            meta.action === "set-value"
+          ) {
+            setOpInputText("");
+          }
+        }}
+        onKeyDown={handleOpKeyDown}
+        filterOption={createFilter({ ignoreCase: true, matchFrom: "any" })}
+        styles={opSelectStyles}
+      />
     </div>
   );
 
@@ -1083,7 +1487,19 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
           disabled={valDisabled}
           value={numValue}
           inputRef={(el) => {
+            valueInputRef.current = el;
             if (el) el.setAttribute("aria-label", "Filter numeric value");
+          }}
+          onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+            if (e.key === "Backspace" && e.currentTarget.value === "") {
+              if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+                e.preventDefault();
+                return;
+              }
+              e.preventDefault();
+              e.stopPropagation();
+              handleStepBackFromValue();
+            }
           }}
         />
       );
@@ -1098,6 +1514,8 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
             value={compVal}
             disabled={valDisabled}
             distinctSuggestions={distinctSuggestions}
+            inputRef={valueInputRef}
+            onBackspaceEmpty={handleStepBackFromValue}
             onFocus={loadDistinctSuggestions}
             onOpen={loadDistinctSuggestions}
             onChange={(nextPills) => handleSelectChange(nextPills)}
@@ -1109,6 +1527,8 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
             value={String(compVal)}
             disabled={valDisabled}
             distinctSuggestions={distinctSuggestions}
+            inputRef={valueInputRef}
+            onBackspaceEmpty={handleStepBackFromValue}
             onFocus={loadDistinctSuggestions}
             onOpen={loadDistinctSuggestions}
             onChange={(nextVal) => handleValueChange(nextVal)}
@@ -1124,32 +1544,314 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
   if (dropPosition === "above") rowClasses += " drop-target-above";
   if (dropPosition === "below") rowClasses += " drop-target-below";
 
+  if (relExp != null && (relExp as any).expType === "RawSqlRelExp") {
+    const rawRel = relExp as any;
+    const sqlText = String(rawRel.sqlPredicate || "");
+    const rawLabel =
+      typeof rawRel.label === "string" ? rawRel.label.trim() : "";
+    const blockLabel = rawLabel || "SQL Block";
+    const compat = checkPresetSchemaCompatibility(
+      {
+        id:
+          typeof rawRel.presetId === "string" && rawRel.presetId
+            ? rawRel.presetId
+            : rowId,
+        name: blockLabel,
+        sql: sqlText,
+      },
+      schema
+    );
+
+    const commitBlockSqlEdit = () => {
+      const trimmed = blockSqlDraft.trim();
+      setEditingBlockSql(false);
+      if (trimmed && trimmed !== sqlText) {
+        onUpdate(
+          new reltab.RawSqlRelExp(trimmed, rawRel.label, rawRel.presetId)
+        );
+      } else {
+        setBlockSqlDraft(sqlText);
+      }
+    };
+
+    return (
+      <div
+        className={`${rowClasses} filter-editor-row--query-block`}
+        onClick={onSelectRow}
+        onContextMenu={(e) => {
+          if (onOpenContextMenu) {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenContextMenu(e.clientX, e.clientY);
+          }
+        }}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        data-rule-id={rowId}
+        data-query-block-id={
+          typeof rawRel.presetId === "string" ? rawRel.presetId : undefined
+        }
+      >
+        <div
+          className="filter-drag-handle"
+          onMouseDown={(e) => onStartPointerDrag?.(e, true)}
+          onClick={(e) => e.stopPropagation()}
+          title="Drag up/down to reorder, or drag into/out of groups"
+        >
+          <span className="bp4-icon bp4-icon-drag-handle-vertical" />
+        </div>
+
+        <span className="filter-arc-filter-icon" aria-hidden="true">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M2.2 3h11.6L9.5 8.1v4.2l-3 1.3V8.1L2.2 3Z" />
+          </svg>
+        </span>
+
+        <div className="filter-editor-row-predicate filter-query-block-predicate">
+          <span className="filter-query-block-badge">BLOCK</span>
+          <span className="filter-arc-filter-fn">MatchesFilter(</span>
+          <span className="filter-query-block-name" title={blockLabel}>
+            {blockLabel}
+          </span>
+          <span className="filter-arc-filter-fn">)</span>
+          {editingBlockSql ? (
+            <input
+              type="text"
+              className="bp4-input filter-query-block-sql-input"
+              aria-label="Edit query block SQL"
+              value={blockSqlDraft}
+              autoFocus
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setBlockSqlDraft(e.target.value)}
+              onBlur={commitBlockSqlEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  commitBlockSqlEdit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setBlockSqlDraft(sqlText);
+                  setEditingBlockSql(false);
+                }
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="filter-query-block-sql-btn"
+              title={`${sqlText} (click to edit SQL)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectRow?.();
+                setBlockSqlDraft(sqlText);
+                setEditingBlockSql(true);
+              }}
+            >
+              <code>{sqlText}</code>
+            </button>
+          )}
+          {!compat.compatible && compat.missingCols.length > 0 && (
+            <span
+              className="filter-query-block-missing"
+              title={`Missing columns in current dataset: ${compat.missingCols.join(
+                ", "
+              )}`}
+            >
+              Missing: {compat.missingCols.slice(0, 2).join(", ")}
+              {compat.missingCols.length > 2
+                ? ` +${compat.missingCols.length - 2}`
+                : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="filter-row-actions">
+          {onOpenContextMenu && (
+            <Button
+              className="bp4-minimal filter-btn-more"
+              icon="more"
+              small
+              aria-label="Condition actions"
+              title="Condition actions (Right-click)"
+              onClick={(e: any) => {
+                e.stopPropagation();
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                onOpenContextMenu(rect.left, rect.bottom + 4);
+              }}
+            />
+          )}
+          <Button
+            className="bp4-minimal filter-btn-delete"
+            icon="cross"
+            small
+            intent="danger"
+            aria-label="Delete query block"
+            title="Delete query block"
+            onClick={(e: any) => {
+              e.stopPropagation();
+              handleDeleteRow();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const isExpanded = isSelected !== false;
+
+  const formatPlainValue = (): string => {
+    if (op != null && reltab.opIsUnary(op)) return "";
+    if (Array.isArray(value)) {
+      if (value.length === 0) return "(value)";
+      const items = value.map((v: any) =>
+        v && typeof v === "object" && "label" in v ? String(v.label) : String(v)
+      );
+      return `[${items.join(", ")}]`;
+    }
+    if (value != null && String(value) !== "") return String(value);
+    return columnId || op ? "(value)" : "";
+  };
+
+  if (!isExpanded) {
+    const fieldInfo = columnId ? formatFilterFieldLabel(columnId, schema) : null;
+    const fieldDisplay = fieldInfo
+      ? fieldInfo.parentPath
+        ? `${fieldInfo.parentPath}.${fieldInfo.label}`
+        : fieldInfo.label
+      : "";
+    const opDisplay = op != null ? reltab.opDisplayName(op) : "";
+    const valDisplay = formatPlainValue();
+    const isEmptyDraft = !columnId && !op && !valDisplay;
+
+    return (
+      <div
+        className={`${rowClasses} is-plain-leaf`}
+        onMouseDown={(e) => onStartPointerDrag?.(e, false)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectRow?.();
+        }}
+        onContextMenu={(e) => {
+          if (onOpenContextMenu) {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenContextMenu(e.clientX, e.clientY);
+          }
+        }}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        data-rule-id={rowId}
+        title="Click to edit inline · Drag to reorder · Right-click for menu"
+      >
+        <div
+          className="filter-drag-handle filter-plain-drag-handle"
+          onMouseDown={(e) => onStartPointerDrag?.(e, true)}
+          onClick={(e) => e.stopPropagation()}
+          title="Drag to reorder or move into another group"
+        >
+          <span className="bp4-icon bp4-icon-drag-handle-vertical" />
+        </div>
+        <span className="filter-arc-leaf-dot" aria-hidden="true" />
+        <span className="filter-arc-plain-leaf">
+          {isEmptyDraft ? (
+            <span className="filter-arc-empty-hint">
+              (empty condition &mdash; click to edit)
+            </span>
+          ) : (
+            <>
+              <span className="filter-arc-field-bold">
+                {fieldDisplay || "(column)"}
+              </span>
+              <span className="filter-arc-op-plain">
+                {opDisplay || "(op)"}
+              </span>
+              {valDisplay && (
+                <span className="filter-arc-val-plain">{valDisplay}</span>
+              )}
+            </>
+          )}
+        </span>
+        <div className="filter-row-actions">
+          {onOpenContextMenu && (
+            <Button
+              className="bp4-minimal filter-btn-more"
+              icon="more"
+              small
+              aria-label="Condition actions"
+              title="Condition actions (Right-click)"
+              onClick={(e: any) => {
+                e.stopPropagation();
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                onOpenContextMenu(rect.left, rect.bottom + 4);
+              }}
+            />
+          )}
+          <Button
+            className="bp4-minimal filter-btn-delete"
+            icon="cross"
+            small
+            intent="danger"
+            aria-label="Delete condition"
+            title="Delete condition"
+            onClick={(e: any) => {
+              e.stopPropagation();
+              handleDeleteRow();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={rowClasses}
-      onClick={onSelectRow}
+      className={`${rowClasses} is-inline-strip`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelectRow?.();
+      }}
+      onContextMenu={(e) => {
+        if (onOpenContextMenu) {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenContextMenu(e.clientX, e.clientY);
+        }
+      }}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       data-rule-id={rowId}
     >
+      <span className="filter-arc-leaf-dot" aria-hidden="true" />
       <div
         className="filter-drag-handle"
-        draggable={true}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
+        onMouseDown={(e) => onStartPointerDrag?.(e, true)}
+        onClick={(e) => e.stopPropagation()}
         title="Drag up/down to reorder, or drag into/out of groups"
       >
         <span className="bp4-icon bp4-icon-drag-handle-vertical" />
       </div>
 
       <div
-        className="filter-editor-row-predicate"
+        className="filter-editor-row-predicate filter-vc-strip"
         aria-describedby={rowValidationMsg ? validationId : undefined}
       >
-        {colSelect}
-        {opSelect}
-        {valInput}
+        <div className="filter-vc-cell filter-vc-cell--col">{colSelect}</div>
+        <div className="filter-vc-cell filter-vc-cell--op">{opSelect}</div>
+        <div className="filter-vc-cell filter-vc-cell--val">{valInput}</div>
       </div>
 
       {rowValidationMsg && (
@@ -1162,7 +1864,35 @@ const FilterEditorRowInner: React.FunctionComponent<FilterEditorRowProps> = ({
         </span>
       )}
 
+      {onCollapseRow && (
+        <button
+          type="button"
+          className="filter-vc-done-btn"
+          title="Collapse row to compact summary (Esc)"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCollapseRow();
+          }}
+        >
+          Done
+        </button>
+      )}
+
       <div className="filter-row-actions">
+        {onOpenContextMenu && (
+          <Button
+            className="bp4-minimal filter-btn-more"
+            icon="more"
+            small
+            aria-label="Condition actions"
+            title="Condition actions (Right-click)"
+            onClick={(e: any) => {
+              e.stopPropagation();
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              onOpenContextMenu(rect.left, rect.bottom + 4);
+            }}
+          />
+        )}
         <Button
           className="bp4-minimal filter-btn-delete"
           icon="cross"

@@ -13,16 +13,13 @@ import {
 import type { DataGridProps } from "../DataGrid";
 import type { GridState } from "./useGridColumnLayout";
 import {
-  FocusZone,
   GridNavController,
-  getFocusZone,
   isEditableTarget,
   isHintOverlayOpen,
   isKeymapOverlayOpen,
   isModalDialogOpen,
   registerGridNavController,
   setFocusZone,
-  subscribeFocusZone,
 } from "../../keyboardNav";
 
 // Requirement R2: Interactive Cell Highlight & Dynamic Full-Row Height Expansion
@@ -78,6 +75,7 @@ export function setupGridCellExpand(
   let suppressScrollCollapseUntil = 0;
   let isProgrammaticScroll = false;
   let handledClickCell: HandledClickRecord | null = null;
+  let suppressActiveCellExpandSync = false;
 
   const getGridContainerElement = (): HTMLElement | null => {
     return (
@@ -609,16 +607,12 @@ export function setupGridCellExpand(
       });
     }
 
-    const curProps = (grid as any)._tadProps || props;
-    const cols = grid.getColumns();
-    const isExpandCol = cols && cols[args.cell]?.id === "_expand";
-    const item = grid.getDataItem(args.row);
-    if (!item || item._isLeaf === false) return;
-
-    if (isExpandCol) {
-      curProps.onExpandEvent?.(item, args.row, true);
+    if (suppressActiveCellExpandSync) {
       return;
     }
+    const curProps = (grid as any)._tadProps || props;
+    const item = grid.getDataItem(args.row);
+    if (!item || item._isLeaf === false) return;
 
     if (
       curProps.expandedRowIndex !== null &&
@@ -755,12 +749,24 @@ export function setupGridCellExpand(
       };
       collapseFullRow();
       if (item && item._isLeaf !== false) {
-        grid.setActiveCell(args.row, 0);
+        const wasExpandedOnThisRow = curProps.expandedRowIndex === args.row;
+        suppressActiveCellExpandSync = true;
+        try {
+          grid.setActiveCell(args.row, 0);
+        } finally {
+          suppressActiveCellExpandSync = false;
+        }
         grid.focus();
-        curProps.onExpandEvent?.(item, args.row, true);
+        curProps.onExpandEvent?.(item, args.row, !wasExpandedOnThisRow);
       }
       return;
     }
+
+    const needsSidebarSync =
+      curProps.expandedRowIndex !== null &&
+      curProps.expandedRowIndex !== undefined &&
+      curProps.expandedRowIndex !== args.row &&
+      Boolean(item && item._isLeaf !== false);
 
     const isClickingSameActiveCell = Boolean(
       activeRowState &&
@@ -776,6 +782,9 @@ export function setupGridCellExpand(
         ts: Date.now(),
       };
       collapseFullRow();
+      if (needsSidebarSync) {
+        curProps.onExpandEvent?.(item, args.row, true);
+      }
       const cellVal = item && col ? item[col.id] : null;
       curProps.onGridClick?.(args.row, args.cell, item, col?.id, cellVal);
       return;
@@ -793,12 +802,16 @@ export function setupGridCellExpand(
       ensureVisible: true,
     });
 
-    if (
-      curProps.expandedRowIndex !== null &&
-      curProps.expandedRowIndex !== undefined &&
-      curProps.expandedRowIndex !== args.row
-    ) {
-      if (item && item._isLeaf !== false) {
+    if (needsSidebarSync) {
+      const prevActive =
+        typeof grid.getActiveCell === "function" ? grid.getActiveCell() : null;
+      if (
+        prevActive &&
+        prevActive.row === args.row &&
+        prevActive.cell === args.cell
+      ) {
+        curProps.onExpandEvent?.(item, args.row, true);
+      } else {
         grid.setActiveCell(args.row, args.cell ?? 0);
       }
     }
@@ -874,22 +887,12 @@ export function useGridCellExpand(
     const zoneEl = getZoneTargetElement();
     if (!zoneEl) return;
 
-    zoneEl.setAttribute?.("data-pulex-zone", "grid");
-    const syncZoneClass = (zone: FocusZone) => {
-      if (zoneEl.classList) {
-        zoneEl.classList.toggle("is-zone-focused", zone === "grid");
-      }
-    };
-    syncZoneClass(getFocusZone());
-    const unsubZone = subscribeFocusZone(syncZoneClass);
-
     const handleMouseDown = () => {
       setFocusZone("grid");
     };
     zoneEl.addEventListener?.("mousedown", handleMouseDown);
 
     return () => {
-      unsubZone();
       zoneEl.removeEventListener?.("mousedown", handleMouseDown);
     };
   }, [gridState, getZoneTargetElement]);

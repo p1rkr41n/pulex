@@ -87,7 +87,7 @@ export const SortOrderPanel: React.FC<SortOrderPanelProps> = ({
           down: "Move down",
           bottom: "Move to bottom",
         }}
-        emptyMessage="No sort columns selected. Check Sort on a column above to order rows."
+        emptyMessage="No sort columns selected. Click Sort on a column in the Columns tab or table header to order rows."
       />
     </div>
   );

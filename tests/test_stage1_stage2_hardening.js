@@ -507,7 +507,7 @@ async function runStage1Stage2HardeningTests() {
     }
   });
 
-  test("4.2 PivotSidebar.tsx short-circuits collapsed render (returns null inside Sidebar expanded={false})", () => {
+  test("4.2 PivotSidebar.tsx short-circuits collapsed render and renders unified Columns panel (<= 3 tabs, no Additional properties / Displayed columns)", () => {
     const schema = makeWideSchema(5);
     const vp = new ViewParams({ displayColumns: schema.columns });
     const { stateRef } = makeStateRefWithCols(5, 5);
@@ -524,7 +524,10 @@ async function runStage1Stage2HardeningTests() {
     );
     assert.ok(collapsedHtml.includes("sidebar"), "Collapsed PivotSidebar must render Sidebar shell");
     assert.strictEqual(collapsedHtml.includes("column-selector-wrapper"), false, "Collapsed PivotSidebar must NOT mount ColumnSelector");
-    assert.strictEqual(collapsedHtml.includes("Additional Properties"), false, "Collapsed PivotSidebar must NOT mount Tabs/panels");
+    assert.strictEqual(collapsedHtml.includes("pulex-columns-panel"), false, "Collapsed PivotSidebar must NOT mount unified Columns panel");
+    assert.strictEqual(collapsedHtml.includes("ColumnsPanelTabs"), false, "Collapsed PivotSidebar must NOT mount ColumnsPanelTabs");
+    assert.strictEqual(/additional properties/i.test(collapsedHtml), false, "Collapsed PivotSidebar must NOT contain Additional properties");
+    assert.strictEqual(/displayed columns/i.test(collapsedHtml), false, "Collapsed PivotSidebar must NOT contain Displayed columns");
 
     const expandedHtml = ReactDOMServer.renderToStaticMarkup(
       React.createElement(
@@ -540,7 +543,23 @@ async function runStage1Stage2HardeningTests() {
         })
       )
     );
+    assert.ok(expandedHtml.includes("pulex-columns-panel"), "Expanded PivotSidebar must mount unified .pulex-columns-panel");
     assert.ok(expandedHtml.includes("column-selector-wrapper"), "Expanded PivotSidebar must mount ColumnSelector");
+    assert.strictEqual(expandedHtml.includes("Column histograms"), false, "Expanded PivotSidebar must NOT render Column histograms");
+    assert.strictEqual(expandedHtml.includes("Global totals row"), false, "Expanded PivotSidebar must NOT render Global totals row");
+    assert.strictEqual(expandedHtml.includes("pulex-columns-options-strip"), false, "Expanded PivotSidebar must NOT render .pulex-columns-options-strip");
+    assert.strictEqual(/additional properties/i.test(expandedHtml), false, "Expanded PivotSidebar must NOT render Additional properties");
+    assert.strictEqual(expandedHtml.includes("Displayed columns"), false, "Expanded PivotSidebar must NOT render Displayed columns");
+
+    assert.strictEqual(expandedHtml.includes("ColumnsPanelTabs"), false, "Expanded PivotSidebar must NOT render ColumnsPanelTabs");
+    assert.strictEqual(expandedHtml.includes("Pivot &amp; Sort"), false, "Expanded PivotSidebar must NOT render Pivot & Sort tab");
+    assert.strictEqual(expandedHtml.includes("Agg &amp; Format"), false, "Expanded PivotSidebar must NOT render Agg & Format tab");
+    assert.strictEqual(expandedHtml.includes("Pivot columns"), false, "Expanded PivotSidebar must NOT render Pivot columns panel");
+    assert.strictEqual(expandedHtml.includes("Sort columns"), false, "Expanded PivotSidebar must NOT render Sort columns panel");
+    assert.strictEqual(expandedHtml.includes("Aggregation functions"), false, "Expanded PivotSidebar must NOT render Aggregation functions panel");
+    assert.strictEqual(expandedHtml.includes("Format properties"), false, "Expanded PivotSidebar must NOT render Format properties panel");
+    const roleTabMatches = expandedHtml.match(/role="tab"/g) || [];
+    assert.strictEqual(roleTabMatches.length, 0, "Expanded PivotSidebar must render zero tabs (single unified Columns panel)");
   });
 
   test("4.3 FilterEditor/FilterDrawer enforces 180ms live-filter debounce, immediate flush on Apply, and unmount cleanup", () => {

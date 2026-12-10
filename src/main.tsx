@@ -399,31 +399,50 @@ async function bootstrap() {
       window.addEventListener("dragover", (e) => e.preventDefault(), false);
       window.addEventListener("drop", (e) => e.preventDefault(), false);
 
-      if ((window as any).__TAURI__) {
-        import("@tauri-apps/api/webviewWindow")
-          .then(({ getCurrentWebviewWindow }) => {
-            const win = getCurrentWebviewWindow();
-            if (win && typeof win.onDragDropEvent === "function") {
-              win.onDragDropEvent((event) => {
-                if (event.payload.type === "drop") {
-                  onDropPayload(event.payload.paths);
-                }
-              });
-            }
-          })
-          .catch(() => {
-            try {
-              bridge.onEvent("tauri://drag-drop", (payload: any) => {
-                onDropPayload(payload);
-              });
-            } catch { }
-          });
-      } else {
+      const emitNativeDragState = (active: boolean) => {
+        try {
+          if (typeof CustomEvent === "function") {
+            window.dispatchEvent(
+              new CustomEvent("pulex:native-drag-state", { detail: { active } })
+            );
+          }
+        } catch { }
+      };
+
+      const bindFallbackDragDrop = () => {
         try {
           bridge.onEvent("tauri://drag-drop", (payload: any) => {
+            emitNativeDragState(false);
             onDropPayload(payload);
           });
         } catch { }
+      };
+
+      if ((window as any).__TAURI__) {
+        import("@tauri-apps/api/webviewWindow")
+          .then(async ({ getCurrentWebviewWindow }) => {
+            const win = getCurrentWebviewWindow();
+            if (win && typeof win.onDragDropEvent === "function") {
+              await win.onDragDropEvent((event) => {
+                const evType = event?.payload?.type;
+                if (evType === "enter" || evType === "over") {
+                  emitNativeDragState(true);
+                } else if (evType === "leave") {
+                  emitNativeDragState(false);
+                } else if (evType === "drop") {
+                  emitNativeDragState(false);
+                  onDropPayload((event.payload as any).paths);
+                }
+              });
+            } else {
+              bindFallbackDragDrop();
+            }
+          })
+          .catch(() => {
+            bindFallbackDragDrop();
+          });
+      } else {
+        bindFallbackDragDrop();
       }
     }
 

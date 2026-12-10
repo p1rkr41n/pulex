@@ -13,6 +13,45 @@ import {
   FormatOptions,
 } from "./FormatOptions";
 
+export type SortDirectionState = "none" | "asc" | "desc";
+
+/**
+ * Compute the next sortKey array when cycling a column through 3 states:
+ * none (=) -> asc -> desc -> none (=).
+ * When options.multi is false, sorting a column clears other sorted columns.
+ */
+export function computeNextSortKey(
+  sortKey: Array<[string, boolean]>,
+  cid: string,
+  options?: { multi?: boolean }
+): Array<[string, boolean]> {
+  const arr = Array.isArray(sortKey) ? sortKey : [];
+  const multi = options?.multi ?? true;
+  const idx = arr.findIndex((entry) => entry[0] === cid);
+  const nextState: SortDirectionState =
+    idx === -1 ? "asc" : arr[idx][1] ? "desc" : "none";
+
+  if (multi) {
+    if (nextState === "asc") {
+      return [...arr, [cid, true]];
+    }
+    if (nextState === "desc") {
+      const nextArr = arr.slice();
+      nextArr[idx] = [cid, false];
+      return nextArr;
+    }
+    return arr.filter((entry) => entry[0] !== cid);
+  }
+
+  if (nextState === "asc") {
+    return [[cid, true]];
+  }
+  if (nextState === "desc") {
+    return [[cid, false]];
+  }
+  return [];
+}
+
 /**
  * Immutable representation of user-configurable view parameters
  *
@@ -187,6 +226,11 @@ export class ViewParams
       "openPaths",
       this.openPaths.trimToDepth(matchDepth)
     ) as ViewParams;
+  }
+
+  cycleSort(cid: string, multi: boolean = true): ViewParams {
+    const nextArr = computeNextSortKey(this.sortKey, cid, { multi });
+    return this.set("sortKey", nextArr) as ViewParams;
   }
 
   toggleSort(cid: string): ViewParams {

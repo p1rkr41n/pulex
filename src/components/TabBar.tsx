@@ -255,6 +255,7 @@ export const TabBar: React.FC<TabBarProps> = ({
           icon: "duplicate",
           label: "Duplicate tab",
           shortcut: "Ctrl+Shift+D",
+          disabled: contextTab.kind === "quick-start",
           onSelect: () => {
             const tid = contextTab.tabId;
             onBeforeTabSwitch?.();
@@ -340,7 +341,7 @@ export const TabBar: React.FC<TabBarProps> = ({
     : [];
 
   return (
-    <div className="pulex-tab-bar" data-pulex-group="data">
+    <div className="pulex-tab-bar pulex-hig-pill-tabs" data-pulex-group="data">
       <div
         className="pulex-tab-list"
         role="tablist"
@@ -392,6 +393,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               key={tab.tabId}
               role="presentation"
               data-tab-id={tab.tabId}
+              data-tab-kind={tab.kind || "dataset"}
               className={wrapperClasses.join(" ")}
             >
               <div
@@ -404,6 +406,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                 aria-controls={`pulex-tabpanel-${tab.tabId}`}
                 tabIndex={isActive ? 0 : -1}
                 data-tab-id={tab.tabId}
+                data-tab-kind={tab.kind || "dataset"}
                 draggable={true}
                 className={itemClasses.join(" ")}
                 onClick={() => {
@@ -521,6 +524,12 @@ export const TabBar: React.FC<TabBarProps> = ({
                       size={12}
                       intent={Intent.DANGER}
                       className="pulex-tab-error-icon"
+                    />
+                  ) : tab.kind === "quick-start" ? (
+                    <Icon
+                      icon="book"
+                      size={12}
+                      className="pulex-tab-guide-icon"
                     />
                   ) : tab.dsPath ? (
                     getFileFormatIcon(tab.title)

@@ -1705,7 +1705,27 @@ async function runSettingsMenuTests() {
           );
           tabpanel = container.querySelector('[role="tabpanel"]');
           assert.strictEqual(tabpanel.getAttribute("id"), "pulex-settings-tabpanel-help");
-          assert.ok(findMenuItem("Quick start guide"));
+          const quickStartItem = findMenuItem("Quick start guide");
+          assert.ok(quickStartItem);
+          await appCommands.closeQuickStart(emptyStateRef);
+          click(quickStartItem);
+          await new Promise((r) => setTimeout(r, 15));
+          assert.strictEqual(
+            appCommands.isQuickStartOpen(emptyStateRef),
+            true,
+            "Clicking Quick start guide must open a Quick Start Guide tab"
+          );
+          assert.strictEqual(
+            oneref.mutableGet(emptyStateRef).tabs.some((t) => t.kind === "quick-start"),
+            true,
+            "Clicking Quick start guide must add a kind=quick-start tab to state.tabs"
+          );
+          await appCommands.closeQuickStart(emptyStateRef);
+          assert.strictEqual(
+            appCommands.isQuickStartOpen(emptyStateRef),
+            false,
+            "Closing Quick Start Guide tab must deactivate Quick Start state"
+          );
           assert.ok(findMenuItem("Open sample dataset"));
           assert.ok(findMenuItem("Send feedback / bug reports"));
           const aboutItem = findMenuItem("About Pulex");
@@ -2165,6 +2185,45 @@ async function runSettingsMenuTests() {
     assert.ok(
       /minWidth:\s*0\b/.test(wrapperSlice) && /maxWidth:\s*["']100%["']/.test(wrapperSlice),
       'FormatConfigStrip inner flex wrapper around #minSourceSelect and #minFormatSelect must set minWidth: 0 and maxWidth: "100%"'
+    );
+  });
+
+  await asyncTest("6.1b Parse Sidebar vertical-flow stretch and stacked field table contracts", async () => {
+    const nestedLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/nested-dialog.less"), "utf8");
+    const nestedCss = (await less.render(nestedLess)).css;
+
+    assert.ok(nestedCss.includes(".pulex-parse-fields-viewport"), "nested-dialog.less must emit .pulex-parse-fields-viewport");
+    assert.ok(nestedCss.includes(".pulex-parse-field-row"), "nested-dialog.less must emit .pulex-parse-field-row");
+    assert.ok(nestedCss.includes("grid-template-areas"), "nested-dialog.less must define CSS grid-template-areas for stacked rows");
+    assert.ok(nestedCss.includes("@container parse-panel"), "nested-dialog.less must include @container parse-panel responsive rule");
+
+    const simpleParseSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/parse/SimpleParsePanel.tsx"),
+      "utf8"
+    );
+    assert.strictEqual(
+      /maxHeight:\s*["']280px["']/.test(simpleParseSrc),
+      false,
+      'SimpleParsePanel.tsx must remove fixed maxHeight: "280px" cap so table stretches vertically'
+    );
+    assert.ok(
+      simpleParseSrc.includes("pulex-parse-fields-viewport") &&
+        simpleParseSrc.includes("pulex-parse-field-row"),
+      "SimpleParsePanel.tsx must render .pulex-parse-fields-viewport and .pulex-parse-field-row"
+    );
+
+    const advRegexSrc = fs.readFileSync(
+      path.resolve(WORKSPACE_ROOT, "src/components/parse/AdvancedRegexPanel.tsx"),
+      "utf8"
+    );
+    assert.strictEqual(
+      /maxHeight:\s*["']200px["']/.test(advRegexSrc),
+      false,
+      'AdvancedRegexPanel.tsx must remove fixed maxHeight: "200px" cap so capture table stretches vertically'
+    );
+    assert.ok(
+      advRegexSrc.includes("pulex-parse-regex-table-wrap"),
+      "AdvancedRegexPanel.tsx must render .pulex-parse-regex-table-wrap"
     );
   });
 

@@ -332,6 +332,19 @@ function createDomShim() {
       if (n === this) return true;
       return this.children.some((c) => c.contains && c.contains(n));
     }
+    get options() {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (c.nodeType === 1) {
+            if (c.tagName === "OPTION") out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
     querySelectorAll(sel) {
       const parts = sel.split(",").map((s) => s.trim()).filter(Boolean);
       const out = [];
@@ -1199,9 +1212,14 @@ async function runDesignAuditFixesTests() {
   });
 
   test("4.7 Single-click Move up / Move down reorder controls (WCAG 2.5.7)", () => {
+    assert.strictEqual(
+      existsRel("src/components/DisplayOrderPanel.tsx"),
+      false,
+      "Deleted DisplayOrderPanel.tsx must not exist"
+    );
     for (const rel of [
+      "src/components/ColumnSelector.tsx",
       "src/components/ColumnList.tsx",
-      "src/components/DisplayOrderPanel.tsx",
       "src/components/PivotOrderPanel.tsx",
       "src/components/SortOrderPanel.tsx",
     ]) {
@@ -1353,6 +1371,178 @@ async function runDesignAuditFixesTests() {
       nestedTblSrc.includes("btn-select-all") || nestedTblSrc.includes("btn-select-none"),
       false,
       "NestedFieldsTable.tsx must not render redundant #btn-select-all / #btn-select-none buttons"
+    );
+  });
+
+  test("4.12 Empty-state CTAs enforce strict 3-row or 3-column alignment (never 2+1)", () => {
+    const appPaneSrc = readRel("src/components/AppPane.tsx");
+    assert.strictEqual(
+      appPaneSrc.includes("pulex-empty-secondary-ctas"),
+      false,
+      "AppPane.tsx must not nest secondary CTAs inside .pulex-empty-secondary-ctas"
+    );
+    const ctasBlockMatch = appPaneSrc.match(/<div className="pulex-empty-ctas">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/);
+    assert.ok(ctasBlockMatch, "AppPane.tsx must render .pulex-empty-ctas container");
+    const ctasBlock = ctasBlockMatch[1];
+    assert.ok(
+      ctasBlock.includes('text="Add files"') &&
+        ctasBlock.includes('text="Add folder"') &&
+        ctasBlock.includes('text="Open sample dataset"'),
+      "AppPane.tsx .pulex-empty-ctas must directly contain Add files, Add folder, and Open sample dataset buttons"
+    );
+
+    const tadLess = readRel("less/tadviewer.less");
+    assert.strictEqual(
+      tadLess.includes("pulex-empty-secondary-ctas"),
+      false,
+      "less/tadviewer.less must not define .pulex-empty-secondary-ctas"
+    );
+    assert.ok(
+      /\.pulex-empty-ctas\s*\{[\s\S]*?flex-direction:\s*row;[\s\S]*?flex-wrap:\s*nowrap;/i.test(tadLess),
+      "less/tadviewer.less must configure .pulex-empty-ctas with flex-direction: row and flex-wrap: nowrap"
+    );
+    assert.ok(
+      /@container\s+pulex-empty-pane\s*\(max-width:\s*580px\)\s*\{[\s\S]*?\.pulex-empty-ctas\s*\{[\s\S]*?flex-direction:\s*column;/i.test(
+        tadLess
+      ),
+      "less/tadviewer.less must switch .pulex-empty-ctas to flex-direction: column inside @container pulex-empty-pane"
+    );
+  });
+
+  test("4.13 Per-event expand button uses Whisper soft-tonal pill, SVG chevron, ARIA semantics, and suppresses SlickGrid active box", () => {
+    const colLayoutSrc = readRel("src/components/grid/useGridColumnLayout.ts");
+    assert.ok(
+      colLayoutSrc.includes('class="expand-header-icon"') &&
+        colLayoutSrc.includes('class="expand-header-svg"'),
+      "useGridColumnLayout.ts _expand header must render crisp inline SVG .expand-header-svg"
+    );
+    assert.strictEqual(
+      colLayoutSrc.includes("color:#8a9ba8"),
+      false,
+      "useGridColumnLayout.ts _expand header must not hardcode inline #8a9ba8 color"
+    );
+    assert.ok(
+      colLayoutSrc.includes('aria-label="${title}"') &&
+        colLayoutSrc.includes('aria-expanded="${isExpanded ? "true" : "false"}"') &&
+        colLayoutSrc.includes('class="btn-event-expand-pill"') &&
+        colLayoutSrc.includes('class="btn-event-expand-chevron"'),
+      "useGridColumnLayout.ts _expand formatter must render accessible button with .btn-event-expand-pill and SVG chevron"
+    );
+
+    const detailLess = readRel("less/eventDetailSidebar.less");
+    assert.ok(
+      detailLess.includes(".btn-event-expand-pill") &&
+        /\.btn-event-expand-pill\s*\{[\s\S]*?width:\s*18px;[\s\S]*?height:\s*18px;/i.test(detailLess),
+      "less/eventDetailSidebar.less must style 18x18 .btn-event-expand-pill"
+    );
+    assert.ok(
+      detailLess.includes(".slick-cell.slick-cell-expand-col.active") &&
+        detailLess.includes(":has(.btn-event-expand.active)"),
+      "less/eventDetailSidebar.less must neutralize SlickGrid .active cell border and add 2px leading indicator"
+    );
+    assert.strictEqual(
+      /\.btn-event-expand[\s\S]*?&\.active\s*\{[\s\S]*?box-shadow:\s*0\s+1px\s+3px/i.test(detailLess),
+      false,
+      "less/eventDetailSidebar.less .btn-event-expand.active must not render drop shadow"
+    );
+  });
+
+  await asyncTest("4.14 BottomHintsBar aligns Filter left, all telemetry/pagination/crumb right, and uses compact pagination & page-size controls", async () => {
+    const less = require("less");
+    const reltab = require("reltab");
+    const { BottomHintsBar } = require(path.resolve(WORKSPACE_ROOT, "src/components/BottomHintsBar.tsx"));
+    const { AppState } = require(path.resolve(WORKSPACE_ROOT, "src/AppState.ts"));
+    const { ViewState } = require(path.resolve(WORKSPACE_ROOT, "src/ViewState.ts"));
+    const { ViewParams } = require(path.resolve(WORKSPACE_ROOT, "src/ViewParams.ts"));
+
+    await withDomShim(async ({ container, render }) => {
+      const fe = new reltab.FilterExp("AND", [
+        new reltab.BinRelExp("EQ", reltab.col("EventID"), reltab.constVal(4624)),
+      ]);
+      const vp = new ViewParams({
+        displayColumns: ["EventID", "Message"],
+        filterExp: fe,
+        omniSearch: "lsass",
+      });
+      const vs = new ViewState({
+        dsPath: { sourceId: { providerName: "localfs", resourceId: "C:\\Cases\\dump.txt" }, path: ["."] },
+        viewParams: vp,
+        initialViewParams: vp,
+        queryView: { rowCount: 13617, baseRowCount: 13617, filterRowCount: 13617 },
+      });
+      const stateRef = oneref.mkRef(new AppState({ initialized: true, viewState: vs }));
+      render(React.createElement(BottomHintsBar, { appState: oneref.mutableGet(stateRef), stateRef }));
+
+      const bar = container.querySelector('.pulex-bottom-hints-bar, [data-zone="hints"]');
+      assert.ok(bar, "BottomHintsBar must mount .pulex-bottom-hints-bar");
+
+      const leftCluster = bar.querySelector(".pulex-hints-left");
+      const rightCluster = bar.querySelector(".pulex-hints-right");
+      assert.ok(leftCluster, "BottomHintsBar must render .pulex-hints-left");
+      assert.ok(rightCluster, "BottomHintsBar must render .pulex-hints-right");
+      assert.strictEqual(leftCluster.parentNode, bar, ".pulex-hints-left must be a direct child of .pulex-bottom-hints-bar");
+      assert.strictEqual(rightCluster.parentNode, bar, ".pulex-hints-right must be a direct child of .pulex-bottom-hints-bar");
+
+      // Left cluster owns only Filter + active Filter/Omni chips
+      assert.ok(leftCluster.querySelector(".filter-toggle-btn"), ".pulex-hints-left must contain .filter-toggle-btn");
+      assert.ok(leftCluster.querySelector(".pulex-filter-chip"), ".pulex-hints-left must contain .pulex-filter-chip");
+      assert.ok(leftCluster.querySelector(".pulex-omni-chip"), ".pulex-hints-left must contain .pulex-omni-chip");
+      for (const forbidden of [
+        ".pulex-location-crumb",
+        ".footer-row-count-block",
+        ".footer-pagination-block",
+        ".pulex-footer-pagesize-wrapper",
+        ".pulex-palette-trigger",
+      ]) {
+        assert.strictEqual(
+          leftCluster.querySelector(forbidden) === null,
+          true,
+          `.pulex-hints-left must NOT contain ${forbidden}`
+        );
+      }
+
+      // Right cluster owns crumb, row count, pagination, page-size selector, and palette trigger
+      for (const expected of [
+        ".pulex-location-crumb",
+        ".footer-row-count-block",
+        ".footer-pagination-block",
+        ".pulex-footer-pagesize-wrapper",
+        ".pulex-palette-trigger",
+      ]) {
+        assert.ok(rightCluster.querySelector(expected), `.pulex-hints-right must contain ${expected}`);
+      }
+
+      // Compact pagination input width and compact /pg option labels
+      const pageInput = rightCluster.querySelector("#pulex-hints-pager-input");
+      assert.ok(pageInput, "Right cluster must render #pulex-hints-pager-input");
+      assert.ok(
+        String(pageInput.style?.width || "").includes("ch"),
+        "Pager input must size width dynamically in ch units"
+      );
+
+      const pageSizeSelect = rightCluster.querySelector("#pulex-hints-pagesize-select");
+      assert.ok(pageSizeSelect, "Right cluster must render #pulex-hints-pagesize-select");
+      const optionTexts = Array.from(pageSizeSelect.querySelectorAll("option")).map((opt) =>
+        opt.textContent.trim()
+      );
+      assert.ok(optionTexts.includes("500/pg"), "Page-size selector must use compact '500/pg' label");
+      assert.ok(optionTexts.includes("1,000/pg"), "Page-size selector must use compact '1,000/pg' label");
+    });
+
+    const footerLess = readRel("less/footer.less");
+    const compiled = (await less.render(footerLess)).css;
+    assert.ok(
+      /\.pulex-hints-right\s*\{[^}]*margin-left:\s*auto/i.test(compiled),
+      "Compiled footer.less must align .pulex-hints-right to the right via margin-left: auto"
+    );
+    assert.ok(
+      /\.pager-input::-webkit-inner-spin-button/i.test(compiled),
+      "Compiled footer.less must suppress native number spin buttons on .pager-input"
+    );
+    assert.ok(
+      /\.footer-pagesize-select\s*\{[^}]*appearance:\s*none/i.test(compiled) &&
+        /@media\s*\(forced-colors:\s*active\)[\s\S]*?\.footer-pagesize-select[\s\S]*?appearance:\s*auto/i.test(compiled),
+      "Compiled footer.less must style compact .footer-pagesize-select with appearance: none and forced-colors fallback"
     );
   });
 

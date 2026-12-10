@@ -945,6 +945,7 @@ async function runStage3Tests() {
     };
 
     let capturedOnExpandEvent = null;
+    let capturedExpandedRowIndex = null;
     let latestDetailProps = null;
     const prevCache = {};
     const appPanePath = path.resolve(WORKSPACE_ROOT, "src/components/AppPane.tsx");
@@ -963,6 +964,7 @@ async function runStage3Tests() {
         exports: {
           GridPane: (props) => {
             capturedOnExpandEvent = props.onExpandEvent;
+            capturedExpandedRowIndex = props.expandedRowIndex;
             return null;
           },
         },
@@ -1187,6 +1189,121 @@ async function runStage3Tests() {
             await new Promise((r) => setTimeout(r, 0));
           });
           assert.strictEqual(fullRowCalls.length, 23, "filterExp change must clear fullRowCacheRef");
+
+          // Verify pulexRowId forwarding, mismatch guard, toggle-close (forceOpen=false), and query-change auto-close
+          let nextMockMismatch = false;
+          globalThis.__tauriMockInvoke = async (cmd, args) => {
+            if (cmd === "pulex:fetch_full_row") {
+              fullRowCalls.push(args);
+              if (nextMockMismatch) {
+                return {
+                  id: 999,
+                  msg: "wrong_mft_row",
+                  hidden_extra: "wrong_extra",
+                  __pulex_row_id: 999,
+                };
+              }
+              return {
+                id: args.pulexRowId,
+                msg: `ok_${args.pulexRowId}`,
+                hidden_extra: `extra_${args.pulexRowId}`,
+                __pulex_row_id: args.pulexRowId,
+              };
+            }
+            return {};
+          };
+
+          // 1) pulexRowId forwarding & parity match
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 7, msg: "row_7", __pulex_row_id: 42 }, 6, true);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          const ridCall = fullRowCalls[fullRowCalls.length - 1];
+          assert.strictEqual(ridCall.pulexRowId, 42, "AppPane must forward __pulex_row_id as pulexRowId");
+          assert.strictEqual(latestDetailProps?.rowData?.hidden_extra, "extra_42");
+          assert.strictEqual(latestDetailProps?.fullRowError, null);
+
+          // 2) Mismatch guard rejects mismatched __pulex_row_id without overwriting visible fields
+          nextMockMismatch = true;
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 8, msg: "$BadClus:$Bad", __pulex_row_id: 77 }, 7, true);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(latestDetailProps?.rowData?.msg, "$BadClus:$Bad", "Mismatch guard must preserve visible rowData");
+          assert.strictEqual(latestDetailProps?.rowData?.hidden_extra, undefined, "Mismatch guard must not merge mismatched row");
+          assert.ok(String(latestDetailProps?.fullRowError || "").includes("mismatch"), "Mismatch guard must surface error");
+          nextMockMismatch = false;
+
+          // 3) Toggle-close when forceOpen === false on already-expanded row
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 8, msg: "$BadClus:$Bad", __pulex_row_id: 77 }, 7, false);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, null, "forceOpen=false on expanded row must close EventDetailSidebar");
+
+          // 4) Re-open row 7, verify displayColumns change keeps EventDetailSidebar open,
+          //    then sortKey / omniSearch / filterExp / baseQuery changes auto-close EventDetailSidebar
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 7, msg: "row_7", __pulex_row_id: 42 }, 6, true);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, 6, "Sidebar should be open before displayColumns change");
+
+          await React.act(async () => {
+            oneref.update(stateRef, (st) =>
+              st.update("viewState", (vs) =>
+                vs.set("viewParams", vpFiltered.set("displayColumns", ["msg"]))
+              )
+            );
+            renderCurrent();
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, 6, "displayColumns change alone must NOT close EventDetailSidebar");
+
+          await React.act(async () => {
+            oneref.update(stateRef, (st) =>
+              st.update("viewState", (vs) =>
+                vs.set("viewParams", vpFiltered.set("sortKey", [["id", false]]))
+              )
+            );
+            renderCurrent();
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, null, "sortKey change must auto-close EventDetailSidebar");
+
+          // Re-open and test omniSearch change auto-close
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 7, msg: "row_7", __pulex_row_id: 42 }, 6, true);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, 6);
+          await React.act(async () => {
+            oneref.update(stateRef, (st) =>
+              st.update("viewState", (vs) =>
+                vs.set("viewParams", vpFiltered.set("omniSearch", "abc"))
+              )
+            );
+            renderCurrent();
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, null, "omniSearch change must auto-close EventDetailSidebar");
+
+          // Re-open and test baseQuery change (derived view / parse) auto-close
+          await React.act(async () => {
+            capturedOnExpandEvent({ id: 7, msg: "row_7", __pulex_row_id: 42 }, 6, true);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, 6);
+          await React.act(async () => {
+            oneref.update(stateRef, (st) =>
+              st.update("viewState", (vs) =>
+                vs.set("baseQuery", reltab.tableQuery("tbl_derived"))
+              )
+            );
+            renderCurrent();
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          assert.strictEqual(capturedExpandedRowIndex, null, "baseQuery change must auto-close EventDetailSidebar");
         } finally {
           if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
           else globalThis.__tauriMockInvoke = prevMock;
@@ -1199,6 +1316,97 @@ async function runStage3Tests() {
         if (prevCache[p]) require.cache[p] = prevCache[p];
         else delete require.cache[p];
       }
+    }
+  });
+
+  await asyncTest("2.5 mkSlickColMap hides __pulex_row_id and setupGridCellExpand toggles _expand without double-firing & syncs out-of-sync activeCell clicks", async () => {
+    const { mkSlickColMap } = require(path.resolve(
+      WORKSPACE_ROOT,
+      "src/components/grid/useGridColumnLayout.ts"
+    ));
+    const { setupGridCellExpand } = require(path.resolve(
+      WORKSPACE_ROOT,
+      "src/components/grid/useGridCellExpand.ts"
+    ));
+
+    const schemaWithInternal = makeSchema(["FileName", "__pulex_row_id"]);
+    const colMap = mkSlickColMap(
+      schemaWithInternal,
+      () => (v) => String(v ?? ""),
+      () => "",
+      "",
+      { FileName: 120 },
+      null
+    );
+    assert.strictEqual(colMap.__pulex_row_id, undefined, "mkSlickColMap must skip __pulex_row_id");
+    assert.ok(colMap.FileName, "mkSlickColMap must keep regular columns");
+
+    const makeSub = () => {
+      const handlers = [];
+      return {
+        subscribe: (fn) => handlers.push(fn),
+        fire: (e, args) => {
+          for (const h of handlers) h(e, args);
+        },
+      };
+    };
+
+    const expandEvents = [];
+    const rows = [
+      { FileName: "row0", _isLeaf: true },
+      { FileName: "row1", _isLeaf: true },
+      { FileName: "row2", _isLeaf: true },
+    ];
+    let activeCell = { row: 0, cell: 1 };
+    const gridProps = {
+      expandedRowIndex: 0,
+      onExpandEvent: (item, row, forceOpen) => {
+        expandEvents.push({ name: item.FileName, row, forceOpen });
+      },
+      onGridClick: () => {},
+    };
+    const mockGrid = {
+      _tadProps: gridProps,
+      onActiveCellChanged: makeSub(),
+      onScroll: makeSub(),
+      onViewportChanged: makeSub(),
+      onKeyDown: makeSub(),
+      onClick: makeSub(),
+      getColumns: () => [{ id: "_expand" }, { id: "FileName" }],
+      getDataItem: (r) => rows[r],
+      getActiveCell: () => activeCell,
+      setActiveCell: (r, c) => {
+        const changed = activeCell.row !== r || activeCell.cell !== c;
+        activeCell = { row: r, cell: c };
+        if (changed) {
+          mockGrid.onActiveCellChanged.fire({}, { row: r, cell: c });
+        }
+      },
+      focus: () => {},
+      getEditorLock: () => ({ isActive: () => false }),
+      getContainerNode: () => null,
+      getCellNode: () => null,
+      getGridPosition: () => ({ top: 0, left: 0, width: 400, height: 300 }),
+    };
+
+    const ctrl = setupGridCellExpand(mockGrid, "mock-grid", gridProps);
+    try {
+      // 1) Clicking _expand on currently expanded row 0 while activeCell is (0, 1)
+      //    must fire onExpandEvent(row0, 0, false) ONCE (not double-fired by onActiveCellChanged)
+      mockGrid.onClick.fire({}, { row: 0, cell: 0 });
+      assert.strictEqual(expandEvents.length, 1, "Clicking open _expand chevron must fire once");
+      assert.deepStrictEqual(expandEvents[0], { name: "row0", row: 0, forceOpen: false });
+
+      // 2) Out-of-sync case: expandedRowIndex is 0, activeCell is ALREADY (2, 1),
+      //    clicking (2, 1) must still sync EventDetailSidebar to row 2
+      expandEvents.length = 0;
+      activeCell = { row: 2, cell: 1 };
+      gridProps.expandedRowIndex = 0;
+      mockGrid.onClick.fire({}, { row: 2, cell: 1 });
+      assert.strictEqual(expandEvents.length, 1, "Out-of-sync activeCell click must sync EventDetailSidebar");
+      assert.deepStrictEqual(expandEvents[0], { name: "row2", row: 2, forceOpen: true });
+    } finally {
+      ctrl.cleanup();
     }
   });
 

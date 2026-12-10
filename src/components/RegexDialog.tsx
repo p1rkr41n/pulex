@@ -1017,6 +1017,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
             colType: r.colType,
             enabled: true,
             tokenIndex: r.tokenIndex,
+            jsonPath: r.jsonPath,
           }));
 
         if (formatType !== "raw" && activeMappings.length === 0) {
@@ -1492,28 +1493,13 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
 
               {appliedExtractions.length > 0 && (
                 <div className="pulex-applied-extractions-strip">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "8px",
-                    }}
-                  >
+                  <div className="pulex-applied-header">
                     <button
                       type="button"
-                      className="bp4-button bp4-minimal bp4-small"
+                      className="pulex-applied-toggle-btn"
                       aria-expanded={extractionsOpen}
                       aria-controls="pulex-applied-extractions-list"
                       onClick={() => setExtractionsOpen((prev) => !prev)}
-                      style={{
-                        fontWeight: 700,
-                        fontSize: "11px",
-                        padding: "0 4px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                      }}
                     >
                       <span
                         className={`bp4-icon ${extractionsOpen ? "bp4-icon-chevron-down" : "bp4-icon-chevron-right"}`}
@@ -1533,11 +1519,7 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                   {extractionsOpen && (
                     <div
                       id="pulex-applied-extractions-list"
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "4px",
-                      }}
+                      className="pulex-applied-list"
                     >
                       {appliedExtractions.map((rule, idx) => {
                         const deps: ExtractionDependencyReport =
@@ -1562,50 +1544,17 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                             ? rule.outputColumns.join(", ")
                             : `${rule.outputColumns.slice(0, 2).join(", ")} +${rule.outputColumns.length - 2}`;
                         return (
-                          <div
-                            key={rule.id}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: "6px",
-                              padding: "4px 6px",
-                              borderRadius: "4px",
-                              backgroundColor: "var(--md-sys-color-surface, #ffffff)",
-                              border: "1px solid var(--pulex-group-transform-border, rgba(217, 119, 6, 0.36))",
-                              fontSize: "11px",
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "6px",
-                                minWidth: 0,
-                                flex: "1 1 auto",
-                                flexWrap: "wrap",
-                              }}
-                            >
+                          <div key={rule.id} className="pulex-applied-row">
+                            <div className="pulex-applied-row-main">
                               <strong style={{ fontVariantNumeric: "tabular-nums" }}>
                                 #{idx + 1}
                               </strong>
-                              <span
-                                style={{
-                                  textTransform: "uppercase",
-                                  fontWeight: 600,
-                                  color: "var(--pulex-group-transform-text, #78350f)",
-                                }}
-                              >
+                              <span className="pulex-applied-kind">
                                 {rule.kind}
                               </span>
                               <span
+                                className="pulex-applied-summary"
                                 title={`${rule.sourceColumn} -> ${rule.outputColumns.join(", ")}`}
-                                style={{
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                  maxWidth: "200px",
-                                }}
                               >
                                 {rule.sourceColumn} -&gt; {outSummary}
                               </span>
@@ -1615,15 +1564,17 @@ export const ParseSidebar: React.FC<ParseSidebarProps> = ({
                                 </span>
                               )}
                             </div>
-                            <Button
-                              small
-                              minimal
-                              icon="cross"
-                              text="Remove"
+                            <button
+                              type="button"
+                              className="pulex-field-remove-btn"
+                              style={{ opacity: 0.75 }}
                               aria-label={`Remove extraction #${idx + 1} (${rule.sourceColumn})`}
+                              title={`Remove extraction #${idx + 1}`}
                               disabled={isApplying}
                               onClick={() => handleRequestRemoveRule(rule, idx, deps)}
-                            />
+                            >
+                              ✕
+                            </button>
                           </div>
                         );
                       })}

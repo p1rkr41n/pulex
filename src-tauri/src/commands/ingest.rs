@@ -144,19 +144,75 @@ pub async fn handle_ingest_file(
     })
 }
 
-/// CANCEL INGEST: Cancel pending or active ingestion job
+fn extract_cancel_target(payload: &Value) -> Option<String> {
+    if let Some(s) = get_str_param(payload, "jobId", "job_id")
+        .or_else(|| get_str_param(payload, "fileId", "file_id"))
+        .or_else(|| get_str_param(payload, "id", "targetId"))
+        .or_else(|| get_str_param(payload, "filePath", "file_path"))
+        .or_else(|| payload.get("path").and_then(|v| v.as_str()))
+    {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    if let Some(ds_path) = payload.get("dsPath").or_else(|| payload.get("ds_path")) {
+        if let Some(resource_id) = ds_path
+            .get("sourceId")
+            .and_then(|s| s.get("resourceId"))
+            .and_then(|v| v.as_str())
+        {
+            let base = resource_id.trim();
+            if !base.is_empty() {
+                let sub_segments: Vec<&str> = ds_path
+                    .get("path")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .filter(|seg| !seg.is_empty() && *seg != ".")
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let lower = base.to_ascii_lowercase();
+                let is_db = lower.ends_with(".duckdb")
+                    || lower.ends_with(".sqlite")
+                    || lower.ends_with(".sqlite3")
+                    || lower.ends_with(".db");
+                if !sub_segments.is_empty() && !is_db {
+                    let mut p = std::path::PathBuf::from(base);
+                    for seg in sub_segments {
+                        p.push(seg);
+                    }
+                    return Some(p.to_string_lossy().to_string());
+                }
+                return Some(base.to_string());
+            }
+        }
+    }
+
+    if let Some(file_name) = get_str_param(payload, "fileName", "file_name") {
+        let trimmed = file_name.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    None
+}
+
+/// CANCEL INGEST: Cancel pending, active, or foreground ingestion job
 pub async fn handle_ingest_cancel(
     state: &AppState,
     payload: Value,
 ) -> Result<IngestCancelResponse, ErrorResponse> {
-    let target_id = get_str_param(&payload, "jobId", "job_id")
-        .or_else(|| get_str_param(&payload, "fileId", "file_id"))
-        .or_else(|| get_str_param(&payload, "id", "targetId"))
-        .ok_or_else(|| ErrorResponse::invalid_argument("Missing jobId or fileId parameter"))?;
+    let target_id = extract_cancel_target(&payload)
+        .ok_or_else(|| ErrorResponse::invalid_argument("Missing jobId, fileId, or filePath parameter"))?;
 
     let scheduler = state.get_ingest_scheduler().await;
     let success = scheduler
-        .cancel_job(target_id)
+        .cancel_job(&target_id)
         .await
         .map_err(|e| ErrorResponse::new("ERR_NOT_FOUND", e))?;
 
@@ -368,4 +424,70 @@ pub async fn handle_ingest_batch(
         errors,
         snapshot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::scheduler::{CancellationToken, IngestPriority};
+    use crate::portable::ToadConfig;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_handle_ingest_cancel_accepts_file_path_and_dspath() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulex_cmd_ingest_cancel_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+
+        let txt_path = tmp_dir.join("dump.txt");
+        let md_path = tmp_dir.join("report.md");
+        std::fs::write(&txt_path, "row1\nrow2\n").expect("write txt");
+        std::fs::write(&md_path, "# heading\nbody\n").expect("write md");
+
+        let state = AppState::new(tmp_dir.clone(), ToadConfig::default());
+        let sched = state.get_ingest_scheduler().await;
+        sched.pause();
+
+        sched
+            .enqueue_file("default", &txt_path.to_string_lossy(), IngestPriority::Normal)
+            .await
+            .expect("enqueue txt");
+
+        // 1. Cancel using filePath
+        let res1 = handle_ingest_cancel(
+            &state,
+            json!({ "filePath": txt_path.to_string_lossy().to_string() }),
+        )
+        .await
+        .expect("cancel by filePath");
+        assert!(res1.success);
+
+        // 2. Cancel foreground token using dsPath.sourceId.resourceId (matching AppPane.tsx Cancel button)
+        let fg_tok = CancellationToken::new();
+        sched
+            .register_foreground_token(&md_path.to_string_lossy(), fg_tok.clone())
+            .await;
+        let res2 = handle_ingest_cancel(
+            &state,
+            json!({
+                "fileName": "report.md",
+                "dsPath": {
+                    "sourceId": {
+                        "providerName": "localfs",
+                        "resourceId": md_path.to_string_lossy().to_string()
+                    },
+                    "path": ["."]
+                }
+            }),
+        )
+        .await
+        .expect("cancel foreground by dsPath");
+        assert!(res2.success);
+        assert!(fg_tok.is_cancelled());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

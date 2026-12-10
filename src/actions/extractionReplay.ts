@@ -380,7 +380,10 @@ function buildCreateDerivedViewPayload(
     : [];
 
   let modePayload: Record<string, unknown>;
-  if (modeStr === "nested_json" || step.kind === "json") {
+  if (
+    modeStr === "nested_json" ||
+    (step.kind === "json" && modeStr !== "simple" && activeMappings.length === 0)
+  ) {
     modePayload = {
       kind: "nestedJson",
       fields:
@@ -437,6 +440,7 @@ function buildCreateDerivedViewPayload(
             colType: m.colType || "VARCHAR",
             enabled: true,
             tokenIndex: m.tokenIndex,
+            jsonPath: m.jsonPath,
           }))
         : (step.outputColumns || []).map((outCol, idx) => ({
             sourceKeyOrIdx: isKvMode ? outCol : idx + 1,

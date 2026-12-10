@@ -441,11 +441,13 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           max={maxDrawerHeight}
           defaultValue={200}
           inverted={true}
-          showPresets={true}
+          className="footer-resizer-bar"
           ariaLabel="Resize filter drawer"
           onChange={setFooterHeight}
           onDragStateChange={setIsResizing}
-        />
+        >
+          <div className="footer-resizer-pill" aria-hidden="true" />
+        </PanelSplitter>
       )}
       <div className="footer-top-row">
         <div className="footer-filter-block">

@@ -78,15 +78,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           shiftStep={48}
           ariaLabel={ariaLabel ? `Resize ${ariaLabel}` : "Resize sidebar panel"}
           controlsId={contentId}
-          showPresets={true}
-          presets={[
-            { label: "Compact", value: minWidth },
-            { label: "Default", value: clampedInitial },
-            {
-              label: "Wide",
-              value: Math.min(maxWidth, Math.round(clampedInitial * 1.4)),
-            },
-          ]}
           className="sidebar-resizer"
           onChange={setWidth}
           onDragStateChange={setIsResizing}

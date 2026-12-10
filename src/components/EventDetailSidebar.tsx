@@ -528,15 +528,6 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
       ? (rowIndex + 1).toLocaleString()
       : null;
 
-  const splitterPresets = useMemo(
-    () => [
-      { label: "Compact", value: minSidebarWidth },
-      { label: "Default", value: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, 440)) },
-      { label: "Wide", value: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, 620)) },
-    ],
-    [minSidebarWidth, maxSidebarWidth]
-  );
-
   return (
     <div
       id="pulex-event-detail-sidebar"
@@ -556,8 +547,6 @@ const EventDetailSidebarInner: React.FC<EventDetailSidebarProps> = ({
         step={24}
         shiftStep={48}
         inverted={true}
-        showPresets={true}
-        presets={splitterPresets}
         ariaLabel="Resize event details panel"
         controlsId="pulex-event-detail-sidebar"
         className="event-detail-resizer"

@@ -910,16 +910,18 @@ body.pulex-reduce-motion *::after {
   background: transparent;
   z-index: 15;
 
+  &.is-vertical {
+    cursor: col-resize;
+  }
+
+  &.is-horizontal {
+    cursor: row-resize;
+  }
+
   &:focus-visible {
     outline: 2px solid var(--pulex-focus-ring);
     outline-offset: 1px;
   }
-}
-
-.pulex-splitter-presets {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 /* Command Palette & Presets */

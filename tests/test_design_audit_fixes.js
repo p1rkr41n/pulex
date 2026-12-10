@@ -841,8 +841,23 @@ async function runDesignAuditFixesTests() {
         splitterSrc.includes("aria-valuemin") &&
         splitterSrc.includes("aria-valuemax")
     );
-    assert.ok(readRel("src/components/Sidebar.tsx").includes("PanelSplitter"));
-    assert.ok(readRel("src/components/EventDetailSidebar.tsx").includes("PanelSplitter"));
+    const sidebarSrc = readRel("src/components/Sidebar.tsx");
+    const detailSrc = readRel("src/components/EventDetailSidebar.tsx");
+    const footerSrc = readRel("src/components/Footer.tsx");
+    assert.ok(sidebarSrc.includes("PanelSplitter"));
+    assert.ok(detailSrc.includes("PanelSplitter"));
+    assert.ok(footerSrc.includes('className="footer-resizer-bar"'));
+    for (const [label, content] of [
+      ["PanelSplitter.tsx", splitterSrc],
+      ["Sidebar.tsx", sidebarSrc],
+      ["EventDetailSidebar.tsx", detailSrc],
+      ["Footer.tsx", footerSrc],
+    ]) {
+      assert.ok(
+        !content.includes("pulex-splitter-presets") && !content.includes("showPresets"),
+        `${label} must not render floating splitter preset buttons`
+      );
+    }
 
     const modalSrc = readRel("src/components/TuiModalShell.tsx");
     assert.ok(

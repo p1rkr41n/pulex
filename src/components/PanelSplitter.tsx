@@ -1,11 +1,6 @@
 import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export interface PanelSplitterPreset {
-  label: string;
-  value: number;
-}
-
 export interface PanelSplitterProps {
   orientation?: "vertical" | "horizontal";
   value: number;
@@ -20,10 +15,9 @@ export interface PanelSplitterProps {
   inverted?: boolean;
   onChange: (nextSize: number) => void;
   onDragStateChange?: (isResizing: boolean) => void;
-  presets?: PanelSplitterPreset[];
-  showPresets?: boolean;
   className?: string;
   title?: string;
+  children?: React.ReactNode;
 }
 
 export const PanelSplitter: React.FC<PanelSplitterProps> = ({
@@ -40,10 +34,9 @@ export const PanelSplitter: React.FC<PanelSplitterProps> = ({
   inverted = false,
   onChange,
   onDragStateChange,
-  presets,
-  showPresets = false,
   className,
   title,
+  children,
 }) => {
   const [isResizing, setIsResizing] = useState(false);
   const isDraggingRef = useRef(false);
@@ -202,17 +195,6 @@ export const PanelSplitter: React.FC<PanelSplitterProps> = ({
     }
   };
 
-  const resolvedPresets: PanelSplitterPreset[] =
-    presets ??
-    [
-      { label: "Compact", value: clampValue(min) },
-      { label: "Default", value: clampValue(defaultValue) },
-      {
-        label: "Wide",
-        value: clampValue(Math.min(max, Math.round(defaultValue * 1.4))),
-      },
-    ];
-
   const classes = [
     "pulex-panel-splitter",
     `is-${orientation}`,
@@ -241,30 +223,7 @@ export const PanelSplitter: React.FC<PanelSplitterProps> = ({
       onDoubleClick={() => emitChange(defaultValue)}
       onKeyDown={handleKeyDown}
     >
-      {showPresets && (
-        <div
-          className="pulex-splitter-presets"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {resolvedPresets.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              className={`pulex-splitter-preset-btn${
-                Math.abs(clampValue(value) - p.value) <= 4 ? " is-active" : ""
-              }`}
-              aria-label={`${ariaLabel}: ${p.label}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                emitChange(p.value);
-              }}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {children}
     </div>
   );
 };

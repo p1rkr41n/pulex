@@ -12,11 +12,11 @@ import { AppState } from "../AppState";
 import { Activity } from "./defs";
 import { Sidebar } from "./Sidebar";
 import {
-  cycleKeyBadgeMode,
   getKeyBadgeMode,
   KeyBadgeMode,
   registerZoneActions,
   subscribeKeyBadgeMode,
+  toggleKeyBadgeVisibility,
   TUI_KEYMAP_SECTIONS,
 } from "../keyboardNav";
 import { KeyBadge } from "./KeyBadge";
@@ -62,12 +62,6 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "view", label: "View", icon: "eye-open" },
   { id: "help", label: "Help", icon: "help" },
 ];
-
-const BADGE_MODE_LABELS: Record<KeyBadgeMode, string> = {
-  smart: "Smart",
-  always: "Always",
-  hidden: "Off",
-};
 
 export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   expanded,
@@ -130,7 +124,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     if (!isExpanded) return;
     return registerZoneActions("settings", {
       b: () => {
-        cycleKeyBadgeMode();
+        toggleKeyBadgeVisibility();
         return true;
       },
       q: () => {
@@ -319,15 +313,6 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                 Normal mode &amp; Alt shortcuts
               </span>
             </div>
-            <button
-              type="button"
-              className="pulex-badge-mode-btn"
-              title="Cycle key badge display mode (b)"
-              onClick={() => cycleKeyBadgeMode()}
-            >
-              <span>{`Badges: ${BADGE_MODE_LABELS[badgeMode]}`}</span>
-              <KeyBadge keys="b" group="system" scope="local" zone="settings" />
-            </button>
           </div>
           <div className="pulex-tui-guide-sections">
             {TUI_KEYMAP_SECTIONS.map((section) => (
@@ -397,25 +382,53 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             })}
           </div>
           <div className="pulex-settings-actions">
-            <div className="pulex-settings-action-item">
-              <button
-                type="button"
-                className="pulex-settings-action-btn pulex-settings-theme-btn"
-                aria-label={
-                  theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
-                }
-                title={
-                  theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
-                }
-                onClick={toggleTheme}
-              >
-                {theme === "dark" ? (
-                  <SunIcon size={15} />
-                ) : (
-                  <Icon icon="moon" size={15} />
-                )}
-              </button>
-              <KeyBadge keys="t" group="system" scope="local" zone="settings" />
+            <div className="pulex-settings-actions-left">
+              <div className="pulex-settings-action-item">
+                <button
+                  type="button"
+                  className="pulex-settings-action-btn pulex-settings-theme-btn"
+                  aria-label={
+                    theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                  }
+                  title={
+                    theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"
+                  }
+                  onClick={toggleTheme}
+                >
+                  {theme === "dark" ? (
+                    <SunIcon size={15} />
+                  ) : (
+                    <Icon icon="moon" size={15} />
+                  )}
+                </button>
+                <KeyBadge keys="t" group="system" scope="local" zone="settings" />
+              </div>
+              {(() => {
+                const isTriggersVisible = badgeMode !== "hidden";
+                const triggersLabel = isTriggersVisible
+                  ? "Hide TUI Triggers (b)"
+                  : "Show TUI Triggers (b)";
+                return (
+                  <div className="pulex-settings-action-item">
+                    <button
+                      type="button"
+                      className={`pulex-settings-action-btn pulex-settings-triggers-btn${
+                        isTriggersVisible ? " is-active" : ""
+                      }`}
+                      aria-pressed={isTriggersVisible}
+                      aria-label={triggersLabel}
+                      title={triggersLabel}
+                      onClick={() => toggleKeyBadgeVisibility()}
+                    >
+                      <Icon
+                        icon={isTriggersVisible ? "eye-open" : "eye-off"}
+                        size={15}
+                      />
+                    </button>
+                    <KeyBadge keys="b" group="system" scope="local" zone="settings" />
+                  </div>
+                );
+              })()}
             </div>
             <div className="pulex-settings-action-item">
               <KeyBadge keys="q" group="system" scope="local" zone="settings" />

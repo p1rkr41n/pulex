@@ -1939,7 +1939,7 @@ async function runTests() {
     });
   });
 
-  await asyncTest("4.3 <Footer> renders .pulex-footer-zone-pill, triggers overlays, updates zone class, and preserves 32px height", async () => {
+  await asyncTest("4.3 <Footer> hides .pulex-footer-zone-pill by default ('hidden'), shows it in 'smart' mode, triggers overlays, updates zone class, and preserves 32px height", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
 
@@ -1953,76 +1953,135 @@ async function runTests() {
       "less/footer.less .footer-top-row must preserve height: 32px; min-height: 32px"
     );
 
-    await withDomShim(async ({ container, render, click }) => {
+    await withDomShim(async ({ container, render, click, localStorage }) => {
+      localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
       keyboardNav.closeHintOverlay();
       keyboardNav.closeKeymapOverlay();
       keyboardNav.setFocusZone("grid");
 
-      const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
-      let registeredControl = null;
+      try {
+        assert.strictEqual(
+          keyboardNav.getKeyBadgeMode(),
+          "hidden",
+          "Fresh default KeyBadgeMode with empty localStorage must be 'hidden'"
+        );
 
-      render(
-        React.createElement(Footer, {
-          appState: oneref.mutableGet(stateRef),
-          stateRef,
-          registerFooterControl: (ctrl) => {
-            registeredControl = ctrl;
-          },
-        })
-      );
+        const stateRef = makeMockStateRef({ activity: "None", withViewState: true });
+        let registeredControl = null;
 
-      const footerEl = container.querySelector(".footer");
-      assert.ok(footerEl, "Footer must render .footer");
-      assert.strictEqual(footerEl.getAttribute("data-pulex-zone"), "filter");
-      assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
+        render(
+          React.createElement(Footer, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+            registerFooterControl: (ctrl) => {
+              registeredControl = ctrl;
+            },
+          })
+        );
 
-      const pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
-      assert.ok(pill, "Footer must render .pulex-footer-zone-pill inside .footer-right-block");
-      assert.strictEqual(pill.classList.contains("is-group-data"), true);
-      assert.strictEqual(
-        pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
-        "[GRID]"
-      );
+        const footerEl = container.querySelector(".footer");
+        assert.ok(footerEl, "Footer must render .footer");
+        assert.strictEqual(footerEl.getAttribute("data-pulex-zone"), "filter");
+        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
 
-      // Zone change updates pill badge & group class + .is-zone-focused when zone === "filter"
-      React.act(() => {
-        keyboardNav.setFocusZone("filter");
-      });
-      assert.strictEqual(footerEl.classList.contains("is-zone-focused"), true);
-      assert.strictEqual(pill.classList.contains("is-group-transform"), true);
-      assert.strictEqual(
-        pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
-        "[FILTER]"
-      );
+        // Under fresh default ('hidden'), .pulex-footer-zone-pill must NOT be rendered
+        assert.strictEqual(
+          container.querySelector(".footer-right-block .pulex-footer-zone-pill") === null,
+          true,
+          "Footer must NOT render .pulex-footer-zone-pill when badgeMode === 'hidden'"
+        );
+        assert.strictEqual(
+          container.querySelectorAll("kbd.pulex-key-badge").length,
+          0,
+          "Footer must NOT render any <KeyBadge> when badgeMode === 'hidden'"
+        );
 
-      React.act(() => {
-        keyboardNav.setFocusZone("settings");
-      });
-      assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
-      assert.strictEqual(pill.classList.contains("is-group-system"), true);
-      assert.strictEqual(
-        pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
-        "[SETTINGS]"
-      );
+        // Switching focusZone still updates .is-zone-focused while badgeMode === 'hidden'
+        React.act(() => {
+          keyboardNav.setFocusZone("filter");
+        });
+        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), true);
+        assert.strictEqual(
+          container.querySelector(".pulex-footer-zone-pill") === null,
+          true,
+          ".pulex-footer-zone-pill remains unmounted while badgeMode === 'hidden'"
+        );
 
-      // Clicking "f hints" and "? keys" opens overlays
-      const triggers = pill.querySelectorAll(".pulex-footer-hint-trigger");
-      assert.strictEqual(triggers.length, 2);
-      assert.strictEqual(triggers[0].textContent.trim(), "f hints");
-      assert.strictEqual(triggers[1].textContent.trim(), "? keys");
+        React.act(() => {
+          keyboardNav.setFocusZone("grid");
+        });
+        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
 
-      click(triggers[0]);
-      assert.strictEqual(keyboardNav.isHintOverlayOpen(), true);
-      click(triggers[1]);
-      assert.strictEqual(keyboardNav.isKeymapOverlayOpen(), true);
-      assert.strictEqual(keyboardNav.isHintOverlayOpen(), false);
-      keyboardNav.closeKeymapOverlay();
+        // Toggle visibility -> "smart": .pulex-footer-zone-pill renders inside .footer-right-block
+        React.act(() => {
+          assert.strictEqual(keyboardNav.toggleKeyBadgeVisibility(), "smart");
+        });
 
-      assert.strictEqual(typeof registeredControl?.applyFilter, "function");
-      assert.strictEqual(typeof registeredControl?.focusFilter, "function");
-      React.act(() => {
-        keyboardNav.setFocusZone("grid");
-      });
+        let pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
+        assert.ok(pill, "Footer must render .pulex-footer-zone-pill when badgeMode === 'smart'");
+        assert.strictEqual(pill.classList.contains("is-group-data"), true);
+        assert.strictEqual(
+          pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
+          "[GRID]"
+        );
+
+        // Zone change updates pill badge & group class + .is-zone-focused when zone === "filter"
+        React.act(() => {
+          keyboardNav.setFocusZone("filter");
+        });
+        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), true);
+        pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
+        assert.strictEqual(pill.classList.contains("is-group-transform"), true);
+        assert.strictEqual(
+          pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
+          "[FILTER]"
+        );
+
+        React.act(() => {
+          keyboardNav.setFocusZone("settings");
+        });
+        assert.strictEqual(footerEl.classList.contains("is-zone-focused"), false);
+        pill = container.querySelector(".footer-right-block .pulex-footer-zone-pill");
+        assert.strictEqual(pill.classList.contains("is-group-system"), true);
+        assert.strictEqual(
+          pill.querySelector(".pulex-footer-zone-badge")?.textContent.trim(),
+          "[SETTINGS]"
+        );
+
+        // Clicking "f hints" and "? keys" opens overlays
+        const triggers = pill.querySelectorAll(".pulex-footer-hint-trigger");
+        assert.strictEqual(triggers.length, 2);
+        assert.strictEqual(triggers[0].textContent.trim(), "f hints");
+        assert.strictEqual(triggers[1].textContent.trim(), "? keys");
+
+        click(triggers[0]);
+        assert.strictEqual(keyboardNav.isHintOverlayOpen(), true);
+        click(triggers[1]);
+        assert.strictEqual(keyboardNav.isKeymapOverlayOpen(), true);
+        assert.strictEqual(keyboardNav.isHintOverlayOpen(), false);
+        keyboardNav.closeKeymapOverlay();
+
+        // Toggling back to 'hidden' unmounts .pulex-footer-zone-pill cleanly
+        React.act(() => {
+          assert.strictEqual(keyboardNav.toggleKeyBadgeVisibility(), "hidden");
+        });
+        assert.strictEqual(
+          container.querySelector(".footer-right-block .pulex-footer-zone-pill") === null,
+          true,
+          "Footer must unmount .pulex-footer-zone-pill when toggled back to 'hidden'"
+        );
+
+        assert.strictEqual(typeof registeredControl?.applyFilter, "function");
+        assert.strictEqual(typeof registeredControl?.focusFilter, "function");
+      } finally {
+        localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
+        keyboardNav.closeHintOverlay();
+        keyboardNav.closeKeymapOverlay();
+        React.act(() => {
+          keyboardNav.setKeyBadgeMode("hidden");
+          keyboardNav.setFocusZone("grid");
+        });
+      }
     });
   });
 
@@ -2211,11 +2270,12 @@ async function runTests() {
   // =========================================================================
   console.log(`\n${BOLD}${YELLOW}--- SECTION 6: Smart TUI KeyBadge, 7-Zone Actions, Chords & Active-Zone Hints ---${RESET}`);
 
-  await asyncTest("6.1 <KeyBadge> supports smart/always/hidden modes, localStorage persistence, cycleKeyBadgeMode, and Settings [b]/[q] safety", async () => {
+  await asyncTest("6.1 <KeyBadge> defaults to 'hidden', toggles hidden <-> smart via Settings triggers button / [b], removes .pulex-badge-mode-btn, and keeps shortcuts active", async () => {
     const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
     const appCommands = require(path.resolve(WORKSPACE_ROOT, "src/appCommands.ts"));
     const { KeyBadge } = require(path.resolve(WORKSPACE_ROOT, "src/components/KeyBadge.tsx"));
     const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
+    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
 
     const tokensLess = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/tuiTokens.less"), "utf8");
     const tokensCss = (await less.render(tokensLess)).css;
@@ -2225,12 +2285,40 @@ async function runTests() {
     assert.ok(tokensCss.includes(".pulex-key-badge.is-active-zone"), "tuiTokens.less must define .is-active-zone");
     assert.ok(tokensCss.includes(".pulex-hint-badge.is-active-zone-hint"), "tuiTokens.less must define .is-active-zone-hint");
 
+    // Verify TUI_KEYMAP_SECTIONS "system" has explicit 'b' entry
+    const systemSec = keyboardNav.TUI_KEYMAP_SECTIONS.find((s) => s.id === "system");
+    assert.ok(systemSec, "TUI_KEYMAP_SECTIONS must include 'system' section");
+    assert.ok(
+      systemSec.items.some(
+        (it) => it.keys === "b" && it.description === "Show / hide TUI trigger labels (in Settings)"
+      ),
+      "TUI_KEYMAP_SECTIONS 'system' must include explicit 'b' entry: 'Show / hide TUI trigger labels (in Settings)'"
+    );
+    assert.ok(
+      systemSec.items.some(
+        (it) => it.keys === "t" && it.description === "Toggle Light / Dark theme (in Settings)"
+      ),
+      "TUI_KEYMAP_SECTIONS 'system' must include explicit 't' entry"
+    );
+
     await withDomShim(async ({ container, render, click, localStorage }) => {
       assert.strictEqual(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY, "pulex-key-badges-mode");
-      keyboardNav.setKeyBadgeMode("smart");
-      keyboardNav.setFocusZone("grid");
+      assert.strictEqual(
+        typeof keyboardNav.toggleKeyBadgeVisibility,
+        "function",
+        "keyboardNav.ts must export toggleKeyBadgeVisibility()"
+      );
 
-      // Render landmark, local-active, local-dimmed, and corner KeyBadges
+      // 1) Fresh default (empty or invalid localStorage) -> "hidden"
+      localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
+      keyboardNav.setFocusZone("grid");
+      assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden", "Fresh default must be 'hidden'");
+
+      localStorage.setItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY, "not-a-valid-mode");
+      assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden", "Invalid localStorage value must default to 'hidden'");
+      localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
+
+      // Render landmark, local-active, local-dimmed, and corner KeyBadges under default "hidden"
       render(
         React.createElement(
           "div",
@@ -2240,6 +2328,18 @@ async function runTests() {
           React.createElement(KeyBadge, { keys: "v", zone: "filter" })
         )
       );
+
+      assert.strictEqual(
+        container.querySelectorAll("kbd.pulex-key-badge").length,
+        0,
+        "All <KeyBadge> elements must be hidden (0 rendered) by default"
+      );
+
+      // 2) toggleKeyBadgeVisibility() and cycleKeyBadgeMode() toggle directly hidden <-> smart
+      React.act(() => {
+        assert.strictEqual(keyboardNav.toggleKeyBadgeVisibility(), "smart");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
 
       let kbds = container.querySelectorAll("kbd.pulex-key-badge");
       assert.strictEqual(kbds.length, 3);
@@ -2265,9 +2365,22 @@ async function runTests() {
       assert.strictEqual(kbds[1].classList.contains("is-dimmed"), false);
       assert.ok(kbds[2].classList.contains("is-dimmed"));
 
-      // Cycle smart -> always -> hidden -> smart and verify localStorage persistence
+      // cycleKeyBadgeMode() toggles directly smart -> hidden -> smart
       React.act(() => {
-        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "always");
+        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "hidden");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "hidden");
+      assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
+
+      React.act(() => {
+        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "smart");
+      });
+      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
+      assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 3);
+
+      // setKeyBadgeMode("always") remains functional for backward compatibility, and cycling/toggling returns to "hidden"
+      React.act(() => {
+        keyboardNav.setKeyBadgeMode("always");
       });
       assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "always");
       kbds = container.querySelectorAll("kbd.pulex-key-badge");
@@ -2281,13 +2394,8 @@ async function runTests() {
       assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "hidden");
       assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
 
-      React.act(() => {
-        assert.strictEqual(keyboardNav.cycleKeyBadgeMode(), "smart");
-      });
-      assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
-      assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 3);
-
-      // Mount SettingsMenu and verify [b] toggle button, ←/→ tab cycle, t theme, and q quit safety
+      // 3) Mount SettingsMenu + Footer under fresh default ("hidden") and verify triggers button, guide, [b]/[q], and shortcuts
+      localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
       const prevMock = globalThis.__tauriMockInvoke;
       let quitCalls = 0;
       globalThis.__tauriMockInvoke = async (cmd) => {
@@ -2295,19 +2403,60 @@ async function runTests() {
         return { ok: true };
       };
       try {
-        const stateRef = makeMockStateRef({ activity: "Settings" });
+        const stateRef = makeMockStateRef({ activity: "Settings", withViewState: true });
         keyboardNav.setFocusZone("grid");
         render(
-          React.createElement(SettingsMenu, {
-            expanded: true,
-            activity: "Settings",
-            stateRef,
-          })
+          React.createElement(
+            "div",
+            null,
+            React.createElement(SettingsMenu, {
+              expanded: true,
+              activity: "Settings",
+              stateRef,
+            }),
+            React.createElement(Footer, {
+              appState: oneref.mutableGet(stateRef),
+              stateRef,
+            })
+          )
         );
 
-        const badgeBtn = container.querySelector(".pulex-badge-mode-btn");
-        assert.ok(badgeBtn, "SettingsMenu must render .pulex-badge-mode-btn");
-        assert.ok(badgeBtn.textContent.includes("Badges: Smart"));
+        // .pulex-badge-mode-btn ("Badges: Smart") must be removed
+        assert.strictEqual(
+          container.querySelector(".pulex-badge-mode-btn") === null,
+          true,
+          "SettingsMenu must remove .pulex-badge-mode-btn from .pulex-tui-guide-header"
+        );
+        const guide = container.querySelector(".pulex-settings-tui-guide");
+        assert.ok(guide, ".pulex-settings-tui-guide must remain intact");
+        assert.ok(
+          guide.textContent.includes("Show / hide TUI trigger labels (in Settings)"),
+          "Guide must display explicit 'b' entry description"
+        );
+
+        // .pulex-settings-triggers-btn sits inside .pulex-settings-actions .pulex-settings-actions-left next to Theme
+        const leftCluster = container.querySelector(".pulex-settings-actions .pulex-settings-actions-left");
+        assert.ok(leftCluster, ".pulex-settings-actions must contain .pulex-settings-actions-left");
+        const leftBtns = leftCluster.querySelectorAll(".pulex-settings-action-btn");
+        assert.strictEqual(leftBtns.length, 2, "Left cluster must contain Theme and Triggers buttons");
+        assert.ok(leftBtns[0].classList.contains("pulex-settings-theme-btn"));
+        assert.ok(leftBtns[1].classList.contains("pulex-settings-triggers-btn"));
+
+        const getTriggersBtn = () => container.querySelector(".pulex-settings-triggers-btn");
+        const triggersBtn = getTriggersBtn();
+        assert.strictEqual(triggersBtn.textContent.trim(), "", "Triggers button must be icon-only");
+        assert.strictEqual(triggersBtn.getAttribute("aria-pressed"), "false");
+        assert.strictEqual(triggersBtn.getAttribute("aria-label"), "Show TUI Triggers (b)");
+        assert.strictEqual(triggersBtn.getAttribute("title"), "Show TUI Triggers (b)");
+        assert.ok(
+          triggersBtn.querySelector(".bp4-icon-eye-off"),
+          "Hidden state must render eye-off icon (.bp4-icon-eye-off)"
+        );
+        assert.strictEqual(triggersBtn.querySelector(".bp4-icon-eye-open") === null, true);
+
+        // All KeyBadges & Footer zone pill hidden initially
+        assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
+        assert.strictEqual(container.querySelector(".pulex-footer-zone-pill") === null, true);
 
         // Verify q and b do NOT fire when focusZone !== settings!
         assert.strictEqual(
@@ -2319,11 +2468,71 @@ async function runTests() {
         assert.strictEqual(
           appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "b" }), stateRef, {}),
           false,
-          "'b' must NOT cycle badges when grid is focused"
+          "'b' must NOT toggle badges when grid is focused"
         );
-        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "smart");
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
 
-        // Focus settings zone -> b cycles mode, ArrowRight/ArrowLeft cycle tabs, t toggles theme, q quits
+        // Verify TUI keyboard shortcuts remain 100% functional while badgeMode === "hidden"
+        let filterOpened = 0;
+        let parsedCols = [];
+        let rowJumps = [];
+        const unregGrid = keyboardNav.registerGridNavController({
+          moveCell: () => true,
+          openActiveRowDetail: () => true,
+          copyActiveCell: () => true,
+          copyActiveRowJson: () => true,
+          focusGrid: () => true,
+          getActiveRowIndex: () => 2,
+          moveToRow: (r) => {
+            rowJumps.push(r);
+            return true;
+          },
+          getActiveColumnId: () => "Message",
+        });
+        const hiddenCallbacks = {
+          openFilterPanel: () => {
+            filterOpened++;
+          },
+          parseActiveColumn: (col) => parsedCols.push(col),
+        };
+        try {
+          // 1..4 switch zones/activities, 0 returns to grid, /, f, ?, p, gg work while hidden
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "1" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.getFocusZone(), "projects");
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "2" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.getFocusZone(), "pivot");
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "3" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.getFocusZone(), "parse");
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "4" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.getFocusZone(), "settings");
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "0" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.getFocusZone(), "grid");
+
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "p" }), stateRef, hiddenCallbacks), true);
+          assert.deepStrictEqual(parsedCols, ["Message"]);
+
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "g" }), stateRef, hiddenCallbacks), true);
+          assert.deepStrictEqual(rowJumps, [0]);
+
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "f" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.isHintOverlayOpen(), true);
+          keyboardNav.closeHintOverlay();
+
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "?" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(keyboardNav.isKeymapOverlayOpen(), true);
+          keyboardNav.closeKeymapOverlay();
+
+          assert.strictEqual(appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "/" }), stateRef, hiddenCallbacks), true);
+          assert.strictEqual(filterOpened, 1);
+          assert.strictEqual(keyboardNav.getFocusZone(), "filter");
+        } finally {
+          unregGrid();
+          keyboardNav.closeHintOverlay();
+          keyboardNav.closeKeymapOverlay();
+        }
+
+        // Focus settings zone -> pressing 'b' toggles hidden -> smart, reveals KeyBadge + Footer zone pill
         React.act(() => {
           keyboardNav.setFocusZone("settings");
         });
@@ -2345,15 +2554,48 @@ async function runTests() {
             true
           );
         });
-        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "always");
-        assert.ok(container.querySelector(".pulex-badge-mode-btn").textContent.includes("Badges: Always"));
-
-        click(container.querySelector(".pulex-badge-mode-btn"));
-        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
-        assert.ok(container.querySelector(".pulex-badge-mode-btn").textContent.includes("Badges: Off"));
-
-        click(container.querySelector(".pulex-badge-mode-btn"));
         assert.strictEqual(keyboardNav.getKeyBadgeMode(), "smart");
+        assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "true");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-label"), "Hide TUI Triggers (b)");
+        assert.strictEqual(getTriggersBtn().getAttribute("title"), "Hide TUI Triggers (b)");
+        assert.ok(getTriggersBtn().querySelector(".bp4-icon-eye-open"));
+        assert.strictEqual(getTriggersBtn().querySelector(".bp4-icon-eye-off") === null, true);
+        assert.ok(container.querySelectorAll("kbd.pulex-key-badge").length > 0, "Smart mode must reveal <KeyBadge> elements");
+        assert.ok(container.querySelector(".pulex-footer-zone-pill"), "Smart mode must reveal Footer zone pill");
+
+        // Second 'b' press hides them again
+        React.act(() => {
+          assert.strictEqual(
+            appCommands.handleGlobalKeyDown(makeKeyEvent({ key: "b" }), stateRef, {}),
+            true
+          );
+        });
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
+        assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "hidden");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "false");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-label"), "Show TUI Triggers (b)");
+        assert.strictEqual(getTriggersBtn().getAttribute("title"), "Show TUI Triggers (b)");
+        assert.ok(getTriggersBtn().querySelector(".bp4-icon-eye-off"));
+        assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
+        assert.strictEqual(container.querySelector(".pulex-footer-zone-pill") === null, true);
+
+        // Clicking .pulex-settings-triggers-btn toggles hidden -> smart -> hidden
+        click(getTriggersBtn());
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "smart");
+        assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "smart");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "true");
+        assert.ok(getTriggersBtn().querySelector(".bp4-icon-eye-open"));
+        assert.ok(container.querySelectorAll("kbd.pulex-key-badge").length > 0);
+        assert.ok(container.querySelector(".pulex-footer-zone-pill"));
+
+        click(getTriggersBtn());
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
+        assert.strictEqual(localStorage.getItem("pulex-key-badges-mode"), "hidden");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "false");
+        assert.ok(getTriggersBtn().querySelector(".bp4-icon-eye-off"));
+        assert.strictEqual(container.querySelectorAll("kbd.pulex-key-badge").length, 0);
+        assert.strictEqual(container.querySelector(".pulex-footer-zone-pill") === null, true);
 
         // ArrowRight / ArrowLeft cycle File -> View -> Help -> File
         const activeTabId = () =>
@@ -2378,8 +2620,70 @@ async function runTests() {
       } finally {
         if (prevMock === undefined) delete globalThis.__tauriMockInvoke;
         else globalThis.__tauriMockInvoke = prevMock;
+        localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
         React.act(() => {
-          keyboardNav.setKeyBadgeMode("smart");
+          keyboardNav.setKeyBadgeMode("hidden");
+          keyboardNav.setFocusZone("grid");
+        });
+      }
+    });
+  });
+
+  await asyncTest("6.1b KeyBadgeMode falls back to in-memory cache when localStorage.setItem throws despite stale stored value", async () => {
+    const keyboardNav = require(path.resolve(WORKSPACE_ROOT, "src/keyboardNav.ts"));
+    const { SettingsMenu } = require(path.resolve(WORKSPACE_ROOT, "src/components/SettingsMenu.tsx"));
+    const { Footer } = require(path.resolve(WORKSPACE_ROOT, "src/components/Footer.tsx"));
+
+    await withDomShim(async ({ container, render, click, localStorage }) => {
+      const origSetItem = localStorage.setItem;
+      localStorage.setItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY, "hidden");
+      keyboardNav.setKeyBadgeMode("hidden");
+      keyboardNav.setFocusZone("settings");
+
+      const stateRef = makeMockStateRef({ activity: "Settings", withViewState: true });
+      render(
+        React.createElement(
+          "div",
+          null,
+          React.createElement(SettingsMenu, {
+            expanded: true,
+            activity: "Settings",
+            stateRef,
+          }),
+          React.createElement(Footer, {
+            appState: oneref.mutableGet(stateRef),
+            stateRef,
+          })
+        )
+      );
+
+      // Simulate QuotaExceededError / read-only storage while getItem still returns stale "hidden"
+      localStorage.setItem = () => {
+        throw new Error("QuotaExceededError");
+      };
+
+      try {
+        const getTriggersBtn = () => container.querySelector(".pulex-settings-triggers-btn");
+
+        click(getTriggersBtn());
+        assert.strictEqual(
+          keyboardNav.getKeyBadgeMode(),
+          "smart",
+          "getKeyBadgeMode() must return fallback 'smart' when setItem fails, not stale localStorage value"
+        );
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "true");
+        assert.ok(container.querySelector(".pulex-footer-zone-pill"));
+
+        // Second click must toggle back from 'smart' -> 'hidden' instead of staying stuck on 'smart'
+        click(getTriggersBtn());
+        assert.strictEqual(keyboardNav.getKeyBadgeMode(), "hidden");
+        assert.strictEqual(getTriggersBtn().getAttribute("aria-pressed"), "false");
+        assert.strictEqual(container.querySelector(".pulex-footer-zone-pill") === null, true);
+      } finally {
+        localStorage.setItem = origSetItem;
+        localStorage.removeItem(keyboardNav.KEY_BADGE_MODE_STORAGE_KEY);
+        React.act(() => {
+          keyboardNav.setKeyBadgeMode("hidden");
           keyboardNav.setFocusZone("grid");
         });
       }
@@ -2583,6 +2887,8 @@ async function runTests() {
         bpCore.ResizeSensor.prototype.componentWillUnmount = origUnmount;
         if (prevToadviewer) require.cache[toadviewerPath] = prevToadviewer;
         else delete require.cache[toadviewerPath];
+        keyboardNav.setKeyBadgeMode("hidden");
+        keyboardNav.setFocusZone("grid");
       }
     });
 
@@ -2861,7 +3167,8 @@ async function runTests() {
         );
       });
       assert.strictEqual(filterOpened, 0, "'/' in detail zone must focus detail search, not Filter");
-      assert.strictEqual(doc.activeElement, container.querySelector(".event-detail-search-input input"));
+      assert.strictEqual(container.querySelector(".event-detail-search-input input"), doc.activeElement);
+      keyboardNav.setKeyBadgeMode("hidden");
       keyboardNav.setFocusZone("grid");
     });
   });
@@ -3012,6 +3319,10 @@ async function runTests() {
       });
       assert.strictEqual(container.querySelector(".pulex-footer-chord-badge"), null);
       assert.ok(container.querySelector(".pulex-footer-zone-hint"));
+      React.act(() => {
+        keyboardNav.setKeyBadgeMode("hidden");
+        keyboardNav.setFocusZone("grid");
+      });
     });
   });
 

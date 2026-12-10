@@ -4,7 +4,7 @@
  * Comprehensive Black-Box QA Verification Suite for:
  * - Host Bridge Command Aliases (toad:set_zoom, toad:quit_app)
  * - Shared Action Controller & Global Keyboard Router (src/appCommands.ts)
- * - Inline Settings Sidebar, ActivityBar Toggle & 3 Horizontal Bottom Tabs (File, View, Help) + 2 Icon-Only Quick Actions (Theme, Quit)
+ * - Inline Settings Sidebar, ActivityBar Toggle & 3 Horizontal Bottom Tabs (File, View, Help) + 3 Icon-Only Quick Actions (Theme, Triggers, Quit)
  * - Runtime React/DOM Rendering, Tab Switching, Disabled States & ArrowLeft/ArrowRight/Home/End Keyboard Navigation
  * - Inline Parse Sidebar (ParseSidebar), Activity "Parse" Sync, Sidebar minWidth/resize, Empty State & Reset/Apply
  * - Zero Blue Focus Outlines Across CSS, LESS, SCSS, Tokens, BlueprintJS, React-Select & SimpleParsePanel
@@ -1265,12 +1265,19 @@ async function runSettingsMenuTests() {
       settingsSrc.includes('aria-orientation="horizontal"'),
       "SettingsMenu.tsx tablist must set aria-orientation=\"horizontal\""
     );
+    assert.strictEqual(
+      settingsSrc.includes("pulex-badge-mode-btn"),
+      false,
+      "SettingsMenu.tsx must remove .pulex-badge-mode-btn"
+    );
     assert.ok(
       settingsSrc.includes("pulex-settings-bottom") &&
         settingsSrc.includes("pulex-settings-actions") &&
+        settingsSrc.includes("pulex-settings-actions-left") &&
         settingsSrc.includes("pulex-settings-theme-btn") &&
+        settingsSrc.includes("pulex-settings-triggers-btn") &&
         settingsSrc.includes("pulex-settings-quit-btn"),
-      "SettingsMenu.tsx must render bottom strip with Theme & Quit quick-action buttons"
+      "SettingsMenu.tsx must render bottom strip with .pulex-settings-actions-left (Theme & Triggers) and Quit quick-action buttons"
     );
 
     const appPaneSrc = fs.readFileSync(
@@ -1345,7 +1352,7 @@ async function runSettingsMenuTests() {
     });
   });
 
-  await asyncTest("4.4 Runtime React/DOM <SettingsMenu>: inline Sidebar expansion, 3 horizontal tabs (file/view/help), File default tab & 2 icon-only quick actions", async () => {
+  await asyncTest("4.4 Runtime React/DOM <SettingsMenu>: inline Sidebar expansion, 3 horizontal tabs (file/view/help), File default tab & 3 icon-only quick actions", async () => {
     const { SettingsMenu, SETTINGS_TABS } = require(path.resolve(
       WORKSPACE_ROOT,
       "src/components/SettingsMenu.tsx"
@@ -1440,22 +1447,52 @@ async function runSettingsMenuTests() {
       assert.strictEqual(tabpanel.getAttribute("aria-labelledby"), "pulex-settings-tab-file");
       assert.ok(tabpanel.textContent.includes("New Pulex Window"));
 
-      // Bottom row: 2 icon-only quick-action buttons (Theme left, Quit right)
+      // Bottom row: 3 icon-only quick-action buttons (.pulex-settings-actions-left: Theme + Triggers; right: Quit)
+      assert.strictEqual(
+        container.querySelector(".pulex-badge-mode-btn") === null,
+        true,
+        "SettingsMenu must not render .pulex-badge-mode-btn"
+      );
       const actionsRow = container.querySelector(".pulex-settings-actions");
       assert.ok(actionsRow, "Must render .pulex-settings-actions bottom row");
+      const leftCluster = actionsRow.querySelector(".pulex-settings-actions-left");
+      assert.ok(leftCluster, "Must render .pulex-settings-actions-left cluster");
+      const leftBtns = leftCluster.querySelectorAll(".pulex-settings-action-btn");
+      assert.strictEqual(leftBtns.length, 2, ".pulex-settings-actions-left must contain Theme and Triggers buttons");
+
       const actionBtns = actionsRow.querySelectorAll(".pulex-settings-action-btn");
-      assert.strictEqual(actionBtns.length, 2, "Must render exactly 2 quick-action buttons");
-      assert.strictEqual(actionBtns[0].classList.contains("pulex-settings-theme-btn"), true, "Left quick-action must be Theme");
-      assert.strictEqual(actionBtns[1].classList.contains("pulex-settings-quit-btn"), true, "Right quick-action must be Quit");
+      assert.strictEqual(actionBtns.length, 3, "Must render exactly 3 quick-action buttons");
+      assert.strictEqual(actionBtns[0].classList.contains("pulex-settings-theme-btn"), true, "Left[0] quick-action must be Theme");
+      assert.strictEqual(actionBtns[1].classList.contains("pulex-settings-triggers-btn"), true, "Left[1] quick-action must be Triggers toggle");
+      assert.strictEqual(actionBtns[2].classList.contains("pulex-settings-quit-btn"), true, "Right quick-action must be Quit");
+      assert.strictEqual(leftCluster.contains(actionBtns[0]), true);
+      assert.strictEqual(leftCluster.contains(actionBtns[1]), true);
+      assert.strictEqual(leftCluster.contains(actionBtns[2]), false, "Quit button must sit on the right outside .pulex-settings-actions-left");
+
       assert.strictEqual(actionBtns[0].textContent.trim(), "", "Theme quick-action button must be icon-only");
-      assert.strictEqual(actionBtns[1].textContent.trim(), "", "Quit quick-action button must be icon-only");
+      assert.strictEqual(actionBtns[1].textContent.trim(), "", "Triggers quick-action button must be icon-only");
+      assert.strictEqual(actionBtns[2].textContent.trim(), "", "Quit quick-action button must be icon-only");
       assert.ok(
         actionBtns[0].getAttribute("aria-label") === "Switch to Dark Mode" ||
           actionBtns[0].getAttribute("aria-label") === "Switch to Light Mode"
       );
       assert.strictEqual(actionBtns[0].getAttribute("title"), actionBtns[0].getAttribute("aria-label"));
-      assert.strictEqual(actionBtns[1].getAttribute("aria-label"), "Quit");
-      assert.strictEqual(actionBtns[1].getAttribute("title"), "Quit (Alt+F4)");
+
+      const pressedAttr = actionBtns[1].getAttribute("aria-pressed");
+      assert.ok(pressedAttr === "false" || pressedAttr === "true", "Triggers button must expose aria-pressed");
+      const isVisible = pressedAttr === "true";
+      assert.strictEqual(
+        actionBtns[1].getAttribute("aria-label"),
+        isVisible ? "Hide TUI Triggers (b)" : "Show TUI Triggers (b)"
+      );
+      assert.strictEqual(actionBtns[1].getAttribute("title"), actionBtns[1].getAttribute("aria-label"));
+      assert.ok(
+        actionBtns[1].querySelector(isVisible ? ".bp4-icon-eye-open" : ".bp4-icon-eye-off"),
+        "Triggers button must render eye-off/eye-open Blueprint icon"
+      );
+
+      assert.strictEqual(actionBtns[2].getAttribute("aria-label"), "Quit");
+      assert.strictEqual(actionBtns[2].getAttribute("title"), "Quit (Alt+F4)");
     });
   });
 
@@ -1679,13 +1716,15 @@ async function runSettingsMenuTests() {
   // -------------------------------------------------------------------------
   console.log(`\n${BOLD}${YELLOW}--- SECTION 5: Zero Blue Focus Outlines & Inline Settings CSS Contracts ---${RESET}`);
 
-  await asyncTest("5.1 less/activityBar.less compiles cleanly for bottom-aligned menu, 3 horizontal tabs & 2 quick-action buttons", async () => {
+  await asyncTest("5.1 less/activityBar.less compiles cleanly for bottom-aligned menu, 3 horizontal tabs & 3 quick-action buttons (removing .pulex-badge-mode-btn)", async () => {
     const lessSrc = fs.readFileSync(path.resolve(WORKSPACE_ROOT, "less/activityBar.less"), "utf8");
     const compiled = await less.render(lessSrc);
     const css = compiled.css;
 
     assert.strictEqual(lessSrc.includes(".pulex-settings-portal"), false, "activityBar.less must remove .pulex-settings-portal");
     assert.strictEqual(css.includes(".pulex-settings-portal"), false, "Compiled CSS must not contain .pulex-settings-portal");
+    assert.strictEqual(lessSrc.includes(".pulex-badge-mode-btn"), false, "activityBar.less must remove .pulex-badge-mode-btn");
+    assert.strictEqual(css.includes(".pulex-badge-mode-btn"), false, "Compiled CSS must not contain .pulex-badge-mode-btn");
 
     assert.ok(css.includes(".settings-activity-btn"), "Compiled CSS must style .settings-activity-btn");
     assert.ok(css.includes(".pulex-settings-sidebar-shell"), "Compiled CSS must style .pulex-settings-sidebar-shell");
@@ -1725,7 +1764,19 @@ async function runSettingsMenuTests() {
       ".pulex-settings-tabs must NOT use flex-direction: column-reverse"
     );
     assert.ok(css.includes(".pulex-settings-actions"), "Compiled CSS must style .pulex-settings-actions");
+    assert.ok(css.includes(".pulex-settings-actions-left"), "Compiled CSS must style .pulex-settings-actions-left");
     assert.ok(css.includes(".pulex-settings-action-btn"), "Compiled CSS must style .pulex-settings-action-btn");
+    assert.ok(css.includes(".pulex-settings-triggers-btn"), "Compiled CSS must style .pulex-settings-triggers-btn (light)");
+    assert.ok(
+      css.includes(".bp4-dark .pulex-settings-sidebar-shell .pulex-settings-action-btn.pulex-settings-triggers-btn") ||
+        css.includes(".bp4-dark .pulex-settings-sidebar-shell .pulex-settings-triggers-btn"),
+      "Compiled CSS must style .pulex-settings-triggers-btn in dark mode"
+    );
+    assert.ok(
+      css.includes(".toad-dark .pulex-settings-sidebar-shell .pulex-settings-action-btn.pulex-settings-triggers-btn") ||
+        css.includes(".toad-dark .pulex-settings-sidebar-shell .pulex-settings-triggers-btn"),
+      "Compiled CSS must style .pulex-settings-triggers-btn in toad-dark mode"
+    );
     assert.ok(/margin-top:\s*auto/.test(css), "Settings bottom strip & menu must anchor via margin-top: auto");
     assert.ok(/min-height:\s*0/.test(css), "Settings sidebar flex containers must set min-height: 0");
     assert.ok(/min-width:\s*0/.test(css), ".pulex-settings-menu must set min-width: 0 to fit narrow sidebars");

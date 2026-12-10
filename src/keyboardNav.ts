@@ -125,7 +125,8 @@ export const TUI_KEYMAP_SECTIONS: ReadonlyArray<TuiKeymapSection> = [
       { keys: "4 / Alt+4", description: "Open and focus Settings sidebar" },
       { keys: "f / Alt+F", description: "Trigger spatial key hints (active zone first)" },
       { keys: "? / Alt+?", description: "Toggle full keyboard shortcuts overlay" },
-      { keys: "t / b", description: "Toggle theme / cycle key badges (in Settings)" },
+      { keys: "t", description: "Toggle Light / Dark theme (in Settings)" },
+      { keys: "b", description: "Show / hide TUI trigger labels (in Settings)" },
       { keys: "Zone badges", description: "Press highlighted inline keys inside focused panel" },
       { keys: "Esc", description: "Cancel chord, dismiss overlay, or return to Grid" },
     ],
@@ -170,20 +171,21 @@ export function subscribeFocusZone(listener: (zone: FocusZone) => void): () => v
 // ---------------------------------------------------------------------------
 
 const VALID_KEY_BADGE_MODES = new Set<KeyBadgeMode>(["smart", "always", "hidden"]);
-let keyBadgeModeFallback: KeyBadgeMode = "smart";
+let keyBadgeModeFallback: KeyBadgeMode = "hidden";
 let keyBadgeStorageFailed = false;
 const keyBadgeModeListeners = new Set<(mode: KeyBadgeMode) => void>();
 
 export function getKeyBadgeMode(): KeyBadgeMode {
+  if (keyBadgeStorageFailed) {
+    return keyBadgeModeFallback;
+  }
   try {
     if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
       const raw = localStorage.getItem(KEY_BADGE_MODE_STORAGE_KEY);
       if (raw && VALID_KEY_BADGE_MODES.has(raw as KeyBadgeMode)) {
         return raw as KeyBadgeMode;
       }
-      if (!keyBadgeStorageFailed) {
-        return "smart";
-      }
+      return "hidden";
     }
   } catch {
     // Fall back to in-memory cache when storage is unavailable
@@ -192,7 +194,7 @@ export function getKeyBadgeMode(): KeyBadgeMode {
 }
 
 export function setKeyBadgeMode(mode: KeyBadgeMode): void {
-  const normalized: KeyBadgeMode = VALID_KEY_BADGE_MODES.has(mode) ? mode : "smart";
+  const normalized: KeyBadgeMode = VALID_KEY_BADGE_MODES.has(mode) ? mode : "hidden";
   const prev = getKeyBadgeMode();
   keyBadgeModeFallback = normalized;
   keyBadgeStorageFailed = false;
@@ -214,12 +216,15 @@ export function setKeyBadgeMode(mode: KeyBadgeMode): void {
   }
 }
 
-export function cycleKeyBadgeMode(): KeyBadgeMode {
+export function toggleKeyBadgeVisibility(): KeyBadgeMode {
   const current = getKeyBadgeMode();
-  const next: KeyBadgeMode =
-    current === "smart" ? "always" : current === "always" ? "hidden" : "smart";
+  const next: KeyBadgeMode = current === "hidden" ? "smart" : "hidden";
   setKeyBadgeMode(next);
   return next;
+}
+
+export function cycleKeyBadgeMode(): KeyBadgeMode {
+  return toggleKeyBadgeVisibility();
 }
 
 export function subscribeKeyBadgeMode(listener: (mode: KeyBadgeMode) => void): () => void {

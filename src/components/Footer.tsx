@@ -11,13 +11,16 @@ import { ParseSplitIcon } from "./icons/ParseSplitIcon";
 import { KeyBadge } from "./KeyBadge";
 import {
   FocusZone,
+  KeyBadgeMode,
   ZONE_CONTEXT_HINTS,
   ZONE_LABELS,
   getFocusZone,
+  getKeyBadgeMode,
   getPendingChord,
   getZoneColorGroup,
   setFocusZone,
   subscribeFocusZone,
+  subscribeKeyBadgeMode,
   subscribePendingChord,
   toggleHintOverlay,
   toggleKeymapOverlay,
@@ -58,11 +61,18 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const [liveUpdate, setLiveUpdate] = useState(false);
   const [rawSqlSignal, setRawSqlSignal] = useState<number>(0);
   const [focusZone, setLocalFocusZone] = useState<FocusZone>(() => getFocusZone());
+  const [badgeMode, setBadgeMode] = useState<KeyBadgeMode>(() =>
+    getKeyBadgeMode()
+  );
   const [pendingChord, setPendingChord] = useState<string | null>(() =>
     getPendingChord()
   );
 
   useEffect(() => subscribeFocusZone(setLocalFocusZone), []);
+  useEffect(() => {
+    setBadgeMode(getKeyBadgeMode());
+    return subscribeKeyBadgeMode(setBadgeMode);
+  }, []);
   useEffect(() => subscribePendingChord(setPendingChord), []);
   useEffect(() => {
     if (!expanded) {
@@ -596,49 +606,51 @@ export const Footer: React.FunctionComponent<FooterProps> = (
           {rowCountBlock}
           {statusBlock}
           {rightFooterSlot}
-          <div
-            className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(focusZone)}`}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <span className="pulex-footer-zone-badge">[{ZONE_LABELS[focusZone]}]</span>
-            {pendingChord ? (
-              <span
-                className="pulex-footer-chord-badge"
-                title={`Pending chord: ${pendingChord}...`}
-              >
-                {pendingChord}…
-              </span>
-            ) : (
-              <span
-                className="pulex-footer-zone-hint"
-                title={ZONE_CONTEXT_HINTS[focusZone]}
-              >
-                {ZONE_CONTEXT_HINTS[focusZone]}
-              </span>
-            )}
-            <button
-              type="button"
-              className="pulex-footer-hint-trigger"
-              title="Spatial key hints (f / Alt+F)"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleHintOverlay();
-              }}
+          {badgeMode !== "hidden" && (
+            <div
+              className={`pulex-footer-zone-pill is-group-${getZoneColorGroup(focusZone)}`}
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              f hints
-            </button>
-            <button
-              type="button"
-              className="pulex-footer-hint-trigger"
-              title="Keyboard shortcuts (? / Alt+?)"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleKeymapOverlay();
-              }}
-            >
-              ? keys
-            </button>
-          </div>
+              <span className="pulex-footer-zone-badge">[{ZONE_LABELS[focusZone]}]</span>
+              {pendingChord ? (
+                <span
+                  className="pulex-footer-chord-badge"
+                  title={`Pending chord: ${pendingChord}...`}
+                >
+                  {pendingChord}…
+                </span>
+              ) : (
+                <span
+                  className="pulex-footer-zone-hint"
+                  title={ZONE_CONTEXT_HINTS[focusZone]}
+                >
+                  {ZONE_CONTEXT_HINTS[focusZone]}
+                </span>
+              )}
+              <button
+                type="button"
+                className="pulex-footer-hint-trigger"
+                title="Spatial key hints (f / Alt+F)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleHintOverlay();
+                }}
+              >
+                f hints
+              </button>
+              <button
+                type="button"
+                className="pulex-footer-hint-trigger"
+                title="Keyboard shortcuts (? / Alt+?)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleKeymapOverlay();
+                }}
+              >
+                ? keys
+              </button>
+            </div>
+          )}
         </div>
       </div>
       {editorComponent}
